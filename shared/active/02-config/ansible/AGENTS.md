@@ -60,6 +60,33 @@ Additional gotchas:
 - **`state: restarted` is invalid**: Use `state: started` with `restart: true` in handlers.
 - **Base image CMD is not inherited**: When you set a custom `ENTRYPOINT` in a Dockerfile and deploy via `docker_container`, you must also set `CMD` in the Dockerfile — the Ansible module does not inherit the base image's CMD unless you explicitly pass `command:`.
 
+## OpenWrt Lessons Learned (2026-11 rollout saga)
+
+Distilled from production incidents. Full detail in the skills-src knowledge
+bundle `ansible-best-practices` (`~/p/gh/levonk/skills-src/src/current/knowledge/ansible-best-practices/`).
+
+### Vault discipline
+- The vault is one encrypted blob — git cannot merge it. Divergent lineages clobber keys silently. Always edit via `scripts/edit-vault.sh` on fresh canonical lineage; verify key counts before merging vault PRs (a PR that *reduces* keys is a clobber).
+- Never bare `git commit` in the vault worktree — foreign staged content rides along. A rotation commit once reverted the entire openwrt segmentation config this way. Commit explicit paths only.
+- Verify deployed secrets against vault by hash comparison only — never print secret values to transcripts/logs.
+
+### Validation layering
+- Variable lint (`just lint-vars`) catches wiring bugs (undefined refs, empty-default noops, dead definitions) but is blind to semantic deletions — vars can all be defined while the rendered output loses entire networks.
+- Static render check (`check-openwrt-render.yml`) catches semantic deletions at commit time, offline.
+- Runtime validation (`validate-openwrt.yml`) is chained post-deploy via `import_playbook` in `deploy-openwrt.yml` — never as a git hook (at commit time the routers still run the old config).
+- Validation expectations must come from the intent layer, not the render inputs — validation sourced from reverted vars passes reverted config.
+
+### OpenWrt wireless
+- `wifi` reloads degrade radios (BSS interfaces half-initialize or vanish) while UCI commits clean and ansible reports green. Clean reboots are reliable (~105s). Prefer reboot/full down-up over reload after wireless changes.
+- Missing interfaces after a *clean* boot means the config was never rendered — check lineage, not radio state.
+- Client join failures producing zero hostapd log entries on ALL APs = wedged client supplicant (fix client-side), not an AP fault. Check every AP — the client may be nearer the other node.
+
+### Firewall (fw4)
+- Never verify firewall rules by rule presence — assert behavioral outcome (TCP connect). UCI zones are netifd-only; includes fail silently by type/flag/syntax; there are ~5 independent silent failure layers between intent and traffic flow.
+
+### Tailscale ACLs
+- DMZ tags mean exposed-to-all but cannot-initiate. Infrastructure that must originate connections (DNS, updates, mesh control) is not DMZ regardless of trust level. Inbound-works/outbound-dead = check ACL directionality before firewalls.
+
 ## Quick Reference
 
 - **Project Type**: Ansible infrastructure and roles for cloud server deployment
