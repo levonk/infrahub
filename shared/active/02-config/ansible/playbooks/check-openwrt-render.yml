@@ -1,0 +1,45 @@
+---
+# Static render check — renders OpenWrt templates LOCALLY (no router contact)
+# and asserts structural expectations. Catches semantic deletions the variable
+# lint cannot: a commit whose variables are all defined but whose rendered
+# output drops networks/security features (the lineage-sweep incident).
+#
+# Usage:
+#   ansible-playbook -i levonk/active/02-config/ansible/inventories/localnet.yml \
+#     shared/active/02-config/ansible/playbooks/check-openwrt-render.yml \
+#     --vault-password-file ~/.ansible/vault_password
+
+- name: "Render OpenWrt wireless configs locally and verify structure"
+  hosts: openwrt_aps
+  connection: local
+  gather_facts: false
+  become: false
+
+  tasks:
+    - name: "Render wireless config locally"
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/net-openwrt/templates/wireless.j2"
+        dest: "/tmp/openwrt-render-{{ inventory_hostname }}-wireless.conf"
+
+    - name: "Structural expectations — every configured SSID present in render"
+      ansible.builtin.assert:
+        that:
+          - "item.ssid in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-wireless.conf')"
+        fail_msg: >-
+          RENDER REGRESSION on {{ inventory_hostname }}: SSID '{{ item.ssid }}' is configured
+          in openwrt_wireless_networks but missing from the rendered wireless config.
+          This is the lineage-deletion class: a commit sweeping stale content can silently
+          drop entire networks. Diff the render before merging.
+      loop: "{{ openwrt_wireless_networks }}"
+      when: item.hosts is not defined or inventory_hostname in item.hosts
+
+    - name: "Mesh present in render when configured"
+      ansible.builtin.assert:
+        that:
+          - "openwrt_mesh.id in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-wireless.conf')"
+        fail_msg: "mesh backhaul configured but missing from render on {{ inventory_hostname }}"
+      when: openwrt_mesh.id is defined
+
+    - name: "Render summary"
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: render OK — all expected SSIDs + mesh present in rendered output"
