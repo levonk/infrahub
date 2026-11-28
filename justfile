@@ -307,6 +307,24 @@ lint_impl:
     just ps_lint_impl
     just lint_magic_impl
 
+# -- Undefined-Variable Lint --
+# Static check: every variable templated in playbooks/roles/templates must be
+# defined in the vault, group_vars, host_vars, role defaults/vars, play vars,
+# register:, or set_fact:.  Classifies hits:
+#   hard          — bare {{ x }} refs (runtime error / dead code if undefined)
+#   empty-default — default('')/[]/{} — the silent-noop bug class
+# Advisory by default; use --strict for CI.
+
+lint-vars:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    uv run --quiet --with pyyaml scripts/check-vars-defined.py
+
+lint-vars-strict:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    uv run --quiet --with pyyaml scripts/check-vars-defined.py --strict
+
 # -- Magic-Number Lint --
 # Detects hardcoded IPs, ports, and magic numbers that should be named
 # variables.  Uses the project-lint magic_numbers scanner (Rust).
