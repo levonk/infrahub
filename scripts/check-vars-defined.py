@@ -49,6 +49,11 @@ def collect_yaml_files(root):
 
 def main():
     defined = set()
+    defined_src = {}  # name -> defining file (first wins)
+    def mark_defined(names, src):
+        for n in names:
+            defined.add(n)
+            defined_src.setdefault(n, src)
     files_by_root = {}
     for rel in ANSIBLE_ROOTS:
         root = os.path.join(REPO, rel)
@@ -61,10 +66,10 @@ def main():
         for f in files:
             parts = f.split(os.sep)
             if any(seg in parts for seg in ("group_vars","host_vars","inventories","infrastructure")):
-                defined |= load_yaml_keys(f)
+                mark_defined(load_yaml_keys(f), os.path.relpath(f, REPO))
             # role defaults + role vars
             if re.search(r"roles/[^/]+/(defaults|vars)/", f):
-                defined |= load_yaml_keys(f)
+                mark_defined(load_yaml_keys(f), os.path.relpath(f, REPO))
 
     # 1b. vault keys
     vault_keys = subprocess.run(
@@ -75,6 +80,7 @@ def main():
             line=line.strip()
             if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", line):
                 defined.add(line)
+                defined_src.setdefault(line, "levonk vault")
     else:
         print("WARN: view-vault.sh failed — vault keys unknown, results partial", file=sys.stderr)
 
@@ -82,7 +88,7 @@ def main():
     reg_re = re.compile(r"^\s*register:\s*([A-Za-z_][A-Za-z0-9_]*)", re.M)
     setfact_re = re.compile(r"^\s*(?:[A-Za-z0-9_.]+\.)?set_fact:\s*\n((?:\s+[A-Za-z_][A-Za-z0-9_]*:.*\n)+)", re.M)
     setfact_inline_re = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", re.M)
-    varref_re = re.compile(r"\{\{[-+]?\s*([A-Za-z_][A-Za-z0-9_]*)([^}]*)\}\}")
+    varref_re = re.compile(r"\{\{(.*?)\}\}", re.S)
 
     uses = {}  # name -> list of files
     template_files = []
@@ -114,22 +120,50 @@ def main():
             if lm.group(2): defined.add(lm.group(2))
         for sm in re.finditer(r"\{%[-+]?\s*set\s+([A-Za-z_][A-Za-z0-9_]*)", text):
             defined.add(sm.group(1))
+        for wm in re.finditer(r"^\s*-?\s*(?:when|until|failed_when|changed_when|that):\s*(.+)$|^\s+-\s+([A-Za-z_][A-Za-z0-9_ .|()'\"!=<>]+(?:is defined|is not defined|is truthy|\|.*)?)$", text, re.M):
+            clause = wm.group(1) or wm.group(2) or ""
+            if "{{" in clause:
+                continue  # templated clauses handled by varref pass
+            for tok in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", clause):
+                if tok in ("is","defined","not","and","or","in","true","false","none","True","False","None","truthy","falsy","undefined","eq","ne","lt","gt","le","ge","iterable","string","number","mapping","sequence","sameas","version","divisibleby","even","odd","search","match","regex","success","failed","changed","skipped","reachable"):
+                    continue
+                uses.setdefault(tok, {"files": set(), "worst": "optional"})
+                uses[tok]["files"].add(os.path.relpath(path, REPO) + " (when-clause)")
+        JINJA_WORDS = {"default","join","length","string","int","float","bool","list","dict","lower","upper",
+            "b64encode","b64decode","to_json","to_yaml","from_json","from_yaml","quote","squote","trim","regex_replace",
+            "replace","split","first","last","sort","unique","flatten","map","select","reject","selectattr","rejectattr",
+            "groupby","sum","min","max","round","format","indent","wordwrap","capitalize","title","urlencode","basename",
+            "dirname","expanduser","realpath","relpath","splitext","win_basename","win_dirname","win_splitdrive",
+            "is","defined","undefined","not","and","or","in","true","false","none","True","False","None","if","else","endif",
+            "truthy","falsy","eq","ne","lt","gt","le","ge","equalto","iterable","number","mapping","sequence","sameas",
+            "version","divisibleby","even","odd","search","match","test","filter","abs","attr","batch","center","count",
+            "d","e","escape","filesizeformat","forceescape","hash","items","keys","values","pprint","random","reverse",
+            "safe","slice","sortby","striptags","to_nice_json","to_nice_yaml","mandatory","combine","dict2items","items2dict",
+            "extract","product","permutations","zip","zip_longest","subelements","lookup","query","vars","namespace"}
         for m in varref_re.finditer(text):
-            name = m.group(1)
-            tail = m.group(2) or ""
-            if "default" in tail:
-                if re.search(r"default\s*\(\s*(''|\"\"|\[\]|\{\})\s*\)", tail):
+            expr = m.group(1)
+            ids = re.findall(r"(?<![.'\"\w])([A-Za-z_][A-Za-z0-9_]*)", expr)
+            if not ids:
+                continue
+            name = ids[0]
+            if "default" in expr:
+                if re.search(r"default\s*\(\s*(''|\"\"|\[\]|\{\})\s*\)", expr):
                     cls = "empty-default"   # the silent-empty bug class (tailscale auth key)
                 else:
                     cls = "optional"        # real fallback — intentional override hook
             else:
                 cls = "hard"                # bare ref — ansible runtime-errors if truly undefined
-            uses.setdefault(name, {"files": set(), "worst": cls})
-            u = uses[name]
-            u["files"].add(os.path.relpath(path, REPO))
             order = {"hard": 0, "empty-default": 1, "optional": 2}
-            if order[cls] < order[u["worst"]]:
-                u["worst"] = cls
+            rel = os.path.relpath(path, REPO)
+            for i, tok in enumerate(ids):
+                if tok in JINJA_WORDS:
+                    continue
+                uses.setdefault(tok, {"files": set(), "worst": "optional"})
+                u = uses[tok]
+                u["files"].add(rel)
+                tokcls = cls if i == 0 else "optional"  # classification belongs to the subject only
+                if order[tokcls] < order[u["worst"]]:
+                    u["worst"] = tokcls
 
     # also: vars referenced in when:/failed_when:/until etc are hard to extract
     # reliably without full ansible parsing — template refs cover most usage.
@@ -158,6 +192,22 @@ def main():
                 print(f"    {loc}")
         print()
         rc = 1
+    # reverse: defined in var-files/vault but never referenced anywhere
+    local_only = set(defined) - set(defined_src)  # register/set_fact/loop — skip
+    unused = {}
+    for name, src in sorted(defined_src.items()):
+        if name in uses or name in MAGIC or FACT_RE.match(name):
+            continue
+        unused.setdefault(src, []).append(name)
+    total_unused = sum(len(v) for v in unused.values())
+    print(f"DEFINED BUT NEVER REFERENCED — {total_unused} vars (dead config or broken wiring):\n")
+    for src, names in sorted(unused.items(), key=lambda kv: -len(kv[1])):
+        print(f"  {src} ({len(names)}):")
+        show = names if len(names) <= 8 else names[:8] + [f"...+{len(names)-8} more"]
+        for n in show:
+            print(f"    {n}")
+    print()
+
     opt = buckets["optional"]
     print(f"(plus {len(opt)} optional-override hooks with real fallbacks — intentional, not reported)")
     print("(note: some hits may be false positives — role-call params, vars defined in")
