@@ -150,8 +150,42 @@
     # --- Radio-health checks: catch reload-degradation (interfaces that never
     # came up) and config-lineage damage (SSIDs missing entirely). A UCI-commit
     # check alone cannot catch these: a consistently-wrong config passes it.
-    - name: "Collect beaconing SSIDs (iw)"
-      ansible.builtin.shell: iw dev | awk '/Interface/{iface=$2} /ssid /{s=$2} /channel/{if (s != "") print s; s=""}'
+    - name: "Install inspection helper"
+      ansible.builtin.copy:
+        dest: /tmp/openwrt-inspect.py
+        mode: "0755"
+        content: |
+          import subprocess, re, hashlib, sys
+          mode = sys.argv[1]
+          if mode == "beacons":
+              out = subprocess.run(['iw','dev'],capture_output=True,text=True).stdout
+              ifaces = [l.split()[1] for l in out.splitlines() if l.strip().startswith('Interface')]
+              for i in ifaces:
+                  info = subprocess.run(['iw','dev',i,'info'],capture_output=True,text=True).stdout
+                  ssid=''; chan=False
+                  for l in info.splitlines():
+                      l=l.strip()
+                      if l.startswith('ssid '): ssid=l[5:]
+                      if l.startswith('channel '): chan=True
+                  if ssid and chan: print(ssid)
+          elif mode == "fingerprint":
+              shared = set(sys.argv[2].split(',')) if len(sys.argv)>2 and sys.argv[2] else set()
+              uci = subprocess.run(['uci','show','wireless'],capture_output=True,text=True).stdout
+              secs={}
+              for l in uci.splitlines():
+                  m = re.match(r'wireless\.@wifi-iface\[(\d+)\]\.(\w+)=(.*)', l)
+                  if m:
+                      idx,k,v = m.groups(); secs.setdefault(idx,{})[k]=v.strip(chr(39))
+              tuples=[]
+              for d in secs.values():
+                  if not shared or d.get('ssid') in shared:
+                      tuples.append('|'.join([d.get('ssid',''),d.get('encryption',''),d.get('key',''),d.get('mobility_domain',''),d.get('ieee80211r',''),d.get('ieee80211w','')]))
+              print(hashlib.sha256(';'.join(sorted(tuples)).encode()).hexdigest()[:16])
+      changed_when: false
+      tags: ["validate", "openwrt"]
+
+    - name: "Collect beaconing SSIDs (iw, per-iface info)"
+      ansible.builtin.command: /tmp/openwrt-inspect.py beacons
       register: openwrt_beacons
       changed_when: false
       failed_when: false
@@ -178,8 +212,13 @@
       when: openwrt_mesh.id is defined
       tags: ["validate", "openwrt"]
 
+    - name: "Shared SSID list (no hosts restriction = expected on all nodes)"
+      ansible.builtin.set_fact:
+        openwrt_shared_ssids: "{{ openwrt_wireless_networks | selectattr('hosts', 'undefined') | map(attribute='ssid') | list }}"
+      tags: ["validate", "openwrt"]
+
     - name: "Canonical security fingerprint of shared SSIDs"
-      ansible.builtin.shell: uci show wireless | grep -E "\.ssid='P4SSWORD-STEALER'|\.ssid='PA55WORD-STEALER'" >/dev/null 2>&1; uci show wireless | awk -F= '/wifi-iface.*\.(ssid|encryption|key|mobility_domain|ieee80211r|ieee80211w)=/{print}' | sort | sha256sum | awk '{print $1}'
+      ansible.builtin.command: /tmp/openwrt-inspect.py fingerprint {{ openwrt_shared_ssids | join(',') }}
       register: openwrt_sec_fingerprint
       changed_when: false
       failed_when: false
