@@ -241,10 +241,50 @@ if [ -t 0 ]; then
     TTY_FLAGS="-i -t"
 fi
 
+# Hash before editing — compared afterwards so a quit-without-save or a
+# no-change save produces no commit.
+PRE_HASH=""
+if [ -f "$VAULT_FILE" ]; then
+    PRE_HASH="$(git hash-object "$VAULT_FILE" 2>/dev/null || shasum "$VAULT_FILE" 2>/dev/null || true)"
+fi
+
 # shellcheck disable=SC2086
-exec "$CONTAINER_RUNTIME" run --rm $TTY_FLAGS \
+"$CONTAINER_RUNTIME" run --rm $TTY_FLAGS \
     "${MOUNT_ARGS[@]}" \
     -e "EDITOR=$CONTAINER_EDITOR" \
     "$ANSIBLE_IMAGE" \
     ansible-vault "$ACTION" "/vault-dir/$VAULT_NAME" --vault-password-file "$VAULT_PW_CONTAINER" \
     "${@:3}"
+RUN_STATUS=$?
+
+# Auto-commit after a successful mutating action — an uncommitted vault edit
+# can be destroyed by any later git operation in the submodule (demonstrated
+# 2026-11-29: a reset --hard wiped a key addition). Commit ONLY the vault
+# file by explicit pathspec so foreign staged content can never ride along.
+# Never pushes — push/PR remains the operator's call.
+case "$ACTION" in
+    edit|rekey|create)
+        if [ "$RUN_STATUS" -eq 0 ] && [ -f "$VAULT_FILE" ]; then
+            POST_HASH="$(git hash-object "$VAULT_FILE" 2>/dev/null || shasum "$VAULT_FILE" 2>/dev/null || true)"
+            if [ -n "$POST_HASH" ] && [ "$POST_HASH" != "$PRE_HASH" ]; then
+                # Recompute repo context if the staleness-check block didn't
+                # run (e.g. create action) so the commit still lands.
+                if [ -z "${VAULT_REPO:-}" ]; then
+                    VAULT_REPO="$(git -C "$VAULT_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
+                    VAULT_REL="$(python3 -c "import os,sys;print(os.path.relpath(sys.argv[1],sys.argv[2]))" "$VAULT_FILE" "$VAULT_REPO" 2>/dev/null || true)"
+                fi
+                if [ -n "$VAULT_REPO" ]; then
+                    if git -C "$VAULT_REPO" add -- "$VAULT_REL" 2>/dev/null && \
+                       git -C "$VAULT_REPO" commit -q -m "chore(vault): update $VAULT_NAME via edit-vault.sh" -- "$VAULT_REL" 2>/dev/null; then
+                        echo "Vault change committed locally (pathspec-limited). Push/PR is your call." >&2
+                    else
+                        echo "WARNING: vault changed but auto-commit failed — commit it manually NOW." >&2
+                    fi
+                else
+                    echo "WARNING: vault changed but is not inside a git repo — no auto-commit possible." >&2
+                fi
+            fi
+        fi
+        ;;
+esac
+exit "$RUN_STATUS"
