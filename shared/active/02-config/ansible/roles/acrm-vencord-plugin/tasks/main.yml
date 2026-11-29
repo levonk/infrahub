@@ -230,6 +230,51 @@
           "settings.json plugin '$pluginName' enabled + configured" | Out-File $log -Append -Encoding utf8
         }
 
+        # --- native-settings.json: allow the API origin in Vencord's CSP ---
+        # Vencord patches Discord's CSP with a managed host whitelist. Without
+        # a customCspRules entry for the API host every plugin fetch fails with
+        # TypeError: Failed to fetch even though networking is fine.
+        $nativePath = Join-Path $settingsDir 'native-settings.json'
+        if (Test-Path $nativePath) {
+          $natRaw = Get-Content $nativePath -Raw
+        } else {
+          $natRaw = '{"plugins":{},"customCspRules":{}}'
+        }
+        $cspHost = ([Uri]$cfg.apiUrl).Authority
+        $cspKeyJson = ConvertTo-Json $cspHost -Compress
+        $cspValue = '[' + '"connect-src"' + ']'
+        if ([regex]::IsMatch($natRaw, [regex]::Escape($cspKeyJson) + '\s*:\s*\[\s*"connect-src"')) {
+          "native-settings.json customCspRules already correct" | Out-File $log -Append -Encoding utf8
+        } elseif ($natRaw -match [regex]::Escape($cspKeyJson)) {
+          "ERROR: native-settings.json has a conflicting entry for $cspHost - inspect manually" | Out-File $log -Append -Encoding utf8
+          exit 1
+        } else {
+          $cm = [regex]::Match($natRaw, '"customCspRules"\s*:\s*\{')
+          if ($cm.Success) {
+            $at2 = $cm.Index + $cm.Length
+          } else {
+            # no customCspRules object yet - create one around the entry by
+            # inserting right after the document opening brace instead
+            $om = [regex]::Match($natRaw, '\{')
+            if (-not $om.Success) { "ERROR: native-settings.json has no opening brace" | Out-File $log -Append -Encoding utf8; exit 1 }
+            $at2 = $om.Index + 1
+            $tailx = $natRaw.Substring($at2)
+            $commax = ''
+            if (-not $tailx.TrimStart().StartsWith('}')) { $commax = ',' }
+            $natRaw = $natRaw.Substring(0, $at2) + "`n  " + '"customCspRules": {}' + $commax + $tailx
+            $cm = [regex]::Match($natRaw, '"customCspRules"\s*:\s*\{')
+            $at2 = $cm.Index + $cm.Length
+          }
+          $tail2 = $natRaw.Substring($at2)
+          $comma2 = ''
+          if (-not $tail2.TrimStart().StartsWith('}')) { $comma2 = ',' }
+          $entry2 = "`n    " + $cspKeyJson + ': ' + $cspValue + $comma2
+          $natRaw = $natRaw.Substring(0, $at2) + $entry2 + $tail2
+          Write-JsonSafe $nativePath $natRaw
+          $changed = $true
+          "native-settings.json customCspRules -> $cspHost connect-src" | Out-File $log -Append -Encoding utf8
+        }
+
         # --- consume the config (contains the api key) ---
         Remove-Item '{{ acrm_vencord_config_path }}' -Force -ErrorAction SilentlyContinue
 
