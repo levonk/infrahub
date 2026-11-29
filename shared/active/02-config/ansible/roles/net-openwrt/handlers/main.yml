@@ -20,31 +20,33 @@
 # the host to return, and serial:1 + any_errors_fatal in the deploy play
 # makes the reboot double as a rollout gate. Placed LAST so every other
 # reload fires first (moot once the box reboots, but harmless).
-- name: reboot device for wireless change
-  # One handler, three steps in a block — separate handler entries would
-  # each need their own notify. ansible.builtin.reboot misdetects OpenWrt
-  # busybox boot state, so: setsid-detached reboot (busybox has no nohup;
-  # setsid survives the ssh session teardown), then port down/up waits.
-  block:
-    - name: issue backgrounded reboot
-      ansible.builtin.raw: "setsid sh -c 'sleep 2; /sbin/reboot' >/dev/null 2>&1 </dev/null &"
-      ignore_errors: true
+# ansible does not resolve a block nested under a handler name, so the three
+# steps are separate handlers sharing one listen topic; they run in order.
+# ansible.builtin.reboot misdetects busybox boot state, so the reboot is a
+# setsid-detached raw command (busybox has no nohup; setsid survives the ssh
+# session teardown), followed by explicit port 22 down/up waits.
+- name: issue reboot for wireless change
+  ansible.builtin.raw: "setsid sh -c 'sleep 2; /sbin/reboot' >/dev/null 2>&1 </dev/null &"
+  ignore_errors: true
+  listen: "reboot device for wireless change"
 
-    - name: wait for device to go down
-      ansible.builtin.wait_for:
-        port: 22
-        host: "{{ ansible_host | default(inventory_hostname) }}"
-        state: stopped
-        timeout: 90
-      ignore_errors: true
+- name: wait for device to go down
+  ansible.builtin.wait_for:
+    port: 22
+    host: "{{ ansible_host | default(inventory_hostname) }}"
+    state: stopped
+    timeout: 90
+  ignore_errors: true
+  listen: "reboot device for wireless change"
 
-    - name: wait for device to return
-      ansible.builtin.wait_for:
-        port: 22
-        host: "{{ ansible_host | default(inventory_hostname) }}"
-        state: started
-        delay: 100
-        timeout: 600
+- name: wait for device to return
+  ansible.builtin.wait_for:
+    port: 22
+    host: "{{ ansible_host | default(inventory_hostname) }}"
+    state: started
+    delay: 100
+    timeout: 600
+  listen: "reboot device for wireless change"
 
 - name: reload dropbear
   ansible.builtin.command: /etc/init.d/dropbear reload
