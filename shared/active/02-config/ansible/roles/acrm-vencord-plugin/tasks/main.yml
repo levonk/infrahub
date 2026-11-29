@@ -278,11 +278,11 @@
         # --- consume the config (contains the api key) ---
         Remove-Item '{{ acrm_vencord_config_path }}' -Force -ErrorAction SilentlyContinue
 
-        # --- restart Vesktop inside this interactive session (only when we wrote) ---
+        # --- restart Vesktop inside this interactive session. The script always
+        #     stops Vesktop above, and dist-only updates need a restart even when
+        #     the JSON configuration was already correct.
         if (-not $changed) {
-          "no config changes - leaving Vesktop running" | Out-File $log -Append -Encoding utf8
-          "=== done $(Get-Date -Format o) ===" | Out-File $log -Append -Encoding utf8
-          exit 0
+          "no config changes - restarting to load staged dist" | Out-File $log -Append -Encoding utf8
         }
         Start-Sleep -Seconds 2  # project-lint: disable=magic-int  Windows/PowerShell config value, not a standalone magic number
         $exe = $null
