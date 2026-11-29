@@ -110,7 +110,7 @@
         $survivors = @(Get-Process -Name 'Vesktop' -ErrorAction SilentlyContinue)
         "Vesktop stopped ($waited ms, survivors=$($survivors.Count))" | Out-File $log -Append -Encoding utf8
         if ($survivors.Count -gt 0) {
-          # A surviving process can flush stale state over our edits — abort rather than risk it.
+          # A surviving process can flush stale state over our edits - abort rather than risk it.
           "ERROR: Vesktop processes still alive after stop: $($survivors.Id -join ',')" | Out-File $log -Append -Encoding utf8
           exit 1
         }
@@ -179,25 +179,26 @@
         } else {
           $setRaw = '{"plugins":{}}'
         }
-        # flat entry — our plugin settings have no nested objects, so the
+        # flat entry - our plugin settings have no nested objects, so the
         # first closing brace after the entry's opening brace is its end
         $entryJson = (@{
           enabled         = $true
           acrmApiUrl      = $cfg.apiUrl
           acrmApiKey      = $cfg.apiKey
           capturePresence = $true
+          captureVoiceStates = $true
         } | ConvertTo-Json -Compress)
         $pluginKeyJson = ConvertTo-Json $pluginName
         $pluginKeyPattern = '"' + [regex]::Escape($pluginName) + '"\s*:\s*\{[^{}]*\}'
         $pluginPresent = $setRaw -match ('"' + [regex]::Escape($pluginName) + '"')
         if ([regex]::IsMatch($setRaw, $pluginKeyPattern)) {
-          # entry exists — only rewrite when values actually differ, and only
+          # entry exists - only rewrite when values actually differ, and only
           # the entry's own {...} span (surrounding bytes untouched)
           $em = [regex]::Match($setRaw, $pluginKeyPattern)
           $existing = $em.Value
           $alreadyCorrect = $existing -match '"enabled"\s*:\s*true'
-          foreach ($kv in @('acrmApiUrl', 'acrmApiKey', 'capturePresence')) {
-            $want = if ($kv -eq 'capturePresence') { 'true' } else { (ConvertTo-Json $(if ($kv -eq 'acrmApiUrl') { $cfg.apiUrl } else { $cfg.apiKey })) }
+          foreach ($kv in @('acrmApiUrl', 'acrmApiKey', 'capturePresence', 'captureVoiceStates')) {
+            $want = if ($kv -in @('capturePresence', 'captureVoiceStates')) { 'true' } else { (ConvertTo-Json $(if ($kv -eq 'acrmApiUrl') { $cfg.apiUrl } else { $cfg.apiKey })) }
             if ($existing -notmatch ('"' + $kv + '"\s*:\s*' + [regex]::Escape($want))) { $alreadyCorrect = $false; break }
           }
           if (-not $alreadyCorrect) {
@@ -210,12 +211,12 @@
             "settings.json plugin '$pluginName' already correct" | Out-File $log -Append -Encoding utf8
           }
         } elseif ($pluginPresent) {
-          # name exists but not as a flat entry (nested settings?) — refuse
+          # name exists but not as a flat entry (nested settings?) - refuse
           # rather than risk a duplicate key or corrupted structure
-          "ERROR: plugin '$pluginName' exists in settings.json but isn't a flat entry — inspect manually" | Out-File $log -Append -Encoding utf8
+          "ERROR: plugin '$pluginName' exists in settings.json but isn't a flat entry - inspect manually" | Out-File $log -Append -Encoding utf8
           exit 1
         } else {
-          # no entry — insert right after `"plugins": {` opening brace
+          # no entry - insert right after `"plugins": {` opening brace
           $pm = [regex]::Match($setRaw, '"plugins"\s*:\s*\{')
           if (-not $pm.Success) { "ERROR: settings.json has no plugins object" | Out-File $log -Append -Encoding utf8; exit 1 }
           $at = $pm.Index + $pm.Length
@@ -234,7 +235,7 @@
 
         # --- restart Vesktop inside this interactive session (only when we wrote) ---
         if (-not $changed) {
-          "no config changes — leaving Vesktop running" | Out-File $log -Append -Encoding utf8
+          "no config changes - leaving Vesktop running" | Out-File $log -Append -Encoding utf8
           "=== done $(Get-Date -Format o) ===" | Out-File $log -Append -Encoding utf8
           exit 0
         }
