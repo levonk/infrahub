@@ -22,7 +22,9 @@
 # reload fires first (moot once the box reboots, but harmless).
 - name: reboot device for wireless change
   ansible.builtin.reboot:
-    reboot_timeout: 300
+    reboot_timeout: 600  # velop01 boot+tailnet+ssh took >400s in practice
+    # OpenWrt busybox has no `shutdown` — the module's default command.
+    reboot_command: /sbin/reboot
 
 - name: reload dropbear
   ansible.builtin.command: /etc/init.d/dropbear reload
