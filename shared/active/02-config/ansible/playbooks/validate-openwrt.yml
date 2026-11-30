@@ -113,6 +113,23 @@
       when: openwrt_mode == "ap"
       tags: ["validate", "openwrt"]
 
+    - name: "Live dhcp UCI config"
+      ansible.builtin.command: uci show dhcp
+      register: openwrt_uci_dhcp
+      changed_when: false
+      failed_when: false
+      when: openwrt_mode == "router" or ((openwrt_extra_interfaces | default([])) | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0)
+      tags: ["validate", "openwrt"]
+
+    - name: "Check rebind exceptions are committed"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'dnsmasq rebind exception ' + item, 'ok': item in (openwrt_uci_dhcp.stdout | default(''))}] }}"
+      loop: "{{ openwrt_dns_rebind_domains | default([]) }}"
+      when: >-
+        (openwrt_mode == "router" or ((openwrt_extra_interfaces | default([])) | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0))
+        and (openwrt_dns_rebind_domains | default([])) | length > 0
+      tags: ["validate", "openwrt"]
+
     - name: "Tailscale interface address"
       ansible.builtin.command: ip -4 addr show tailscale0
       register: openwrt_ts_addr
@@ -234,7 +251,7 @@
       ansible.builtin.set_fact:
         validation_results: "{{ validation_results + [{'check': 'trusted-SSID security config identical across velop01/velop02', 'ok': (openwrt_sec_fp in hostvars_peer_fps) or (hostvars_peer_fps | length == 0), 'fix': 'nodes disagree on trusted SSID encryption/key/FT — one node rendered a different lineage; redeploy BOTH nodes (staged order), then revalidate'}] }}"
       vars:
-        hostvars_peer_fps: "{{ groups['openwrt_aps'] | difference([inventory_hostname]) | map('extract', hostvars, 'openwrt_sec_fp') | select('truthy') | list }}"
+        hostvars_peer_fps: "{{ groups['openwrt_aps'] | difference([inventory_hostname]) | map('extract', hostvars) | map(attribute='openwrt_sec_fp', default='') | select('truthy') | list }}"
       when: openwrt_sec_fp is defined and (openwrt_sec_fp | length) > 0
       tags: ["validate", "openwrt"]
 
