@@ -1,0 +1,181 @@
+---
+# Validate QNAP NAS Deployment Playbook
+# Location: shared/active/02-config/ansible/playbooks/validate-qnap.yml
+#
+# Read-only post-deployment checks for QNAP QTS appliances. Uses raw shell
+# because QTS does not provide a dependable Python interpreter.
+#
+# Usage:
+#   ansible-playbook \
+#     -i levonk/active/02-config/ansible/inventories/localnet.yml \
+#     shared/active/02-config/ansible/playbooks/validate-qnap.yml \
+#     --vault-password-file ~/.ansible/vault_password \
+#     --limit qnap01
+
+- name: "Validate QNAP NAS devices"
+  hosts: qnap_hosts
+  gather_facts: false
+  become: false
+
+  vars:
+    validation_results: []
+    storage_qnap_smb_port: "{{ infra_port_storage_smb_tcp }}"
+
+  pre_tasks:
+    - name: "Load shared infrastructure variable schemas"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+      tags: ["always"]
+
+    - name: "Load client infrastructure overrides (levonk)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+      tags: ["always"]
+
+  tasks:
+    - name: "Check Tailscale QPKG installation state"
+      ansible.builtin.raw: |
+        version="$(/sbin/getcfg Tailscale Version -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        enable="$(/sbin/getcfg Tailscale Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        root="$(/sbin/getcfg Tailscale Install_Path -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        echo "version=${version}"
+        echo "enable=${enable}"
+        echo "install_path=${root}"
+        [ -n "${version}" ] && [ "${enable}" = "TRUE" ] && [ -x "${root}/tailscale" ]
+      register: qnap_val_qpkg
+      changed_when: false
+      failed_when: false
+      tags: ["validate", "qnap", "tailscale"]
+
+    - name: "Record QPKG check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Tailscale QPKG installed+enabled', 'ok': (qnap_val_qpkg.rc | default(1)) == 0}] }}"
+      tags: ["validate", "qnap", "tailscale"]
+
+    - name: "Check tailscaled process"
+      ansible.builtin.raw: |
+        if [ -e /tmp/tailscale/tailscaled.pid ]; then
+          pid="$(cat /tmp/tailscale/tailscaled.pid 2>/dev/null || true)"
+          [ -n "${pid}" ] && [ -d "/proc/${pid}" ]
+        else
+          pgrep tailscaled >/dev/null 2>&1 || ps 2>/dev/null | grep '[t]ailscaled' >/dev/null 2>&1
+        fi
+      register: qnap_val_process
+      changed_when: false
+      failed_when: false
+      tags: ["validate", "qnap", "tailscale"]
+
+    - name: "Record process check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'tailscaled process running', 'ok': (qnap_val_process.rc | default(1)) == 0}] }}"
+      tags: ["validate", "qnap", "tailscale"]
+
+    - name: "Read Tailscale backend state"
+      ansible.builtin.raw: |
+        root="$(/sbin/getcfg Tailscale Install_Path -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        ts="${root}/tailscale"
+        sock="{{ storage_qnap_tailscale_socket | default('/tmp/tailscale/tailscaled.sock') }}"
+        json="$(${ts} --socket=${sock} status --json 2>/dev/null || true)"
+        if printf '%s' "${json}" | grep -Eq '"BackendState"[[:space:]]*:[[:space:]]*"Running"'; then
+          echo "backend=Running"
+          backend_rc=0
+        else
+          echo "backend=not-running"
+          backend_rc=1
+        fi
+        if printf '%s' "${json}" | grep -Eq '"Tags"[[:space:]]*:[[:space:]]*\[[[:space:]]*"tag:'; then
+          echo "tagged=yes"
+        else
+          echo "tagged=no"
+        fi
+        echo "tailscale_ipv4=$(${ts} --socket=${sock} ip -4 2>/dev/null | head -n 1)"
+        echo "status_begin"
+        ${ts} --socket=${sock} status 2>&1 || true
+        echo "status_end"
+        exit "${backend_rc}"
+      register: qnap_val_tailscale
+      changed_when: false
+      failed_when: false
+      tags: ["validate", "qnap", "tailscale"]
+
+    - name: "Record Tailscale backend check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Tailscale backend Running', 'ok': (qnap_val_tailscale.rc | default(1)) == 0}] }}"
+      tags: ["validate", "qnap", "tailscale"]
+
+    - name: "Record tagged-node check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Tailscale node is tagged (non-expiring identity)', 'ok': 'tagged=yes' in qnap_val_tailscale.stdout}] }}"
+      when: storage_qnap_tailscale_require_tagged_node | bool
+      tags: ["validate", "qnap", "tailscale"]
+
+    - name: "Check SSH authorized key state"
+      ansible.builtin.raw: |
+        test -f /root/.ssh/authorized_keys && test "$(stat -c '%a' /root/.ssh/authorized_keys 2>/dev/null || echo 600)" = "600"
+      register: qnap_val_ssh_keys
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_admin_ssh_public_keys | length > 0
+      tags: ["validate", "qnap", "ssh"]
+
+    - name: "Record SSH key check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'admin authorized_keys present with mode 600', 'ok': (qnap_val_ssh_keys.rc | default(1)) == 0}] }}"
+      when: storage_qnap_admin_ssh_public_keys | length > 0
+      tags: ["validate", "qnap", "ssh"]
+
+    - name: "Check SMB protocol configuration"
+      ansible.builtin.raw: |
+        mincur="$(/sbin/getcfg global 'min protocol' -f /etc/config/smb.conf 2>/dev/null || true)"
+        maxcur="$(/sbin/getcfg global 'max protocol' -f /etc/config/smb.conf 2>/dev/null || true)"
+        echo "min_protocol=${mincur}"
+        echo "max_protocol=${maxcur}"
+        [ "${mincur}" = "{{ storage_qnap_smb_min_protocol }}" ] && [ "${maxcur}" = "{{ storage_qnap_smb_max_protocol }}" ]
+      register: qnap_val_smb_config
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_smb_enabled | bool
+      tags: ["validate", "qnap", "smb"]
+
+    - name: "Record SMB config check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'SMB protocol bounds enforced', 'ok': (qnap_val_smb_config.rc | default(1)) == 0}] }}"
+      when: storage_qnap_smb_enabled | bool
+      tags: ["validate", "qnap", "smb"]
+
+    - name: "Check SMB listener"
+      ansible.builtin.raw: |
+        smbport="{{ storage_qnap_smb_port | default('445') }}"
+        netstat -ltn 2>/dev/null | grep -E "(^|[[:space:]])(0\.0\.0\.0|\[::\]|::):${smbport}[[:space:]]" >/dev/null 2>&1 ||
+        netstat -ltn 2>/dev/null | grep -E "[[:space:]][^[:space:]]*:${smbport}[[:space:]]" >/dev/null 2>&1
+      register: qnap_val_smb_listener
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_smb_enabled | bool
+      tags: ["validate", "qnap", "smb"]
+
+    - name: "Record SMB listener check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'SMB service listening on configured TCP port', 'ok': (qnap_val_smb_listener.rc | default(1)) == 0}] }}"
+      when: storage_qnap_smb_enabled | bool
+      tags: ["validate", "qnap", "smb"]
+
+    - name: "Validation summary"
+      ansible.builtin.debug:
+        msg: |
+          ========================================
+          QNAP validation — {{ inventory_hostname }}
+          ========================================
+          {% for r in validation_results %}
+          {{ 'PASS' if r.ok else 'FAIL' }}  {{ r.check }}
+          {% endfor %}
+
+          QPKG: {{ qnap_val_qpkg.stdout | default('unavailable') }}
+          Tailscale: {{ qnap_val_tailscale.stdout | default('unavailable') }}
+          SMB config: {{ qnap_val_smb_config.stdout | default('unavailable') }}
+          ========================================
+      tags: ["validate", "qnap"]

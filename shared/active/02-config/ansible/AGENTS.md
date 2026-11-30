@@ -90,6 +90,8 @@ See [`internal-docs/troubleshooting/ansible-lint.md`](../../../internal-docs/tro
 | `validate-dns.yml` | `levonk/.../inventories/oci.yml` | `cloud_servers` | Oracle Linux (EL) | read-only post-deploy checks for the cno DNS chain |
 | `deploy-openwrt.yml` | `levonk/.../inventories/localnet.yml` | `openwrt_aps` | OpenWrt | velop01/velop02 (Linksys VLP01/WHW01) APs; bootstraps python3-light then renders UCI configs |
 | `validate-openwrt.yml` | `levonk/.../inventories/localnet.yml` | `openwrt_aps` | OpenWrt | read-only post-deploy checks for the Velop APs |
+| `deploy-qnap.yml` | `levonk/.../inventories/localnet.yml` | `qnap_hosts` | QNAP QTS | qnap01 (TS-853A NAS); raw-shell Tailscale QPKG + SMB protocol enforcement |
+| `validate-qnap.yml` | `levonk/.../inventories/localnet.yml` | `qnap_hosts` | QNAP QTS | read-only post-deploy checks for Tailscale QPKG/auth state and SMB listener |
 | `deploy-wanbonding.yml` ⚠️ NOT YET DEPLOYED | `levonk/.../inventories/oci.yml` | `cloud_servers`, `wanbonding_vms` | Oracle Linux (EL host) + Debian arm64 (guest) | provisions bonding-vm (2nd KVM guest) + DNAT WAN ports; configures MPTCP guest kernel + shadowsocks/glorytun containers — manual approval required, see ADR-20261115001 |
 | `validate-wanbonding.yml` | `levonk/.../inventories/oci.yml` | `cloud_servers`, `wanbonding_vms` | EL + Debian arm64 | read-only checks: VM state, DNAT, MPTCP sysctl, listeners, glorytun dev, containers, nftables |
 | `deploy-imagination-studio.yml` | `levonk/.../inventories/localnet.yml --limit kckinai` | `localnet_hosts` | Linux | kckinai (GB10) — native Imagination Studio converge: `ai-imagination-studio` role (deps, checkout @ v4.5.0, dirs, env, systemd --user unit + linger, tailnet bind :7870) |

@@ -1,0 +1,362 @@
+---
+# QNAP QTS is not a normal Linux distribution: no systemd, no package manager,
+# and no reliable Python for Ansible modules. All host operations here use raw.
+
+- name: Validate required QNAP variables
+  ansible.builtin.assert:
+    that:
+      - storage_qnap_tailscale_package_release is defined
+      - storage_qnap_tailscale_package_release | length > 0
+      - storage_qnap_tailscale_package_url is defined
+      - storage_qnap_tailscale_package_url | length > 0
+      - storage_qnap_tailscale_package_sha256 is defined
+      - storage_qnap_tailscale_package_sha256 | length == 64
+      - storage_qnap_tailscale_hostname is defined
+      - storage_qnap_tailscale_auth_key is defined
+      - storage_qnap_tailscale_auth_key | length > 0
+    fail_msg: "ERROR: QNAP Tailscale variables are incomplete. Check vpn_tailscale_auth_key in the client vault and storage-qnap defaults."
+    success_msg: "QNAP variables validated."
+  tags: ["always", "validate"]
+
+- name: Ensure operator SSH public keys are authorized for QNAP admin
+  ansible.builtin.raw: |
+    tmp="/tmp/qnap-authorized-keys.$$"
+    printf '%s\n' {{ storage_qnap_admin_ssh_public_keys | map('quote') | join(' ') }} >"${tmp}"
+
+    mkdir -p /root/.ssh
+    chmod 700 /root/.ssh
+    chown 0:0 /root/.ssh 2>/dev/null || true
+    touch /root/.ssh/authorized_keys
+    chmod 600 /root/.ssh/authorized_keys
+    chown 0:0 /root/.ssh/authorized_keys 2>/dev/null || true
+
+    changed=0
+    while IFS= read -r key; do
+      [ -n "${key}" ] || continue
+      if ! grep -qxF "${key}" /root/.ssh/authorized_keys 2>/dev/null; then
+        printf '%s\n' "${key}" >>/root/.ssh/authorized_keys
+        changed=1
+      fi
+    done <"${tmp}"
+    rm -f "${tmp}"
+
+    if [ "${changed}" -eq 1 ]; then
+      echo "SSH_KEYS_CHANGED"
+    else
+      echo "SSH_KEYS_CURRENT"
+    fi
+  register: qnap_ssh_keys
+  changed_when: "'SSH_KEYS_CHANGED' in qnap_ssh_keys.stdout"
+  when: storage_qnap_admin_ssh_public_keys | length > 0
+  tags: ["qnap", "ssh", "keys"]
+
+- name: Check QNAP architecture and current QPKG state
+  ansible.builtin.raw: |
+    arch="$(uname -m)"
+    echo "arch=${arch}"
+    echo "version=$(/sbin/getcfg Tailscale Version -f /etc/config/qpkg.conf 2>/dev/null || true)"
+    echo "enable=$(/sbin/getcfg Tailscale Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+    echo "install_path=$(/sbin/getcfg Tailscale Install_Path -f /etc/config/qpkg.conf 2>/dev/null || true)"
+    echo "service_port=$(/sbin/getcfg Tailscale Service_Port -f /etc/config/qpkg.conf 2>/dev/null || true)"
+    if [ "${arch}" != "{{ storage_qnap_tailscale_arch }}" ]; then
+      echo "ERROR: expected architecture {{ storage_qnap_tailscale_arch }}, got ${arch}" >&2
+      exit 21
+    fi
+  register: qnap_initial_state
+  changed_when: false
+  tags: ["qnap", "tailscale", "check"]
+
+- name: Install or upgrade Tailscale QPKG
+  ansible.builtin.raw: |
+    desired="{{ storage_qnap_tailscale_package_release }}"
+    current="$(/sbin/getcfg Tailscale Version -f /etc/config/qpkg.conf 2>/dev/null || true)"
+    install_enabled="{{ 'true' if storage_qnap_tailscale_install_enabled else 'false' }}"
+    upgrade_enabled="{{ 'true' if storage_qnap_tailscale_upgrade_enabled else 'false' }}"
+
+    if [ "${current}" = "${desired}" ]; then
+      echo "QPKG_CURRENT version=${current}"
+      exit 0
+    fi
+
+    if [ -z "${current}" ] && [ "${install_enabled}" != "true" ]; then
+      echo "ERROR: Tailscale QPKG is not installed and installation is disabled" >&2
+      exit 22
+    fi
+
+    if [ -n "${current}" ] && [ "${upgrade_enabled}" != "true" ]; then
+      echo "QPKG_SKIPPED installed=${current} desired=${desired}"
+      exit 0
+    fi
+
+    pkg="/tmp/{{ storage_qnap_tailscale_package_name }}"
+    log="${pkg}.install.log"
+    rm -f "${pkg}" "${log}"
+    echo "Downloading {{ storage_qnap_tailscale_package_url }}"
+    if command -v wget >/dev/null 2>&1; then
+      wget -q -O "${pkg}" "{{ storage_qnap_tailscale_package_url }}"
+    elif command -v curl >/dev/null 2>&1; then
+      curl -fsSL -o "${pkg}" "{{ storage_qnap_tailscale_package_url }}"
+    else
+      echo "ERROR: neither wget nor curl is available on QNAP" >&2
+      exit 23
+    fi
+    [ -s "${pkg}" ] || {
+      echo "ERROR: QPKG download failed" >&2
+      exit 23
+    }
+
+    if command -v sha256sum >/dev/null 2>&1; then
+      actual="$(sha256sum "${pkg}" | awk '{print $1}')"
+    elif command -v openssl >/dev/null 2>&1; then
+      actual="$(openssl dgst -sha256 "${pkg}" | awk '{print $NF}')"
+    else
+      echo "ERROR: no sha256 verification tool found on QNAP" >&2
+      rm -f "${pkg}"
+      exit 24
+    fi
+
+    if [ "${actual}" != "{{ storage_qnap_tailscale_package_sha256 }}" ]; then
+      echo "ERROR: QPKG sha256 mismatch: ${actual}" >&2
+      rm -f "${pkg}"
+      exit 25
+    fi
+
+    sh "${pkg}" >"${log}" 2>&1
+    rc=$?
+    cat "${log}"
+
+    install_path="$(/sbin/getcfg Tailscale Install_Path -f /etc/config/qpkg.conf 2>/dev/null || true)"
+    after="$(/sbin/getcfg Tailscale Version -f /etc/config/qpkg.conf 2>/dev/null || true)"
+    rm -f "${pkg}" "${log}"
+
+    if { [ "${rc}" -eq 0 ] || [ "${rc}" -eq 10 ]; } && [ "${after}" = "${desired}" ] && [ -x "${install_path}/tailscale" ]; then
+      echo "QPKG_INSTALLED version=${after}"
+      exit 0
+    fi
+
+    echo "ERROR: QPKG installer did not reach desired state (rc=${rc}, version=${after})" >&2
+    exit 26
+  register: qnap_qpkg_install
+  changed_when: "'QPKG_INSTALLED' in qnap_qpkg_install.stdout"
+  when: "'version=' ~ storage_qnap_tailscale_package_release not in qnap_initial_state.stdout"
+  tags: ["qnap", "tailscale", "package"]
+
+- name: Enable and start Tailscale QPKG service
+  ansible.builtin.raw: |
+    conf="/etc/config/qpkg.conf"
+    enabled="$(/sbin/getcfg Tailscale Enable -u -d FALSE -f ${conf} 2>/dev/null || true)"
+    changed=0
+
+    if [ "${enabled}" != "TRUE" ]; then
+      /sbin/setcfg Tailscale Enable TRUE -f "${conf}"
+      changed=1
+    fi
+
+    service_port="$(/sbin/getcfg Tailscale Service_Port -f ${conf} 2>/dev/null || true)"
+    if [ "${service_port}" != "{{ storage_qnap_tailscale_port }}" ]; then
+      /sbin/setcfg Tailscale Service_Port "{{ storage_qnap_tailscale_port }}" -f "${conf}"
+      changed=1
+    fi
+
+    if [ ! -x /etc/init.d/Tailscale.sh ]; then
+      install_path="$(/sbin/getcfg Tailscale Install_Path -f ${conf} 2>/dev/null || true)"
+      if [ -x "${install_path}/Tailscale.sh" ]; then
+        ln -sf "${install_path}/Tailscale.sh" /etc/init.d/Tailscale.sh
+        ln -sf /etc/init.d/Tailscale.sh /etc/rcS.d/QS101Tailscale
+        changed=1
+      else
+        echo "ERROR: Tailscale service script is missing" >&2
+        exit 27
+      fi
+    fi
+
+    was_running=0
+    if [ -e /tmp/tailscale/tailscaled.pid ]; then
+      pid="$(cat /tmp/tailscale/tailscaled.pid 2>/dev/null || true)"
+      [ -n "${pid}" ] && [ -d "/proc/${pid}" ] && was_running=1
+    fi
+
+    /etc/init.d/Tailscale.sh start || {
+      echo "ERROR: Tailscale service failed to start" >&2
+      exit 28
+    }
+
+    if [ "${changed}" -eq 1 ] || [ "${was_running}" -eq 0 ]; then
+      echo "TAILSCALE_SERVICE_CHANGED"
+    else
+      echo "TAILSCALE_SERVICE_CURRENT"
+    fi
+  register: qnap_tailscale_service
+  changed_when: "'TAILSCALE_SERVICE_CHANGED' in qnap_tailscale_service.stdout"
+  tags: ["qnap", "tailscale", "service"]
+
+- name: Inspect Tailscale daemon authentication state
+  ansible.builtin.raw: |
+    root="$(/sbin/getcfg Tailscale Install_Path -f /etc/config/qpkg.conf 2>/dev/null || true)"
+    ts="${root}/tailscale"
+    sock="{{ storage_qnap_tailscale_socket }}"
+    if [ ! -x "${ts}" ]; then
+      echo "ERROR: tailscale CLI missing at ${ts}" >&2
+      exit 29
+    fi
+    json="$(${ts} --socket=${sock} status --json 2>/dev/null || true)"
+    if printf '%s' "${json}" | grep -Eq '"BackendState"[[:space:]]*:[[:space:]]*"Running"'; then
+      echo "TS_RUNNING"
+    else
+      echo "TS_NOT_RUNNING"
+    fi
+    if printf '%s' "${json}" | grep -Eq '"Tags"[[:space:]]*:[[:space:]]*\[[[:space:]]*"tag:'; then
+      echo "TS_TAGGED"
+    else
+      echo "TS_UNTAGGED"
+    fi
+    echo "status_summary_begin"
+    ${ts} --socket=${sock} status 2>&1 || true
+    echo "status_summary_end"
+  register: qnap_tailscale_state
+  changed_when: false
+  tags: ["qnap", "tailscale", "check"]
+
+- name: Authenticate QNAP to Tailscale non-interactively
+  ansible.builtin.raw: |
+    root="$(/sbin/getcfg Tailscale Install_Path -f /etc/config/qpkg.conf 2>/dev/null || true)"
+    ts="${root}/tailscale"
+    sock="{{ storage_qnap_tailscale_socket }}"
+    json="$(${ts} --socket=${sock} status --json 2>/dev/null || true)"
+    force_reauth="false"
+    if printf '%s' "${json}" | grep -Eq '"BackendState"[[:space:]]*:[[:space:]]*"Running"'; then
+      force_reauth="true"
+    fi
+
+    set -- \
+      --auth-key='{{ storage_qnap_tailscale_auth_key }}' \
+      --force-reauth=${force_reauth} \
+      --accept-dns={{ storage_qnap_tailscale_accept_dns | lower }} \
+      --accept-routes={{ storage_qnap_tailscale_accept_routes | lower }} \
+      --ssh={{ storage_qnap_tailscale_enable_ssh | lower }} \
+      --advertise-exit-node={{ storage_qnap_tailscale_run_exit_node | lower }} \
+      --timeout={{ storage_qnap_tailscale_verify_timeout_seconds }}s
+    if [ -n '{{ storage_qnap_tailscale_hostname }}' ]; then
+      set -- "$@" --hostname='{{ storage_qnap_tailscale_hostname }}'
+    fi
+    "${ts}" --socket="${sock}" up "$@"
+    echo "TAILSCALE_AUTHENTICATED"
+  register: qnap_tailscale_auth
+  changed_when: true
+  no_log: true
+  when:
+    - "'TS_NOT_RUNNING' in qnap_tailscale_state.stdout or storage_qnap_tailscale_force_reauth | bool or (storage_qnap_tailscale_require_tagged_node | bool and 'TS_UNTAGGED' in qnap_tailscale_state.stdout)"
+  tags: ["qnap", "tailscale", "auth"]
+
+- name: Enforce Tailscale client preferences
+  ansible.builtin.raw: |
+    root="$(/sbin/getcfg Tailscale Install_Path -f /etc/config/qpkg.conf 2>/dev/null || true)"
+    ts="${root}/tailscale"
+    sock="{{ storage_qnap_tailscale_socket }}"
+
+    getval() {
+      "${ts}" --socket="${sock}" get "$1" 2>/dev/null | awk 'NF { line=$0 } END { print line }'
+    }
+
+    want_hostname="{{ storage_qnap_tailscale_hostname }}"
+    want_dns="{{ storage_qnap_tailscale_accept_dns | lower }}"
+    want_routes="{{ storage_qnap_tailscale_accept_routes | lower }}"
+    want_ssh="{{ storage_qnap_tailscale_enable_ssh | lower }}"
+    want_exit="{{ storage_qnap_tailscale_run_exit_node | lower }}"
+
+    changed=0
+    if [ -n "${want_hostname}" ]; then
+      [ "$(getval hostname)" = "${want_hostname}" ] || changed=1
+    fi
+    [ "$(getval accept-dns)" = "${want_dns}" ] || changed=1
+    [ "$(getval accept-routes)" = "${want_routes}" ] || changed=1
+    [ "$(getval ssh)" = "${want_ssh}" ] || changed=1
+    [ "$(getval advertise-exit-node)" = "${want_exit}" ] || changed=1
+
+    if [ "${changed}" -eq 1 ]; then
+      set -- \
+        --accept-dns="${want_dns}" \
+        --accept-routes="${want_routes}" \
+        --ssh="${want_ssh}" \
+        --advertise-exit-node="${want_exit}"
+      if [ -n "${want_hostname}" ]; then
+        set -- "$@" --hostname="${want_hostname}"
+      fi
+      "${ts}" --socket="${sock}" set "$@"
+      echo "TAILSCALE_PREFS_CHANGED"
+    else
+      echo "TAILSCALE_PREFS_CURRENT"
+    fi
+  register: qnap_tailscale_prefs
+  changed_when: "'TAILSCALE_PREFS_CHANGED' in qnap_tailscale_prefs.stdout"
+  tags: ["qnap", "tailscale", "preferences"]
+
+- name: Wait for Tailscale to report Running
+  ansible.builtin.raw: |
+    root="$(/sbin/getcfg Tailscale Install_Path -f /etc/config/qpkg.conf 2>/dev/null || true)"
+    ts="${root}/tailscale"
+    sock="{{ storage_qnap_tailscale_socket }}"
+    i=0
+    while [ "${i}" -lt {{ storage_qnap_tailscale_verify_timeout_seconds }} ]; do
+      json="$(${ts} --socket=${sock} status --json 2>/dev/null || true)"
+      if printf '%s' "${json}" | grep -Eq '"BackendState"[[:space:]]*:[[:space:]]*"Running"'; then
+        echo "TAILSCALE_RUNNING"
+        echo "tailscale_ipv4=$(${ts} --socket=${sock} ip -4 2>/dev/null | head -n 1)"
+        exit 0
+      fi
+      i=$((i + 1))
+      sleep 1
+    done
+    echo "ERROR: Tailscale did not reach Running state" >&2
+    ${ts} --socket=${sock} status 2>&1 || true
+    exit 30
+  register: qnap_tailscale_ready
+  changed_when: false
+  tags: ["qnap", "tailscale", "verify"]
+
+- name: Configure SMB minimum and maximum protocol versions
+  ansible.builtin.raw: |
+    minproto="{{ storage_qnap_smb_min_protocol }}"
+    maxproto="{{ storage_qnap_smb_max_protocol }}"
+    smbconf="/etc/config/smb.conf"
+    changed=0
+    restart_needed=0
+
+    if [ ! -f "${smbconf}" ]; then
+      echo "ERROR: ${smbconf} not found" >&2
+      exit 31
+    fi
+
+    mincur="$(/sbin/getcfg global 'min protocol' -f ${smbconf} 2>/dev/null || true)"
+    maxcur="$(/sbin/getcfg global 'max protocol' -f ${smbconf} 2>/dev/null || true)"
+    echo "smb_min_before=${mincur}"
+    echo "smb_max_before=${maxcur}"
+
+    if [ "${mincur}" != "${minproto}" ]; then
+      /sbin/setcfg global 'min protocol' "${minproto}" -f "${smbconf}"
+      changed=1
+      restart_needed=1
+    fi
+
+    if [ "${maxcur}" != "${maxproto}" ]; then
+      /sbin/setcfg global 'max protocol' "${maxproto}" -f "${smbconf}"
+      changed=1
+      restart_needed=1
+    fi
+
+    if [ "${restart_needed}" -eq 1 ]; then
+      /etc/init.d/smb.sh restart
+    fi
+
+    echo "smb_min_after=$(/sbin/getcfg global 'min protocol' -f ${smbconf} 2>/dev/null || true)"
+    echo "smb_max_after=$(/sbin/getcfg global 'max protocol' -f ${smbconf} 2>/dev/null || true)"
+
+    if [ "${changed}" -eq 1 ]; then
+      echo "SMB_CONFIG_CHANGED"
+    else
+      echo "SMB_CONFIG_CURRENT"
+    fi
+  register: qnap_smb_config
+  changed_when: "'SMB_CONFIG_CHANGED' in qnap_smb_config.stdout"
+  when: storage_qnap_smb_enabled | bool
+  tags: ["qnap", "smb", "configure"]
