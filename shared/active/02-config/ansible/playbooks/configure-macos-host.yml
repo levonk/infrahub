@@ -296,12 +296,19 @@
       register: nix_conf_state
       tags: ["nix", "configure"]
 
-    - name: "Ensure nix.conf has flakes + nix-command + optimisation enabled"
+    # Transient pre-activation nix.conf — exists only to bridge from the
+    # vanilla installer config to the first nix-darwin activation, which
+    # writes the managed nix.conf. Deliberately no auto-optimise-store:
+    # per-addition re-scan/hardlinking is quadratic in store size and
+    # grinds the initial multi-thousand-path closure population to a
+    # crawl (worst on old hardware — observed ~3 paths/35min on a 2011
+    # mini with the daemon stuck in nix::OptimiseStats). Whether the
+    # steady-state config keeps optimise enabled is the flake's business.
+    - name: "Ensure nix.conf has flakes + nix-command enabled"
       ansible.builtin.copy:
         dest: /etc/nix/nix.conf
         content: |
           experimental-features = nix-command flakes
-          auto-optimise-store = true
           keep-outputs = true
           keep-derivations = true
           accept-flake-config = true
