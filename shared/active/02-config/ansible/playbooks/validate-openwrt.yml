@@ -19,6 +19,23 @@
   vars:
     validation_results: []
 
+  pre_tasks:
+    - name: "Load shared infrastructure variable schemas"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - modes.yml
+        - timing.yml
+      tags: ["always"]
+
+    - name: "Load client infrastructure overrides (levonk)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - networks.yml
+        - domains.yml
+      tags: ["always"]
+
   tasks:
     - name: "Board info"
       ansible.builtin.command: ubus call system board
@@ -128,6 +145,17 @@
       when: >-
         (openwrt_mode == "router" or ((openwrt_extra_interfaces | default([])) | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0))
         and (openwrt_dns_rebind_domains | default([])) | length > 0
+      tags: ["validate", "openwrt"]
+
+    - name: "Check static DHCP leases are committed"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'static DHCP lease ' + item.name, 'ok': (item.mac in (openwrt_uci_dhcp.stdout | default(''))) and (item.ip in (openwrt_uci_dhcp.stdout | default('')))}] }}"
+      loop: "{{ openwrt_dhcp_static_leases | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: >-
+        (openwrt_mode == "router" or ((openwrt_extra_interfaces | default([])) | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0))
+        and (openwrt_dhcp_static_leases | default([])) | length > 0
       tags: ["validate", "openwrt"]
 
     - name: "Tailscale interface address"

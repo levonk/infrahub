@@ -37,6 +37,7 @@
         openwrt_dhcp_leasetime: "{{ openwrt_dhcp_leasetime | default('12h') }}"
         openwrt_extra_interfaces: "{{ openwrt_extra_interfaces | default([]) }}"
         openwrt_dns_rebind_domains: "{{ openwrt_dns_rebind_domains | default([]) }}"
+        openwrt_dhcp_static_leases: "{{ openwrt_dhcp_static_leases | default([]) }}"
 
   tasks:
     - name: "Render wireless config locally"
@@ -82,6 +83,22 @@
       when: >-
         (openwrt_mode == "router" or (openwrt_extra_interfaces | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0))
         and openwrt_dns_rebind_domains | length > 0
+
+    - name: "Structural expectations — static DHCP leases present in dhcp render"
+      ansible.builtin.assert:
+        that:
+          - "item.name in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-dhcp.conf')"
+          - "item.mac in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-dhcp.conf')"
+          - "item.ip in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-dhcp.conf')"
+        fail_msg: >-
+          RENDER REGRESSION on {{ inventory_hostname }}: static DHCP lease '{{ item.name }}'
+          is configured in openwrt_dhcp_static_leases but incomplete in the rendered dhcp config.
+      loop: "{{ openwrt_dhcp_static_leases }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: >-
+        (openwrt_mode == "router" or (openwrt_extra_interfaces | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0))
+        and openwrt_dhcp_static_leases | length > 0
 
     - name: "Render summary"
       ansible.builtin.debug:
