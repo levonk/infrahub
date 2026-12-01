@@ -46,6 +46,9 @@
     macos_infrahub_git_key_file: "{{ macos_auser_home }}/.ssh/{{ ansible_ssh_private_key_file | basename }}"
     # Minimum macOS major version that ships Apple Container (ARM only)
     macos_apple_container_min_major: "26"  # project-lint: disable=magic-int  macOS version number, not an operational value
+    # nix-darwin maintenance branch that still supports x86_64-darwin —
+    # matches the nix-darwin-x86 input ref used by client flakes.
+    macos_nix_darwin_apply_ref_x86: "git+https://github.com/LnL7/nix-darwin.git?ref=nix-darwin-26.05&shallow=1"
 
   pre_tasks:
     - name: "Gather ansible_facts"
@@ -293,12 +296,19 @@
       register: nix_conf_state
       tags: ["nix", "configure"]
 
-    - name: "Ensure nix.conf has flakes + nix-command + optimisation enabled"
+    # Transient pre-activation nix.conf — exists only to bridge from the
+    # vanilla installer config to the first nix-darwin activation, which
+    # writes the managed nix.conf. Deliberately no auto-optimise-store:
+    # per-addition re-scan/hardlinking is quadratic in store size and
+    # grinds the initial multi-thousand-path closure population to a
+    # crawl (worst on old hardware — observed ~3 paths/35min on a 2011
+    # mini with the daemon stuck in nix::OptimiseStats). Whether the
+    # steady-state config keeps optimise enabled is the flake's business.
+    - name: "Ensure nix.conf has flakes + nix-command enabled"
       ansible.builtin.copy:
         dest: /etc/nix/nix.conf
         content: |
           experimental-features = nix-command flakes
-          auto-optimise-store = true
           keep-outputs = true
           keep-derivations = true
           accept-flake-config = true
@@ -433,6 +443,20 @@
       when: brew_check.rc == 0 or brew_check.changed
       tags: ["brew", "install"]
 
+    # Any brew invocation that ran as root with HOME pointed at the ansible
+    # user's home (bootstrap, activation, ad-hoc debugging) leaves
+    # ~/Library/Caches/Homebrew root-owned — every later brew-as-auser call
+    # then dies in bootsnap with Errno::EACCES before it can even install.
+    - name: "Ensure Homebrew cache dir is owned by the ansible user"
+      ansible.builtin.file:
+        path: "{{ macos_auser_home }}/Library/Caches/Homebrew"
+        state: directory
+        owner: "{{ macos_auser }}"
+        group: "staff"
+        recurse: true
+      become: true
+      tags: ["brew", "install"]
+
     # Group-writable dirs fix writes, but /opt/homebrew/.git stays owned by
     # the installing user (auser). git's safe.directory check then refuses
     # to read the repo as other admin users (micro) — `brew update` reports
@@ -529,9 +553,22 @@
       when: macos_darwin_shared_dir is defined
       tags: ["nix-darwin", "deploy"]
 
+    # Upstream nix-darwin (what the `nix-darwin` flake registry entry resolves
+    # to) dropped x86_64-darwin after 26.05 — `nix run nix-darwin` fails with
+    # "does not provide attribute apps.x86_64-darwin.default" on Intel Macs.
+    # x86 hosts must run darwin-rebuild from the nix-darwin-26.05 maintenance
+    # branch — the same ref the client flakes pin as their nix-darwin-x86 input.
+    - name: "Select nix-darwin apply ref (x86_64 dropped upstream after 26.05)"
+      ansible.builtin.set_fact:
+        macos_nix_darwin_apply_ref: >-
+          {{ macos_nix_darwin_apply_ref_x86
+             if ansible_facts['architecture'] == 'x86_64'
+             else 'nix-darwin' }}
+      tags: ["nix-darwin", "apply"]
+
     - name: "Apply nix-darwin configuration"
       ansible.builtin.command: >
-        /nix/var/nix/profiles/default/bin/nix run nix-darwin -- switch
+        /nix/var/nix/profiles/default/bin/nix run {{ macos_nix_darwin_apply_ref }} -- switch
         --flake {{ macos_darwin_flake_dir }}#{{ inventory_hostname }}
         {{ macos_darwin_override_args | default('') }}
       become: true
@@ -569,6 +606,21 @@
       register: nix_darwin_active_target
       changed_when: false
       failed_when: false
+      tags: ["nix-darwin", "verify"]
+
+    # When the apply never produced a generation at all (e.g. `nix run` itself
+    # failed before building), both readlinks are empty — and empty == empty
+    # would falsely pass every mismatch check below as "active". Hard-fail
+    # here so the gate can never wave through a missing generation.
+    - name: "Fail if no system generation exists (apply never produced one)"
+      ansible.builtin.fail:
+        msg: |
+          nix-darwin apply produced no system generation —
+          /nix/var/nix/profiles/system does not exist. The switch never ran.
+          Switch exit code: {{ nix_darwin_switch.rc }}
+          Switch stderr (tail):
+          {{ nix_darwin_switch.stderr_lines[-5:] | default(['no stderr']) }}
+      when: nix_darwin_profile_target.stdout | default('') | length == 0
       tags: ["nix-darwin", "verify"]
 
     - name: "Restart activate-system daemon if generation is not active"
