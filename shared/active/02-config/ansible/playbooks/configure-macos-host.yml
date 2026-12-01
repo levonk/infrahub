@@ -436,6 +436,20 @@
       when: brew_check.rc == 0 or brew_check.changed
       tags: ["brew", "install"]
 
+    # Any brew invocation that ran as root with HOME pointed at the ansible
+    # user's home (bootstrap, activation, ad-hoc debugging) leaves
+    # ~/Library/Caches/Homebrew root-owned — every later brew-as-auser call
+    # then dies in bootsnap with Errno::EACCES before it can even install.
+    - name: "Ensure Homebrew cache dir is owned by the ansible user"
+      ansible.builtin.file:
+        path: "{{ macos_auser_home }}/Library/Caches/Homebrew"
+        state: directory
+        owner: "{{ macos_auser }}"
+        group: "staff"
+        recurse: true
+      become: true
+      tags: ["brew", "install"]
+
     # Group-writable dirs fix writes, but /opt/homebrew/.git stays owned by
     # the installing user (auser). git's safe.directory check then refuses
     # to read the repo as other admin users (micro) — `brew update` reports
