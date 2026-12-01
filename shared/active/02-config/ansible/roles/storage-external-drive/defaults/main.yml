@@ -13,8 +13,27 @@ external_storage_device_timeout: "{{ infra_storage_external_device_timeout | def
 external_storage_device_wait_timeout: "{{ infra_storage_external_device_wait_timeout | default(10) }}"
 external_storage_fstab_dump: "{{ infra_storage_external_fstab_dump | default(0) }}"
 external_storage_fstab_passno: "{{ infra_storage_external_fstab_passno | default(2) }}"
-external_storage_mount_options: "{{ infra_storage_external_mount_options | default('defaults,nofail,x-systemd.device-timeout=' ~ external_storage_device_timeout) }}"
+external_storage_mount_options: "{{ infra_storage_external_mount_options | default('defaults,nofail,x-systemd.automount,x-systemd.device-timeout=' ~ external_storage_device_timeout) }}"
 external_storage_allow_format: false
+
+# Optional whole-cache redirection. Targets live beneath the external mount;
+# original cache directories are copied first and then renamed aside as
+# non-destructive rollback backups before symlinks are installed.
+external_storage_cache_links_enabled: "{{ infra_storage_external_cache_links_enabled | default(false) }}"
+external_storage_cache_backup_suffix: ".internal-backup"
+external_storage_cache_links:
+  - name: "root-huggingface"
+    source: "/root/.cache/huggingface"
+    target: "{{ external_storage_mount_dir }}/ai/hf-cache"
+    owner: "root"
+    group: "root"
+    mode: "0755"
+  - name: "user-strata"
+    source: "/home/{{ external_storage_owner }}/.cache/strata"
+    target: "{{ external_storage_mount_dir }}/ai/strata-cache"
+    owner: "{{ external_storage_owner }}"
+    group: "{{ external_storage_group }}"
+    mode: "0755"
 
 # User-writable cold-storage layout. These are not active service paths; active
 # model caches and system journals remain on the internal SSD unless a service

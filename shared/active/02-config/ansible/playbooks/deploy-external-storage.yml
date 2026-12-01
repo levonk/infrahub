@@ -119,7 +119,14 @@
           Usage:
             {{ external_storage_df.stdout_lines[-1] }}
 
+          {% if external_storage_cache_links_enabled | default(false) | bool %}
+          Hugging Face and Strata cache roots are redirected to external
+          storage through their original paths. Datasets, generated outputs,
+          backups, and archived logs also belong here. The system journal
+          remains on internal storage.
+          {% else %}
           Layout is intended for cold data: inactive model archives, derived
           caches, datasets, generated outputs, backups, and archived logs.
           Active service caches and the system journal remain on internal storage.
+          {% endif %}
       tags: ["always", "info"]

@@ -168,6 +168,12 @@
         dump: "{{ external_storage_fstab_dump }}"
         passno: "{{ external_storage_fstab_passno }}"
         state: mounted
+      register: external_storage_mount
+
+    - name: Reload systemd after external mount changes
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: external_storage_mount is changed
 
     - name: Create user-writable cold-storage directories
       ansible.builtin.file:
@@ -186,3 +192,15 @@
         group: root
         mode: "{{ infra_mode_dir_restricted }}"
       loop: "{{ external_storage_restricted_dirs }}"
+
+- name: Redirect approved cache directories to external storage
+  ansible.builtin.include_tasks: cache-link.yml
+  vars:
+    external_storage_cache_link: "{{ item }}"
+  loop: "{{ external_storage_cache_links }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when:
+    - external_storage_cache_links_enabled | bool
+    - not (ansible_check_mode | bool and external_storage_format_required | bool)
+  tags: ["storage", "external-drive", "cache-links"]
