@@ -1,0 +1,214 @@
+---
+# Redirect one cache directory to external storage without deleting the
+# original data. The original directory is renamed aside after a successful
+# rsync, leaving a rollback copy on internal storage.
+
+- name: Validate cache link mapping
+  ansible.builtin.assert:
+    that:
+      - external_storage_cache_link.name | length > 0
+      - external_storage_cache_link.source | length > 0
+      - external_storage_cache_link.target | length > 0
+      - external_storage_cache_link.owner | length > 0
+      - external_storage_cache_link.group | length > 0
+      - external_storage_cache_link.target is search('^' ~ (external_storage_mount_dir | regex_escape) ~ '/')
+    fail_msg: >-
+      Invalid external cache link mapping: {{ external_storage_cache_link }}.
+      Targets must be explicit directories beneath {{ external_storage_mount_dir }}.
+  tags: ["always", "validate"]
+
+- name: Read cache source state
+  ansible.builtin.stat:
+    path: "{{ external_storage_cache_link.source }}"
+    follow: false
+  register: external_storage_cache_source_stat
+  tags: ["always", "validate"]
+
+- name: Read cache target state
+  ansible.builtin.stat:
+    path: "{{ external_storage_cache_link.target }}"
+    follow: false
+  register: external_storage_cache_target_stat
+  tags: ["always", "validate"]
+
+- name: Read cache rollback backup state
+  ansible.builtin.stat:
+    path: "{{ external_storage_cache_link.source }}{{ external_storage_cache_backup_suffix }}"
+    follow: false
+  register: external_storage_cache_backup_stat
+  tags: ["always", "validate"]
+
+- name: Record whether cache link is converged
+  ansible.builtin.set_fact:
+    external_storage_cache_link_converged: >-
+      {{ external_storage_cache_source_stat.stat.exists and
+         external_storage_cache_source_stat.stat.islnk and
+         external_storage_cache_source_stat.stat.lnk_target == external_storage_cache_link.target }}
+  tags: ["always", "validate"]
+
+- name: Reject unexpected cache source type
+  ansible.builtin.assert:
+    that:
+      - external_storage_cache_source_stat.stat.isdir or external_storage_cache_source_stat.stat.islnk
+    fail_msg: >-
+      Refusing to replace {{ external_storage_cache_link.source }} because it
+      exists but is neither a directory nor a symbolic link.
+  when:
+    - external_storage_cache_source_stat.stat.exists
+    - not external_storage_cache_link_converged | bool
+  tags: ["always", "validate"]
+
+- name: Reject incorrect cache symlink
+  ansible.builtin.assert:
+    that:
+      - external_storage_cache_source_stat.stat.lnk_target == external_storage_cache_link.target
+    fail_msg: >-
+      Refusing to replace {{ external_storage_cache_link.source }} because it
+      already links to {{ external_storage_cache_source_stat.stat.lnk_target }},
+      not {{ external_storage_cache_link.target }}.
+  when:
+    - external_storage_cache_source_stat.stat.exists
+    - external_storage_cache_source_stat.stat.islnk
+    - not external_storage_cache_link_converged | bool
+  tags: ["always", "validate"]
+
+- name: Reject unexpected cache target type
+  ansible.builtin.assert:
+    that:
+      - external_storage_cache_target_stat.stat.isdir
+    fail_msg: >-
+      Refusing to use {{ external_storage_cache_link.target }} because it
+      exists but is not a directory.
+  when:
+    - external_storage_cache_target_stat.stat.exists
+    - not external_storage_cache_link_converged | bool
+  tags: ["always", "validate"]
+
+- name: Refuse to overwrite an existing rollback backup
+  ansible.builtin.assert:
+    that:
+      - not external_storage_cache_backup_stat.stat.exists
+    fail_msg: >-
+      Refusing to migrate {{ external_storage_cache_link.source }} because
+      rollback backup {{ external_storage_cache_link.source }}{{ external_storage_cache_backup_suffix }}
+      already exists. Inspect it manually before continuing.
+  when:
+    - external_storage_cache_source_stat.stat.exists
+    - external_storage_cache_source_stat.stat.isdir
+    - not external_storage_cache_link_converged | bool
+  tags: ["always", "validate"]
+
+- name: Create external cache target directory
+  ansible.builtin.file:
+    path: "{{ external_storage_cache_link.target }}"
+    state: directory
+    owner: "{{ external_storage_cache_link.owner }}"
+    group: "{{ external_storage_cache_link.group }}"
+    mode: "{{ external_storage_cache_link.mode }}"
+  when: not external_storage_cache_link_converged | bool
+
+- name: Copy cache contents to external storage
+  ansible.builtin.command:
+    argv:
+      - rsync
+      - -aHAX
+      - --numeric-ids
+      - "{{ external_storage_cache_link.source }}/"
+      - "{{ external_storage_cache_link.target }}/"
+  async: 86400
+  poll: 30
+  when:
+    - not ansible_check_mode | bool
+    - not external_storage_cache_link_converged | bool
+    - external_storage_cache_source_stat.stat.exists
+    - external_storage_cache_source_stat.stat.isdir
+
+- name: Sync final cache delta before switching
+  ansible.builtin.command:
+    argv:
+      - rsync
+      - -aHAX
+      - --numeric-ids
+      - "{{ external_storage_cache_link.source }}/"
+      - "{{ external_storage_cache_link.target }}/"
+  async: 86400
+  poll: 30
+  when:
+    - not ansible_check_mode | bool
+    - not external_storage_cache_link_converged | bool
+    - external_storage_cache_source_stat.stat.exists
+    - external_storage_cache_source_stat.stat.isdir
+
+- name: Verify external cache target after copy
+  ansible.builtin.stat:
+    path: "{{ external_storage_cache_link.target }}"
+    follow: false
+  register: external_storage_cache_target_after_copy
+  when:
+    - not ansible_check_mode | bool
+
+- name: Require external cache target
+  ansible.builtin.assert:
+    that:
+      - external_storage_cache_target_after_copy.stat.exists
+      - external_storage_cache_target_after_copy.stat.isdir
+    fail_msg: >-
+      External cache target {{ external_storage_cache_link.target }} is not a
+      directory; refusing to use {{ external_storage_cache_link.source }}.
+  when:
+    - not ansible_check_mode | bool
+  tags: ["always", "validate"]
+
+- name: Move original cache aside as rollback backup
+  ansible.builtin.command:
+    argv:
+      - mv
+      - "{{ external_storage_cache_link.source }}"
+      - "{{ external_storage_cache_link.source }}{{ external_storage_cache_backup_suffix }}"
+  when:
+    - not ansible_check_mode | bool
+    - not external_storage_cache_link_converged | bool
+    - external_storage_cache_source_stat.stat.exists
+    - external_storage_cache_source_stat.stat.isdir
+
+- name: Link cache source to external target
+  ansible.builtin.file:
+    path: "{{ external_storage_cache_link.source }}"
+    src: "{{ external_storage_cache_link.target }}"
+    state: link
+  when:
+    - not ansible_check_mode | bool
+    - not external_storage_cache_link_converged | bool
+
+- name: Verify final cache symlink
+  ansible.builtin.stat:
+    path: "{{ external_storage_cache_link.source }}"
+    follow: false
+  register: external_storage_cache_final_stat
+  when:
+    - not ansible_check_mode | bool
+  tags: ["always", "validate"]
+
+- name: Require final cache symlink to external target
+  ansible.builtin.assert:
+    that:
+      - external_storage_cache_final_stat.stat.exists
+      - external_storage_cache_final_stat.stat.islnk
+      - external_storage_cache_final_stat.stat.lnk_target == external_storage_cache_link.target
+    fail_msg: >-
+      {{ external_storage_cache_link.source }} is not linked to
+      {{ external_storage_cache_link.target }}.
+  when:
+    - not ansible_check_mode | bool
+  tags: ["always", "validate"]
+
+- name: Report cache migration deferred in check mode
+  ansible.builtin.debug:
+    msg: >-
+      Check mode cannot validate cache migration for
+      {{ external_storage_cache_link.source }} because the rsync and symlink
+      switch were not executed.
+  when:
+    - ansible_check_mode | bool
+    - not external_storage_cache_link_converged | bool
+  tags: ["always", "validate"]

@@ -20,6 +20,22 @@ infra_storage_config_dir: "/opt/localnet/config"
 infra_storage_data_dir: "/opt/localnet/data"
 
 # ---------------------------------------------------------------------------
+# External Cold Storage Schema
+# Concrete device paths and mount points are host-specific and must be set in
+# client host_vars. Missing host values make accidental convergence fail closed.
+# ---------------------------------------------------------------------------
+# Host-specific values intentionally have no empty shared defaults because
+# include_vars would otherwise override host_vars with blanks:
+# infra_storage_external_device, infra_storage_external_partition,
+# infra_storage_external_label, infra_storage_external_mount_dir.
+infra_storage_external_fstype: "ext4"
+infra_storage_external_device_timeout: "5s"
+infra_storage_external_device_wait_timeout: 10
+infra_storage_external_fstab_dump: 0
+infra_storage_external_fstab_passno: 2
+infra_storage_external_mount_options: "defaults,nofail,x-systemd.automount,x-systemd.device-timeout={{ infra_storage_external_device_timeout }}"
+
+# ---------------------------------------------------------------------------
 # Docker userns-remap
 # When userns-remap is enabled (default: "default" → dockremap), container root
 # maps to this UID/GID on the host. Bind-mounted directories that containers
