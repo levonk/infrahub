@@ -46,6 +46,9 @@
     macos_infrahub_git_key_file: "{{ macos_auser_home }}/.ssh/{{ ansible_ssh_private_key_file | basename }}"
     # Minimum macOS major version that ships Apple Container (ARM only)
     macos_apple_container_min_major: "26"  # project-lint: disable=magic-int  macOS version number, not an operational value
+    # nix-darwin maintenance branch that still supports x86_64-darwin —
+    # matches the nix-darwin-x86 input ref used by client flakes.
+    macos_nix_darwin_apply_ref_x86: "git+https://github.com/LnL7/nix-darwin.git?ref=nix-darwin-26.05&shallow=1"
 
   pre_tasks:
     - name: "Gather ansible_facts"
@@ -529,9 +532,22 @@
       when: macos_darwin_shared_dir is defined
       tags: ["nix-darwin", "deploy"]
 
+    # Upstream nix-darwin (what the `nix-darwin` flake registry entry resolves
+    # to) dropped x86_64-darwin after 26.05 — `nix run nix-darwin` fails with
+    # "does not provide attribute apps.x86_64-darwin.default" on Intel Macs.
+    # x86 hosts must run darwin-rebuild from the nix-darwin-26.05 maintenance
+    # branch — the same ref the client flakes pin as their nix-darwin-x86 input.
+    - name: "Select nix-darwin apply ref (x86_64 dropped upstream after 26.05)"
+      ansible.builtin.set_fact:
+        macos_nix_darwin_apply_ref: >-
+          {{ macos_nix_darwin_apply_ref_x86
+             if ansible_facts['architecture'] == 'x86_64'
+             else 'nix-darwin' }}
+      tags: ["nix-darwin", "apply"]
+
     - name: "Apply nix-darwin configuration"
       ansible.builtin.command: >
-        /nix/var/nix/profiles/default/bin/nix run nix-darwin -- switch
+        /nix/var/nix/profiles/default/bin/nix run {{ macos_nix_darwin_apply_ref }} -- switch
         --flake {{ macos_darwin_flake_dir }}#{{ inventory_hostname }}
         {{ macos_darwin_override_args | default('') }}
       become: true
@@ -569,6 +585,21 @@
       register: nix_darwin_active_target
       changed_when: false
       failed_when: false
+      tags: ["nix-darwin", "verify"]
+
+    # When the apply never produced a generation at all (e.g. `nix run` itself
+    # failed before building), both readlinks are empty — and empty == empty
+    # would falsely pass every mismatch check below as "active". Hard-fail
+    # here so the gate can never wave through a missing generation.
+    - name: "Fail if no system generation exists (apply never produced one)"
+      ansible.builtin.fail:
+        msg: |
+          nix-darwin apply produced no system generation —
+          /nix/var/nix/profiles/system does not exist. The switch never ran.
+          Switch exit code: {{ nix_darwin_switch.rc }}
+          Switch stderr (tail):
+          {{ nix_darwin_switch.stderr_lines[-5:] | default(['no stderr']) }}
+      when: nix_darwin_profile_target.stdout | default('') | length == 0
       tags: ["nix-darwin", "verify"]
 
     - name: "Restart activate-system daemon if generation is not active"
