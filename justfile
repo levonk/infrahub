@@ -58,6 +58,7 @@ PB_POSTIZ := ANSIBLE_ROOT + "/playbooks/deploy-postiz.yml"
 PB_IMAGINATION_STUDIO := ANSIBLE_ROOT + "/playbooks/deploy-imagination-studio.yml"
 PB_IMAGINATION_STUDIO_MODELS := ANSIBLE_ROOT + "/playbooks/deploy-imagination-studio-models.yml"
 PB_WHISPER := ANSIBLE_ROOT + "/playbooks/deploy-whisper-server.yml"
+PB_EXTERNAL_STORAGE := ANSIBLE_ROOT + "/playbooks/deploy-external-storage.yml"
 PB_VAL_IMAGINATION_STUDIO := ANSIBLE_ROOT + "/playbooks/validate-imagination-studio.yml"
 PB_PATCH_OPENSSH := ANSIBLE_ROOT + "/playbooks/patch-openssh-musl-bypass.yml"
 WINDOWS_INVENTORY := INFRAHUB_ROOT + "/levonk/active/02-config/ansible/inventories/windows-docker.yml"
@@ -875,6 +876,34 @@ ansible_deploy_imagination_studio_check_impl:
     {{_log}}
     log_start "Checking Imagination Studio deployment on kckinai (--check --diff)"
     ansible-playbook -i {{LOCALNET_INVENTORY}} {{PB_IMAGINATION_STUDIO}} --limit kckinai --check --diff --vault-password-file ~/.ansible/vault_password
+
+# Deploy/mount external cold storage on kckinai without formatting.
+# Fails closed if the approved disk is blank; use the explicit format recipe
+# below only after confirming the exact target device.
+ansible-deploy-external-storage:
+    @just _devbox ansible_deploy_external_storage_impl
+
+[private]
+ansible_deploy_external_storage_impl:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{_log}}
+    log_start "Deploying external cold storage on kckinai"
+    ansible-playbook -i {{LOCALNET_INVENTORY}} {{PB_EXTERNAL_STORAGE}} --limit kckinai --vault-password-file ~/.ansible/vault_password
+
+# DESTRUCTIVE: format the approved blank external disk on kckinai.
+# The role still refuses unexpected partitions, whole-disk filesystems, and
+# the root disk. Run only after confirming infra_storage_external_device.
+ansible-format-external-storage:
+    @just _devbox ansible_format_external_storage_impl
+
+[private]
+ansible_format_external_storage_impl:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{_log}}
+    log_start "Formatting approved external storage disk on kckinai"
+    ansible-playbook -i {{LOCALNET_INVENTORY}} {{PB_EXTERNAL_STORAGE}} --limit kckinai --vault-password-file ~/.ansible/vault_password -e external_storage_allow_format=true
 
 # Deploy whisper.cpp STT server (CUDA container) on kckinai (localnet)
 # Builds the aarch64+CUDA image on the target host and runs whisper-server

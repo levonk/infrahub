@@ -1,0 +1,33 @@
+---
+# Defaults for storage-external-drive. Concrete device and mount values are
+# host-specific and must come from client host_vars/infrastructure files.
+external_storage_enabled: true
+external_storage_device: "{{ infra_storage_external_device | default('') }}"
+external_storage_partition: "{{ infra_storage_external_partition | default('') }}"
+external_storage_label: "{{ infra_storage_external_label | default('') }}"
+external_storage_mount_dir: "{{ infra_storage_external_mount_dir | default('') }}"
+external_storage_fstype: "{{ infra_storage_external_fstype | default('ext4') }}"
+external_storage_owner: "{{ ansible_user | default('root') }}"
+external_storage_group: "{{ ansible_user | default('root') }}"
+external_storage_device_timeout: "{{ infra_storage_external_device_timeout | default('5s') }}"
+external_storage_device_wait_timeout: "{{ infra_storage_external_device_wait_timeout | default(10) }}"
+external_storage_fstab_dump: "{{ infra_storage_external_fstab_dump | default(0) }}"
+external_storage_fstab_passno: "{{ infra_storage_external_fstab_passno | default(2) }}"
+external_storage_mount_options: "{{ infra_storage_external_mount_options | default('defaults,nofail,x-systemd.device-timeout=' ~ external_storage_device_timeout) }}"
+external_storage_allow_format: false
+
+# User-writable cold-storage layout. These are not active service paths; active
+# model caches and system journals remain on the internal SSD unless a service
+# explicitly opts in to external storage.
+external_storage_user_dirs:
+  - "ai"
+  - "ai/hf-archive"
+  - "ai/strata-archive"
+  - "datasets"
+  - "outputs"
+  - "logs"
+  - "logs/archive"
+
+# Restricted root-owned directories for privileged backup jobs.
+external_storage_restricted_dirs:
+  - "backups"

@@ -1,0 +1,125 @@
+---
+# Deploy host-specific external cold storage.
+# Location: shared/active/02-config/ansible/playbooks/deploy-external-storage.yml
+#
+# This playbook can partition and format a disk. The storage-external-drive
+# role refuses to do that unless the target disk is blank or already converged
+# and the operator explicitly passes:
+#   -e external_storage_allow_format=true
+#
+# Usage:
+#   ansible-playbook \
+#     -i levonk/active/02-config/ansible/inventories/localnet.yml \
+#     shared/active/02-config/ansible/playbooks/deploy-external-storage.yml \
+#     --limit kckinai --vault-password-file ~/.ansible/vault_password \
+#     -e external_storage_allow_format=true
+
+- name: "Deploy external cold storage"
+  hosts: localnet_hosts
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: "Load shared infrastructure defaults (storage, modes)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - storage.yml
+        - modes.yml
+      tags: ["always"]
+
+    - name: "Load client infrastructure overrides (levonk)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - storage.yml
+      tags: ["always"]
+
+    - name: "Report external storage target"
+      ansible.builtin.debug:
+        msg: |
+          ========================================
+          External cold storage deployment
+          ========================================
+          Host:      {{ inventory_hostname }}
+          Device:    {{ infra_storage_external_device | default('undefined') }}
+          Partition: {{ infra_storage_external_partition | default('undefined') }}
+          Mount:     {{ infra_storage_external_mount_dir | default('undefined') }}
+          Format:    {{ external_storage_allow_format | default(false) | bool }}
+          ========================================
+      tags: ["always", "info"]
+
+  roles:
+    - role: storage-external-drive
+      tags: ["storage", "external-drive"]
+      when: external_storage_enabled | default(true) | bool
+
+  post_tasks:
+    - name: "Report deferred first-format validation in check mode"
+      ansible.builtin.debug:
+        msg: "Check mode cannot validate a filesystem that would only exist after formatting."
+      when: ansible_check_mode | bool and external_storage_format_required | default(false) | bool
+      tags: ["always", "validate"]
+
+    - name: "End first-format check run before impossible mount validation"
+      ansible.builtin.meta: end_play
+      when: ansible_check_mode | bool and external_storage_format_required | default(false) | bool
+
+    - name: "Read external storage mount"
+      ansible.builtin.command:
+        cmd: "findmnt -n -o TARGET,SOURCE,FSTYPE,OPTIONS {{ infra_storage_external_mount_dir }}"
+      register: external_storage_findmnt
+      changed_when: false
+      check_mode: false
+      tags: ["always", "validate"]
+
+    - name: "Verify external storage is mounted"
+      ansible.builtin.assert:
+        that:
+          - external_storage_findmnt.rc == 0
+          - external_storage_findmnt.stdout is search('^' ~ infra_storage_external_mount_dir)
+        fail_msg: "{{ infra_storage_external_mount_dir }} is not mounted."
+      tags: ["always", "validate"]
+
+    - name: "Read external storage filesystem usage"
+      ansible.builtin.command:
+        cmd: "df -hT {{ infra_storage_external_mount_dir }}"
+      register: external_storage_df
+      changed_when: false
+      check_mode: false
+      tags: ["always", "validate"]
+
+    - name: "Verify cold-storage directories exist"
+      ansible.builtin.stat:
+        path: "{{ infra_storage_external_mount_dir }}/{{ item }}"
+      register: external_storage_dir_stats
+      loop:
+        - ai/hf-archive
+        - ai/strata-archive
+        - datasets
+        - outputs
+        - logs/archive
+        - backups
+      tags: ["always", "validate"]
+
+    - name: "Assert cold-storage directories exist"
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isdir
+        fail_msg: "Missing external storage directory: {{ item.item }}"
+      loop: "{{ external_storage_dir_stats.results }}"
+      tags: ["always", "validate"]
+
+    - name: "Report external storage status"
+      ansible.builtin.debug:
+        msg: |
+          External storage ready:
+            {{ external_storage_findmnt.stdout }}
+          Usage:
+            {{ external_storage_df.stdout_lines[-1] }}
+
+          Layout is intended for cold data: inactive model archives, derived
+          caches, datasets, generated outputs, backups, and archived logs.
+          Active service caches and the system journal remain on internal storage.
+      tags: ["always", "info"]
