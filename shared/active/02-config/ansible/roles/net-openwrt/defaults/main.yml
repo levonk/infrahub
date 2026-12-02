@@ -156,13 +156,35 @@ openwrt_wireless_networks: []
 # BSS Load update cadence (beacon intervals, ~102.4ms each) — emitted as a
 # wifi-iface option on every AP iface when non-empty; per-network
 # `bss_load_update_period`/`chan_util_avg_period` override. OpenWrt's
-# wifi-scripts unconditionally default this to 60 (~6.1s): each period every
-# BSS re-queries survey data AND reprograms its beacon through the driver,
-# which on firmware-offloaded drivers (ath10k) is a burst of WMI commands
-# per BSS every few seconds. On a 4-SSIDs-per-radio ath10k AP that cadence
-# is the leading suspect for the IPQ4019 WMI wedge documented in
-# analysis/network/ath10k-ipq4019-wmi-wedge. Raise it (600 ≈ 61s) or set 0
-# to disable BSS Load entirely. "" = leave OpenWrt's compiled-in default.
+# wifi-scripts unconditionally apply bss_load_update_period=60 to EVERY BSS
+# (units: beacon intervals; ~6.1s at the default 100 TU beacon interval).
+# Each period fires a channel-survey query plus a beacon/BSS-parameter
+# reprogramming burst into the ath10k firmware, multiplied by the number of
+# BSSs — the leading suspect in the 2026-12 ath10k/IPQ4019 WMI wedge
+# investigation (analysis tree on devdisk:
+# analysis/network/ath10k-ipq4019-wmi-wedge/).
+#
+# VALID RANGES (enforced by hostapd itself, mirrored in validate asserts in
+# tasks/configure.yml — update both together if upstream ever widens them):
+#   bss_load_update_period: 0..100  — 0 disables periodic BSS Load updates
+#   chan_util_avg_period:   0..(no upper bound)
+#
+# WHY THE OVERRIDE IS CURRENTLY EMPTY EVERYWHERE: the maximum legal value
+# (100, ~10.2s) is only a 1.6x reduction versus the default 60 — not worth
+# the risk surface. A 600 attempt on 2026-12-02 was rejected by hostapd and,
+# because hostapd config-parse failure kills EVERY BSS on the device, caused
+# a total wireless outage. The cadence is therefore left at the default and
+# the mitigation instead comes from the patched OpenWrt build in
+# ~/p/gh/levonk-3rd/openwrt, which carries the upstream hostapd patch
+# "BSS Load: Update the Beacon frame only when the element changes"
+# (attacking the burst cost, not the cadence).
+#
+# WHEN TO REVERT/REMOVE this knob and the patch: once OpenWrt ships a hostapd
+# build containing that upstream patch (hostap repo commit post-2026-10-16),
+# the custom build and these knobs can be retired. Check whether the
+# wpad/hostapd package version in a new OpenWrt release postdates the patch.
+# Setting bss_load_update_period to "0" here remains a valid emergency
+# mitigation if the wedge recurs before the patched build lands.
 openwrt_bss_load_update_period: ""
 openwrt_chan_util_avg_period: ""
 

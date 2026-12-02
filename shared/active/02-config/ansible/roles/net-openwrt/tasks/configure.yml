@@ -1,5 +1,43 @@
----
 # Deploy rendered UCI configs and apply service state.
+
+# =========================================================================
+# PRE-DEPLOYMENT VALIDATION — runs before anything touches the target.
+#
+# Why this exists (2026-12-02 production incident): an invalid
+# bss_load_update_period value (600) passed all static render checks and
+# deployed cleanly, but hostapd REJECTS values outside its valid range at
+# runtime — and its config-parse failure has no per-BSS fault isolation:
+# ONE bad value takes down EVERY BSS on EVERY radio. Result: total wireless
+# outage on both APs until manually reverted. Static rendering cannot catch
+# this class of bug; only semantic range validation can. These asserts mirror
+# hostapd's own validation (hostapd/config_file.c upstream):
+#   - bss_load_update_period: integer 0..100  (units: beacon intervals)
+#   - chan_util_avg_period:   integer >= 0    (units: beacon intervals)
+# If hostapd's upstream validation ever widens, update these asserts AND the
+# docs in defaults/main.yml together.
+# =========================================================================
+
+- name: Validate wireless BSS Load cadence values against hostapd's accepted ranges
+  ansible.builtin.assert:
+    that:
+      - (bss_load_period_val | int) >= 0
+      - (bss_load_period_val | int) <= 100
+      - (chan_util_period_val | int) >= 0
+    fail_msg: >-
+      Invalid wireless cadence value for interface '{{ item.key | default(item.ssid | default(item.name | default('?'))) }}':
+      bss_load_update_period={{ bss_load_period_val }} must be 0..100,
+      chan_util_avg_period={{ chan_util_period_val }} must be >= 0.
+      hostapd rejects out-of-range values and the parse failure takes down
+      EVERY BSS on the device (2026-12-02 total-outage incident).
+  vars:
+    bss_load_period_val: >-
+      {{ item.bss_load_update_period | default(openwrt_bss_load_update_period) | default('') }}
+    chan_util_period_val: >-
+      {{ item.chan_util_avg_period | default(openwrt_chan_util_avg_period) | default('') }}
+  loop: "{{ openwrt_wireless_networks | default([]) }}"
+  when:
+    - bss_load_period_val != '' or chan_util_period_val != ''
+  tags: always
 
 - name: Render /etc/config/system
   ansible.builtin.template:
