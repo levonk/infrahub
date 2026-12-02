@@ -566,12 +566,21 @@
              else 'nix-darwin' }}
       tags: ["nix-darwin", "apply"]
 
+    # Long-running applies run under async/poll per ADR-20261201001: the
+    # remote job detaches from the SSH session, so a control-plane death
+    # (laptop sleep, session restart, network drop) no longer kills an
+    # in-flight multi-hour build on the target. Completed nix derivations
+    # persist in the store, so re-running the playbook resumes instead of
+    # restarting. The timeout is a ceiling, not an estimate — override per
+    # host for very slow hardware.
     - name: "Apply nix-darwin configuration"
       ansible.builtin.command: >
         /nix/var/nix/profiles/default/bin/nix run {{ macos_nix_darwin_apply_ref }} -- switch
         --flake {{ macos_darwin_flake_dir }}#{{ inventory_hostname }}
         {{ macos_darwin_override_args | default('') }}
       become: true
+      async: "{{ macos_nix_apply_async_timeout | default(43200) }}"
+      poll: 60
       changed_when: true
       register: nix_darwin_switch
       # nix-darwin switch exits non-zero if the Homebrew bundle step fails
