@@ -153,6 +153,56 @@ openwrt_radios:
 openwrt_mobility_domain: "4f57"
 openwrt_wireless_networks: []
 
+# BSS Load update cadence (beacon intervals, ~102.4ms each) — emitted as a
+# wifi-iface option on every AP iface when non-empty; per-network
+# `bss_load_update_period`/`chan_util_avg_period` override. OpenWrt's
+# wifi-scripts unconditionally default this to 60 (~6.1s): each period every
+# BSS re-queries survey data AND reprograms its beacon through the driver,
+# which on firmware-offloaded drivers (ath10k) is a burst of WMI commands
+# per BSS every few seconds. On a 4-SSIDs-per-radio ath10k AP that cadence
+# is the leading suspect for the IPQ4019 WMI wedge documented in
+# analysis/network/ath10k-ipq4019-wmi-wedge. Raise it (600 ≈ 61s) or set 0
+# to disable BSS Load entirely. "" = leave OpenWrt's compiled-in default.
+openwrt_bss_load_update_period: ""
+openwrt_chan_util_avg_period: ""
+
+# ---------------------------------------------------------------------------
+# Wireless wedge watchdog
+# ---------------------------------------------------------------------------
+# ath10k/IPQ4019 radios can wedge: every AP netdev goes operstate-down while
+# hostapd still reports ENABLED, and logread fills with `failed to send pdev
+# bss chan info request` / `bss channel survey timed out`. In that state NO
+# clients can associate, `wifi` restart does not recover (observed
+# 2026-12-02: the restart attempt took the whole router down into an
+# unplanned reboot), and only a clean reboot restores service. This watchdog
+# detects the signature, captures evidence to persistent storage for upstream
+# reporting, and reboots cleanly — turning an indefinite total Wi-Fi outage
+# into ~105s of downtime.
+openwrt_wireless_watchdog_enabled: false
+# Minimum uptime (seconds) before the watchdog may act — covers legitimate
+# radio-down windows during boot/reconfiguration.
+openwrt_wireless_watchdog_min_uptime: 600
+# Minimum count of wedge log lines in the ring before confirming.
+openwrt_wireless_watchdog_log_threshold: 5
+# Evidence capture directory (persistent overlay — survives the reboot).
+openwrt_wireless_watchdog_evidence_dir: "/root/wedge-evidence"
+# Cron spec for the check.
+openwrt_wireless_watchdog_cron: "* * * * *"
+
+# ---------------------------------------------------------------------------
+# ath10k debug instrumentation
+# ---------------------------------------------------------------------------
+# Boot-time init script setting ath10k debugfs masks so the NEXT wedge is
+# captured with firmware/WMI detail instead of overwritten 6s error spam.
+# 0xc0000032 is the value CT upstream asks for in bug reports (WMI+MAC+BOOT+
+# HTT plus firmware dbglog enabled). Runtime-only (debugfs), no config cost;
+# small log-volume cost. fw_dbglog stays 0 by default — enable only when
+# CT developers ask for firmware-internal tracing.
+openwrt_ath10k_debug_enabled: false
+openwrt_ath10k_debug_level: "0xc0000032"
+openwrt_ath10k_fw_dbglog: "0"
+
+
 # 802.11s wireless backhaul — emits a `mode mesh` wifi-iface on each listed
 # radio, bridged into the given network. Leave `id` empty to disable.
 # Encrypted mesh (sae) requires wpad-mesh-mbedtls instead of wpad-basic-* —

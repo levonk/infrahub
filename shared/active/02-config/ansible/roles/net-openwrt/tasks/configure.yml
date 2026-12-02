@@ -93,6 +93,69 @@
   when: openwrt_mode == "router"
 
 # ---------------------------------------------------------------------------
+# Wireless wedge watchdog + ath10k debug instrumentation
+# ---------------------------------------------------------------------------
+- name: Deploy wireless wedge watchdog script
+  ansible.builtin.template:
+    src: wireless-watchdog.sh.j2
+    dest: /root/bin/wireless-wedge-watchdog.sh
+    mode: "0755"
+  when: openwrt_wireless_watchdog_enabled | bool
+
+- name: Remove watchdog script when disabled
+  ansible.builtin.file:
+    path: /root/bin/wireless-wedge-watchdog.sh
+    state: absent
+  when: not (openwrt_wireless_watchdog_enabled | bool)
+
+- name: Render root crontab
+  ansible.builtin.template:
+    src: crontab.j2
+    dest: /etc/crontabs/root
+    mode: "0600"
+  when: openwrt_wireless_watchdog_enabled | bool or (openwrt_cron_extra_entries | default([]) | length > 0)
+  notify: reload cron
+
+- name: Ensure cron is enabled and running
+  ansible.builtin.raw: >-
+    /etc/init.d/cron enabled && exit 1; /etc/init.d/cron enable; /etc/init.d/cron start
+  register: openwrt_cron_svc
+  changed_when: openwrt_cron_svc.rc == 0
+  failed_when: false
+  when: openwrt_wireless_watchdog_enabled | bool or (openwrt_cron_extra_entries | default([]) | length > 0)
+
+- name: Deploy ath10k debug init script
+  ansible.builtin.template:
+    src: ath10k-debug.init.j2
+    dest: /etc/init.d/ath10k-debug
+    mode: "0755"
+  when: openwrt_ath10k_debug_enabled | bool
+
+# Enable and START it in the same deploy — the debugfs masks are runtime-only
+# and there is no reason to wait for the next reboot to instrument.
+- name: Enable and start ath10k debug instrumentation (idempotent)
+  ansible.builtin.raw: >-
+    C=0;
+    /etc/init.d/ath10k-debug enabled || { /etc/init.d/ath10k-debug enable; C=1; };
+    APPLIED=1;
+    for d in /sys/kernel/debug/ieee80211/phy*/ath10k; do
+      [ -d "$d" ] || continue;
+      [ "$(cat $d/debug_level 2>/dev/null)" = "{{ openwrt_ath10k_debug_level }}" ] || APPLIED=0;
+    done;
+    [ "$APPLIED" = "1" ] && [ "$C" = "0" ] && exit 1;
+    /etc/init.d/ath10k-debug start
+  register: openwrt_ath10k_dbg
+  changed_when: openwrt_ath10k_dbg.rc == 0
+  failed_when: false
+  when: openwrt_ath10k_debug_enabled | bool
+
+- name: Remove ath10k debug init script when disabled
+  ansible.builtin.file:
+    path: /etc/init.d/ath10k-debug
+    state: absent
+  when: not (openwrt_ath10k_debug_enabled | bool)
+
+# ---------------------------------------------------------------------------
 # Tailscale (procd-managed, proxy-aware)
 # Stock init script can't express HTTPS_PROXY — our tailscale-init.j2 adds a
 # UCI 'proxy_url' option so WAN-less nodes reach the control plane through a

@@ -1,0 +1,20 @@
+#!/bin/sh /etc/rc.common
+# Managed by Ansible (net-openwrt role) — manual edits will be overwritten.
+#
+# ath10k-debug — set ath10k debugfs masks at boot so a future wedge is
+# captured with WMI/firmware detail. 0xc0000032 is the mask CT upstream asks
+# for in bug reports (BOOT+WMI+MAC+HTT, firmware dbglog enabled, verbose
+# kernel debugging NOT enabled). Runtime-only debugfs writes; harmless on
+# non-ath10k hardware (the glob simply matches nothing).
+
+START=99
+
+start() {
+	for d in /sys/kernel/debug/ieee80211/phy*/ath10k; do
+		[ -d "$d" ] || continue
+		[ -w "$d/debug_level" ] && echo {{ openwrt_ath10k_debug_level }} > "$d/debug_level"
+{% if openwrt_ath10k_fw_dbglog | default('0') != '0' %}
+		[ -w "$d/fw_dbglog" ] && echo {{ openwrt_ath10k_fw_dbglog }} > "$d/fw_dbglog"
+{% endif %}
+	done
+}
