@@ -219,6 +219,59 @@ class TestDnsRecordPolicy(unittest.TestCase):
         )
 
 
+def _ansible_command_strings(node):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "ansible.builtin.command" and isinstance(value, str):
+                yield value
+            else:
+                yield from _ansible_command_strings(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _ansible_command_strings(item)
+
+
+class TestMacPowerPolicy(unittest.TestCase):
+    """Power-management policy for the macOS fleet."""
+
+    @classmethod
+    def setUpClass(cls):
+        playbook = ANSIBLE / "playbooks" / "configure-macos-host.yml"
+        data = _load_yaml(playbook)
+        assert isinstance(data, list), f"{playbook.name} did not parse to a play list"
+        cls.pmset_commands = [
+            command
+            for command in _ansible_command_strings(data)
+            if command.startswith("pmset ")
+        ]
+
+    def _args_for(self, flag, setting):
+        matches = []
+        for command in self.pmset_commands:
+            parts = command.split()
+            if len(parts) == 4 and parts[1] == flag and parts[2] == setting:
+                matches.append(int(parts[3]))
+        return matches
+
+    def test_ac_power_never_system_sleeps(self):
+        self.assertEqual(self._args_for("-c", "sleep"), [0])
+
+    def test_ac_power_display_sleep_has_timeout(self):
+        values = self._args_for("-c", "displaysleep")
+        self.assertEqual(len(values), 1)
+        self.assertGreater(values[0], 0)
+
+    def test_battery_display_sleep_has_timeout(self):
+        values = self._args_for("-b", "displaysleep")
+        self.assertEqual(len(values), 1)
+        self.assertGreater(values[0], 0)
+
+    def test_desktop_display_sleep_has_timeout(self):
+        values = self._args_for("-a", "displaysleep")
+        self.assertEqual(len(values), 1)
+        self.assertGreater(values[0], 0)
+
+
 class TestInfraVarIntegrity(unittest.TestCase):
     """Cross-checks on the tailnet IP vars the A records depend on."""
 
