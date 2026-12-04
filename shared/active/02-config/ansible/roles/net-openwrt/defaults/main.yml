@@ -211,6 +211,16 @@ openwrt_wireless_watchdog_evidence_dir: "/root/wedge-evidence"
 # Cron spec for the check.
 openwrt_wireless_watchdog_cron: "* * * * *"
 
+# Mesh backhaul isolation detection (2026-12-03 velop02 incident: mesh never
+# re-formed after a spontaneous reboot; node isolated for hours, invisible to
+# the wedge detector). Counts consecutive peerless minutes (cron is 1/min);
+# at the threshold, captures evidence and reboots — but only if the reboot
+# action is enabled. Enable on mesh EXTENDERS only (already isolated, clean
+# boot re-attempts peering); the wired root should NOT auto-reboot since its
+# own clients are unaffected (default false).
+openwrt_wireless_watchdog_mesh_isolation_minutes: 10
+openwrt_wireless_watchdog_mesh_isolation_reboot: false
+
 # ---------------------------------------------------------------------------
 # ath10k debug instrumentation
 # ---------------------------------------------------------------------------
