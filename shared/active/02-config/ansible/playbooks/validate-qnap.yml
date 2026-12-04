@@ -217,9 +217,19 @@
         }
         mincur="$(effective_protocol 'server min protocol')"
         maxcur="$(effective_protocol 'server max protocol')"
+        ntlm="$(effective_protocol 'ntlm auth')"
+        signing="$(effective_protocol 'server signing')"
+        encrypt="$(effective_protocol 'server smb encrypt')"
         echo "min_protocol=${mincur}"
         echo "max_protocol=${maxcur}"
-        [ "${mincur}" = "{{ storage_qnap_smb_min_protocol }}" ] && [ "${maxcur}" = "{{ storage_qnap_smb_max_protocol }}" ]
+        echo "ntlm_auth=${ntlm}"
+        echo "server_signing=${signing}"
+        echo "server_smb_encrypt=${encrypt}"
+        [ "${mincur}" = "{{ storage_qnap_smb_min_protocol }}" ] && \
+          [ "${maxcur}" = "{{ storage_qnap_smb_max_protocol }}" ] && \
+          [ "${ntlm}" = "{{ storage_qnap_smb_ntlm_auth }}" ] && \
+          [ "${signing}" = "{{ storage_qnap_smb_server_signing }}" ] && \
+          [ "${encrypt}" = "{{ storage_qnap_smb_server_encrypt }}" ]
       register: qnap_val_smb_config
       changed_when: false
       failed_when: false
@@ -228,7 +238,7 @@
 
     - name: "Record SMB config check"
       ansible.builtin.set_fact:
-        validation_results: "{{ validation_results + [{'check': 'SMB protocol bounds enforced', 'ok': (qnap_val_smb_config.rc | default(1)) == 0}] }}"
+        validation_results: "{{ validation_results + [{'check': 'SMB protocol and authentication policy enforced', 'ok': (qnap_val_smb_config.rc | default(1)) == 0}] }}"
       when: storage_qnap_smb_enabled | bool
       tags: ["validate", "qnap", "smb"]
 

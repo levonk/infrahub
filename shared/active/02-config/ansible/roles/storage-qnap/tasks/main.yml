@@ -700,10 +700,13 @@
   when: storage_qnap_tailscale_require_tagged_node | bool
   tags: ["qnap", "tailscale", "verify"]
 
-- name: Configure SMB minimum and maximum protocol versions
+- name: Configure SMB protocol and authentication security policy
   ansible.builtin.raw: |
     minproto="{{ storage_qnap_smb_min_protocol }}"
     maxproto="{{ storage_qnap_smb_max_protocol }}"
+    ntlm_auth="{{ storage_qnap_smb_ntlm_auth }}"
+    server_signing="{{ storage_qnap_smb_server_signing }}"
+    server_encrypt="{{ storage_qnap_smb_server_encrypt }}"
     smbconf="/etc/config/smb.conf"
     changed=0
 
@@ -744,26 +747,57 @@
       rm -f "${tmp}"
     }
 
-    mincur="$(effective_protocol 'server min protocol')"
-    maxcur="$(effective_protocol 'server max protocol')"
-    echo "smb_min_before=${mincur}"
-    echo "smb_max_before=${maxcur}"
+    enforce_smb_key() {
+      key="$1"
+      desired="$2"
+      current="$(effective_protocol "${key}")"
+      label="$(printf '%s' "${key}" | tr ' ' '_')"
+      echo "smb_${label}_before=${current}"
+      if [ "${current}" != "${desired}" ]; then
+        write_protocol_key "${key}" "${desired}" || {
+          echo "ERROR: failed to write ${key}" >&2
+          exit 32
+        }
+        changed=1
+      fi
+    }
 
-    if [ "${mincur}" != "${minproto}" ]; then
-      write_protocol_key 'server min protocol' "${minproto}" || {
-        echo "ERROR: failed to write server min protocol" >&2
+    signing_cfg=""
+    signing_effective=""
+    case "${server_signing}" in
+      required|mandatory)
+        signing_cfg="1"
+        signing_effective="required"
+        ;;
+      auto|if_required|on|yes|enabled)
+        signing_cfg="0"
+        signing_effective="if_required"
+        ;;
+      disabled|off|no)
+        signing_cfg="2"
+        signing_effective="No"
+        ;;
+      *)
+        echo "ERROR: unsupported SMB server signing value ${server_signing}" >&2
+        exit 32
+        ;;
+    esac
+    signing_before="$(effective_protocol 'server signing')"
+    signing_ulinux_before="$(/sbin/getcfg Samba signing -f /etc/config/uLinux.conf 2>/dev/null || true)"
+    echo "smb_server_signing_before=${signing_before}"
+    echo "smb_ulinux_signing_before=${signing_ulinux_before}"
+    if [ "${signing_ulinux_before}" != "${signing_cfg}" ] || [ "${signing_before}" != "${signing_effective}" ]; then
+      /sbin/setcfg Samba signing "${signing_cfg}" -f /etc/config/uLinux.conf || {
+        echo "ERROR: failed to write QTS SMB signing policy" >&2
         exit 32
       }
       changed=1
     fi
 
-    if [ "${maxcur}" != "${maxproto}" ]; then
-      write_protocol_key 'server max protocol' "${maxproto}" || {
-        echo "ERROR: failed to write server max protocol" >&2
-        exit 32
-      }
-      changed=1
-    fi
+    enforce_smb_key 'server min protocol' "${minproto}"
+    enforce_smb_key 'server max protocol' "${maxproto}"
+    enforce_smb_key 'ntlm auth' "${ntlm_auth}"
+    enforce_smb_key 'server smb encrypt' "${server_encrypt}"
 
     if [ "${changed}" -eq 1 ]; then
       /etc/init.d/smb.sh restart || {
@@ -774,11 +808,19 @@
 
     minafter="$(effective_protocol 'server min protocol')"
     maxafter="$(effective_protocol 'server max protocol')"
+    ntlm_after="$(effective_protocol 'ntlm auth')"
+    signing_after="$(effective_protocol 'server signing')"
+    encrypt_after="$(effective_protocol 'server smb encrypt')"
     echo "smb_min_after=${minafter}"
     echo "smb_max_after=${maxafter}"
+    echo "smb_ntlm_auth_after=${ntlm_after}"
+    echo "smb_server_signing_after=${signing_after}"
+    echo "smb_server_smb_encrypt_after=${encrypt_after}"
 
-    if [ "${minafter}" != "${minproto}" ] || [ "${maxafter}" != "${maxproto}" ]; then
-      echo "ERROR: effective SMB protocol bounds do not match desired values" >&2
+    if [ "${minafter}" != "${minproto}" ] || [ "${maxafter}" != "${maxproto}" ] || \
+      [ "${ntlm_after}" != "${ntlm_auth}" ] || [ "${signing_after}" != "${server_signing}" ] || \
+      [ "${encrypt_after}" != "${server_encrypt}" ]; then
+      echo "ERROR: effective SMB protocol or authentication settings do not match desired values" >&2
       exit 34
     fi
 
