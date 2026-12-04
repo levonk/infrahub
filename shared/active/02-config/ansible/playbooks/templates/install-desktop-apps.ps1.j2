@@ -347,7 +347,19 @@ foreach ($app in $apps) {
             if ([string]::IsNullOrWhiteSpace($app.WingetId)) {
                 throw "WingetId is required for winget app $($app.Name)"
             }
-            & $winget install --id $app.WingetId --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity *>> $log
+            $wingetArgs = @(
+                'install',
+                '--id', $app.WingetId,
+                '--silent',
+                '--no-upgrade',
+                '--accept-package-agreements',
+                '--accept-source-agreements',
+                '--disable-interactivity'
+            )
+            if (-not [string]::IsNullOrWhiteSpace($app.Version)) {
+                $wingetArgs += @('--version', $app.Version)
+            }
+            & $winget @wingetArgs *>> $log
             $code = $LASTEXITCODE
             "<<< exit=$code" | Out-File $log -Append -Encoding utf8
             $noApplicableUpgrade = -1978335189  # project-lint: disable=magic-int  winget APPINSTALLER_CLI_ERROR_NO_APPLICABLE_UPGRADE

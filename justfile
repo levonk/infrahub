@@ -23,6 +23,7 @@ PB_VMS := ANSIBLE_ROOT + "/playbooks/cloud-server-vms.yml"
 PB_SITE := ANSIBLE_ROOT + "/playbooks/cloud-server-site.yml"
 PB_LOCALNET_TAILSCALE := ANSIBLE_ROOT + "/playbooks/localnet-tailscale.yml"
 PB_AI_INFERENCE := ANSIBLE_ROOT + "/playbooks/bootstrap-ai-inference-host.yml"
+PB_ORCA_LINUX_DESKTOP := ANSIBLE_ROOT + "/playbooks/install-orca-linux-desktop.yml"
 
 # Validation playbooks
 PB_VAL_BOOTSTRAP := ANSIBLE_ROOT + "/playbooks/validate-bootstrap.yml"
@@ -904,6 +905,33 @@ ansible_format_external_storage_impl:
     {{_log}}
     log_start "Formatting approved external storage disk on kckinai"
     ansible-playbook -i {{LOCALNET_INVENTORY}} {{PB_EXTERNAL_STORAGE}} --limit kckinai --vault-password-file ~/.ansible/vault_password -e external_storage_allow_format=true
+
+# Install Orca desktop on interactive Linux hosts (pinned .deb/.rpm).
+# Optional ANSIBLE_ARGS can narrow scope, for example: --limit kckinai
+ansible-install-orca-linux-desktop *ANSIBLE_ARGS:
+    @just _devbox ansible_install_orca_linux_desktop_impl {{ANSIBLE_ARGS}}
+
+[private]
+ansible_install_orca_linux_desktop_impl *ANSIBLE_ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{_log}}
+    log_start "Installing Orca desktop on interactive Linux hosts"
+    ansible-playbook -i {{LOCALNET_INVENTORY}} {{PB_ORCA_LINUX_DESKTOP}} \
+      --vault-password-file ~/.ansible/vault_password {{ANSIBLE_ARGS}}
+
+# Dry-run Orca Linux desktop installation (--check --diff)
+ansible-install-orca-linux-desktop-check *ANSIBLE_ARGS:
+    @just _devbox ansible_install_orca_linux_desktop_check_impl {{ANSIBLE_ARGS}}
+
+[private]
+ansible_install_orca_linux_desktop_check_impl *ANSIBLE_ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{_log}}
+    log_start "Checking Orca desktop installation on interactive Linux hosts (--check --diff)"
+    ansible-playbook -i {{LOCALNET_INVENTORY}} {{PB_ORCA_LINUX_DESKTOP}} \
+      --check --diff --vault-password-file ~/.ansible/vault_password {{ANSIBLE_ARGS}}
 
 # Deploy whisper.cpp STT server (CUDA container) on kckinai (localnet)
 # Builds the aarch64+CUDA image on the target host and runs whisper-server

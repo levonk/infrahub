@@ -1,0 +1,35 @@
+---
+# Install Orca Desktop on interactive Linux hosts
+# Location: shared/active/02-config/ansible/playbooks/install-orca-linux-desktop.yml
+#
+# Applies the pinned, hash-verified Linux desktop package to hosts in the
+# client inventory's interactive_linux_hosts group. macOS Orca installation
+# is managed by nix-darwin/Homebrew; Windows installation is managed by the
+# interactive-user desktop-apps winget flow.
+#
+# Usage:
+#   ansible-playbook -i <client>/active/02-config/ansible/inventories/localnet.yml \
+#     shared/active/02-config/ansible/playbooks/install-orca-linux-desktop.yml \
+#     --vault-password-file ~/.ansible/vault_password
+
+- name: "Install Orca Desktop on interactive Linux hosts"
+  hosts: interactive_linux_hosts
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: "Report target machine"
+      ansible.builtin.debug:
+        msg: |
+          ========================================
+          Install Orca Desktop
+          ========================================
+          Host: {{ inventory_hostname }}
+          OS: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
+          Architecture: {{ ansible_facts['architecture'] }}
+          ========================================
+      tags: ["always", "info"]
+
+  roles:
+    - role: desktop-orca
+      tags: ["orca", "desktop-apps"]
