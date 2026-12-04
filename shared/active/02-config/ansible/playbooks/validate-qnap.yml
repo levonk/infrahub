@@ -130,8 +130,11 @@
 
     - name: "Check SMB protocol configuration"
       ansible.builtin.raw: |
-        mincur="$(/sbin/getcfg global 'min protocol' -f /etc/config/smb.conf 2>/dev/null || true)"
-        maxcur="$(/sbin/getcfg global 'max protocol' -f /etc/config/smb.conf 2>/dev/null || true)"
+        effective_protocol() {
+          testparm -v -s /etc/config/smb.conf 2>/dev/null | sed -n "s/^[[:space:]]*$1 = //p" | head -n 1
+        }
+        mincur="$(effective_protocol 'server min protocol')"
+        maxcur="$(effective_protocol 'server max protocol')"
         echo "min_protocol=${mincur}"
         echo "max_protocol=${maxcur}"
         [ "${mincur}" = "{{ storage_qnap_smb_min_protocol }}" ] && [ "${maxcur}" = "{{ storage_qnap_smb_max_protocol }}" ]

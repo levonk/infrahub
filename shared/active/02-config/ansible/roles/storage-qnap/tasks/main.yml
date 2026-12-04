@@ -316,7 +316,9 @@
       if [ -n "${pid}" ] && [ -d "/proc/${pid}" ]; then
         was_running=1
         stdout_target="$(readlink "/proc/${pid}/fd/1" 2>/dev/null || true)"
-        [ "${stdout_target}" = "/dev/null" ] || needs_detached_restart=1
+        case "${stdout_target}" in
+          pipe:*|socket:*|/dev/pts/*|/dev/tty*|"") needs_detached_restart=1 ;;
+        esac
       fi
     fi
 
@@ -474,36 +476,81 @@
     maxproto="{{ storage_qnap_smb_max_protocol }}"
     smbconf="/etc/config/smb.conf"
     changed=0
-    restart_needed=0
 
     if [ ! -f "${smbconf}" ]; then
       echo "ERROR: ${smbconf} not found" >&2
       exit 31
     fi
+    if [ ! -x /usr/bin/testparm ]; then
+      echo "ERROR: /usr/bin/testparm not found" >&2
+      exit 31
+    fi
 
-    mincur="$(/sbin/getcfg global 'min protocol' -f ${smbconf} 2>/dev/null || true)"
-    maxcur="$(/sbin/getcfg global 'max protocol' -f ${smbconf} 2>/dev/null || true)"
+    effective_protocol() {
+      testparm -v -s "${smbconf}" 2>/dev/null | sed -n "s/^[[:space:]]*$1 = //p" | head -n 1
+    }
+
+    write_protocol_key() {
+      key="$1"
+      value="$2"
+      tmp="/tmp/smb.conf.$$"
+      awk -v key="${key}" -v value="${value}" '
+        BEGIN { in_global=0; written=0 }
+        /^\[global\]/ { print; in_global=1; next }
+        /^\[/ {
+          if (in_global && !written) { print key " = " value; written=1 }
+          in_global=0
+          print
+          next
+        }
+        in_global && $0 ~ ("^[[:space:]]*" key "[[:space:]]*=") {
+          if (!written) { print key " = " value; written=1 }
+          next
+        }
+        { print }
+        END { if (in_global && !written) print key " = " value }
+      ' "${smbconf}" >"${tmp}" || return 1
+      cat "${tmp}" >"${smbconf}" || { rm -f "${tmp}"; return 1; }
+      rm -f "${tmp}"
+    }
+
+    mincur="$(effective_protocol 'server min protocol')"
+    maxcur="$(effective_protocol 'server max protocol')"
     echo "smb_min_before=${mincur}"
     echo "smb_max_before=${maxcur}"
 
     if [ "${mincur}" != "${minproto}" ]; then
-      /sbin/setcfg global 'min protocol' "${minproto}" -f "${smbconf}"
+      write_protocol_key 'server min protocol' "${minproto}" || {
+        echo "ERROR: failed to write server min protocol" >&2
+        exit 32
+      }
       changed=1
-      restart_needed=1
     fi
 
     if [ "${maxcur}" != "${maxproto}" ]; then
-      /sbin/setcfg global 'max protocol' "${maxproto}" -f "${smbconf}"
+      write_protocol_key 'server max protocol' "${maxproto}" || {
+        echo "ERROR: failed to write server max protocol" >&2
+        exit 32
+      }
       changed=1
-      restart_needed=1
     fi
 
-    if [ "${restart_needed}" -eq 1 ]; then
-      /etc/init.d/smb.sh restart
+    if [ "${changed}" -eq 1 ]; then
+      /etc/init.d/smb.sh restart || {
+        echo "ERROR: SMB service restart failed" >&2
+        exit 33
+      }
     fi
 
-    echo "smb_min_after=$(/sbin/getcfg global 'min protocol' -f ${smbconf} 2>/dev/null || true)"
-    echo "smb_max_after=$(/sbin/getcfg global 'max protocol' -f ${smbconf} 2>/dev/null || true)"
+    minafter="$(effective_protocol 'server min protocol')"
+    maxafter="$(effective_protocol 'server max protocol')"
+    echo "smb_min_after=${minafter}"
+    echo "smb_max_after=${maxafter}"
+
+    if [ "${minafter}" != "${minproto}" ] || [ "${maxafter}" != "${maxproto}" ]; then
+      echo "ERROR: effective SMB protocol bounds do not match desired values" >&2
+      exit 34
+    fi
 
     if [ "${changed}" -eq 1 ]; then
       echo "SMB_CONFIG_CHANGED"
