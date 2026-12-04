@@ -164,6 +164,33 @@
       when: not (storage_qnap_nfs_enabled | default(false) | bool)
       tags: ["validate", "qnap", "nfs"]
 
+    - name: "Check ProxyServer disabled state"
+      ansible.builtin.raw: |
+        enabled="$(/sbin/getcfg ProxyServer Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        listeners="$(netstat -ln 2>/dev/null | grep -E ':(3128|1344)[[:space:]]' || true)"
+        procs=""
+        for proc in squid c-icap; do
+          pids="$(pidof "${proc}" 2>/dev/null || true)"
+          if [ -n "${pids}" ]; then
+            procs="${procs}${proc}:${pids} "
+          fi
+        done
+        echo "enabled=${enabled}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        echo "processes=${procs}"
+        [ "${enabled}" = "FALSE" ] && [ -z "${listeners}" ] && [ -z "${procs}" ]
+      register: qnap_val_proxyserver_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_proxyserver_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "proxy", "squid"]
+
+    - name: "Record ProxyServer disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'ProxyServer Squid and c-icap disabled', 'ok': (qnap_val_proxyserver_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_proxyserver_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "proxy", "squid"]
+
     - name: "Check SMB protocol configuration"
       ansible.builtin.raw: |
         effective_protocol() {
