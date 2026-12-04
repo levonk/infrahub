@@ -38,12 +38,20 @@
         openwrt_extra_interfaces: "{{ openwrt_extra_interfaces | default([]) }}"
         openwrt_dns_rebind_domains: "{{ openwrt_dns_rebind_domains | default([]) }}"
         openwrt_dhcp_static_leases: "{{ openwrt_dhcp_static_leases | default([]) }}"
+        openwrt_wireless_watchdog_min_uptime: "{{ openwrt_wireless_watchdog_min_uptime | default(600) }}"
+        openwrt_wireless_watchdog_log_threshold: "{{ openwrt_wireless_watchdog_log_threshold | default(5) }}"
+        openwrt_wireless_watchdog_evidence_dir: "{{ openwrt_wireless_watchdog_evidence_dir | default('/root/wedge-evidence') }}"
+        openwrt_wireless_watchdog_mesh_isolation_minutes: "{{ openwrt_wireless_watchdog_mesh_isolation_minutes | default(10) }}"
+        openwrt_wireless_watchdog_mesh_isolation_reboot: "{{ openwrt_wireless_watchdog_mesh_isolation_reboot | default(false) }}"
+        openwrt_wireless_watchdog_ntfy_enabled: "{{ openwrt_wireless_watchdog_ntfy_enabled | default(false) }}"
+        openwrt_wireless_watchdog_ntfy_curl_config: "{{ openwrt_wireless_watchdog_ntfy_curl_config | default('/root/wireless-watchdog-ntfy.conf') }}"
 
   tasks:
     - name: "Render wireless config locally"
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../roles/net-openwrt/templates/wireless.j2"
         dest: "/tmp/openwrt-render-{{ inventory_hostname }}-wireless.conf"
+        mode: "0600"
 
     - name: "Structural expectations — every configured SSID present in render"
       ansible.builtin.assert:
@@ -57,6 +65,7 @@
       loop: "{{ openwrt_wireless_networks }}"
       loop_control:
         label: "{{ item.ssid }}"
+      no_log: true
       when: item.hosts is not defined or inventory_hostname in item.hosts
 
     - name: "Mesh present in render when configured"
@@ -66,10 +75,30 @@
         fail_msg: "mesh backhaul configured but missing from render on {{ inventory_hostname }}"
       when: openwrt_mesh.id is defined
 
+    - name: "Render wireless watchdog locally"
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/net-openwrt/templates/wireless-watchdog.sh.j2"
+        dest: "/tmp/openwrt-render-{{ inventory_hostname }}-wireless-watchdog.sh"
+        mode: "0600"
+      when: openwrt_wireless_watchdog_enabled | bool
+
+    - name: "Structural expectations — ntfy notification hook present when enabled"
+      ansible.builtin.assert:
+        that:
+          - "'notify_ntfy()' in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-wireless-watchdog.sh')"
+          - "'send_boot_notification()' in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-wireless-watchdog.sh')"
+          - "'pending-boot-notification' in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-wireless-watchdog.sh')"
+          - "'NTFY_ENABLED=yes' in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-wireless-watchdog.sh')"
+        fail_msg: "watchdog ntfy notifications enabled but missing from rendered script on {{ inventory_hostname }}"
+      when:
+        - openwrt_wireless_watchdog_enabled | bool
+        - openwrt_wireless_watchdog_ntfy_enabled | bool
+
     - name: "Render dhcp config locally"
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../roles/net-openwrt/templates/dhcp.j2"
         dest: "/tmp/openwrt-render-{{ inventory_hostname }}-dhcp.conf"
+        mode: "0600"
       when: openwrt_mode == "router" or (openwrt_extra_interfaces | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0)
 
     - name: "Structural expectations — rebind exceptions present in dhcp render"
