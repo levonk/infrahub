@@ -88,8 +88,20 @@
       exit 0
     fi
 
-    pkg="/tmp/{{ storage_qnap_tailscale_package_name }}"
+    public_path="$(/sbin/getcfg Public path -f /etc/config/smb.conf 2>/dev/null || true)"
+    if [ -n "${public_path}" ] && [ -d "${public_path}" ]; then
+      workdir="$(dirname "${public_path}")/.qpkg/.tmp-tailscale-download"
+    else
+      workdir="/tmp/.tmp-tailscale-download"
+    fi
+    mkdir -p "${workdir}"
+    pkg="${workdir}/{{ storage_qnap_tailscale_package_name }}"
     log="${pkg}.install.log"
+    cleanup_download() {
+      rm -f "${pkg}" "${log}"
+      rmdir "${workdir}" 2>/dev/null || true
+    }
+    trap cleanup_download EXIT
     rm -f "${pkg}" "${log}"
     echo "Downloading {{ storage_qnap_tailscale_package_url }}"
     if command -v wget >/dev/null 2>&1; then
@@ -127,7 +139,6 @@
 
     install_path="$(/sbin/getcfg Tailscale Install_Path -f /etc/config/qpkg.conf 2>/dev/null || true)"
     after="$(/sbin/getcfg Tailscale Version -f /etc/config/qpkg.conf 2>/dev/null || true)"
-    rm -f "${pkg}" "${log}"
 
     if { [ "${rc}" -eq 0 ] || [ "${rc}" -eq 10 ]; } && [ "${after}" = "${desired}" ] && [ -x "${install_path}/tailscale" ]; then
       echo "QPKG_INSTALLED version=${after}"
