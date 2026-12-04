@@ -163,16 +163,14 @@
       exit 27
     fi
 
-    if grep -q 'Infrahub managed QPKG launcher v2' "${script}"; then
+    if grep -q '^INFRAHUB_LAUNCHER_VERSION=2$' "${script}"; then
       echo "TAILSCALE_SERVICE_SCRIPT_CURRENT"
       exit 0
     fi
 
     cat >"${script}" <<'TAILSCALE_INIT_EOF'
     #!/bin/sh
-    # Infrahub managed QPKG launcher v2
-    # Replaces the vendor launcher because it leaves tailscaled attached to the
-    # lifecycle of the invoking service shell and records an unreliable PID.
+    INFRAHUB_LAUNCHER_VERSION=2
     CONF=/etc/config/qpkg.conf
     QPKG_NAME="Tailscale"
     QPKG_ROOT=`/sbin/getcfg ${QPKG_NAME} Install_Path -f ${CONF}`
@@ -377,9 +375,11 @@
     ts="${root}/tailscale"
     sock="{{ storage_qnap_tailscale_socket }}"
     json="$(${ts} --socket=${sock} status --json 2>/dev/null || true)"
-    force_reauth="false"
-    if printf '%s' "${json}" | grep -Eq '"BackendState"[[:space:]]*:[[:space:]]*"Running"'; then
-      force_reauth="true"
+    force_reauth="true"
+    status_text="$(${ts} --socket=${sock} status 2>&1 || true)"
+    if printf '%s' "${status_text}" | grep -Eq 'nodekey:.*already exists'; then
+      "${ts}" --socket="${sock}" logout >/dev/null 2>&1 || true
+      echo "TAILSCALE_STALE_NODEKEY_LOGGED_OUT"
     fi
 
     set -- \
