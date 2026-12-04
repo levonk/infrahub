@@ -16,6 +16,9 @@
 MIN_UPTIME="{{ openwrt_wireless_watchdog_min_uptime }}"
 LOG_THRESHOLD="{{ openwrt_wireless_watchdog_log_threshold }}"
 EVIDENCE_DIR="{{ openwrt_wireless_watchdog_evidence_dir }}"
+MESH_ISO_MINUTES="{{ openwrt_wireless_watchdog_mesh_isolation_minutes }}"
+MESH_ISO_REBOOT="{{ 'yes' if openwrt_wireless_watchdog_mesh_isolation_reboot else 'no' }}"
+MESH_ISO_STATE=/tmp/mesh-isolation-count
 LOCK=/tmp/wireless-wedge-watchdog.lock
 
 # serialize against overlapping cron invocations
@@ -24,6 +27,51 @@ flock -n 9 2>/dev/null || exit 0
 
 uptime_s=$(cut -d. -f1 /proc/uptime)
 [ "$uptime_s" -lt "$MIN_UPTIME" ] && exit 0
+
+
+# --- signal 0: mesh backhaul isolation (2026-12-03 velop02 incident) -------
+# A node whose mesh interface has zero peers for MESH_ISO_MINUTES straight is
+# isolated: its clients lose all service even though every interface looks
+# "up". This fires no wedge log signature, so the wedge detector is blind to
+# it — velop02 sat isolated for hours. Response is role-dependent: rebooting
+# an already-isolated extender costs nothing and a clean boot re-attempts
+# mesh peering; rebooting the wired root would needlessly drop its clients,
+# so the reboot action is configurable per-host (MESH_ISO_REBOOT).
+mesh_if=""
+for d in /sys/class/net/phy*-mesh*; do
+	[ -d "$d" ] || continue
+	mesh_if="${d##*/}"
+	break
+done
+if [ -n "$mesh_if" ]; then
+	peers=$(iw dev "$mesh_if" station dump 2>/dev/null | grep -c '^Station')
+	if [ "${peers:-0}" -eq 0 ]; then
+		iso_count=$(cat "$MESH_ISO_STATE" 2>/dev/null || echo 0)
+		iso_count=$((iso_count + 1))
+		echo "$iso_count" > "$MESH_ISO_STATE"
+		if [ "$iso_count" -eq "$MESH_ISO_MINUTES" ] && [ "$MESH_ISO_REBOOT" != "yes" ]; then
+			logger -t wireless-wedge-watchdog "mesh isolation detected (${MESH_ISO_MINUTES}m peerless) but reboot disabled on this node"
+		fi
+		if [ "$iso_count" -ge "$MESH_ISO_MINUTES" ] && [ "$MESH_ISO_REBOOT" = "yes" ]; then
+			ts=$(date +%Y%m%d-%H%M%S)
+			dir="$EVIDENCE_DIR/mesh-iso-$ts"
+			mkdir -p "$dir"
+			{
+				echo "mesh isolation: ${iso_count}m peerless on $mesh_if"
+				date
+			} > "$dir/trigger.txt" 2>&1
+			iw dev > "$dir/iw-dev.txt" 2>&1
+			logread > "$dir/logread.txt" 2>&1
+			dmesg > "$dir/dmesg.txt" 2>&1
+			logger -t wireless-wedge-watchdog "mesh isolated ${iso_count}m; clean reboot (evidence: $dir)"
+			sync
+			sleep 2
+			/sbin/reboot
+		fi
+	else
+		rm -f "$MESH_ISO_STATE"
+	fi
+fi
 
 # --- signal 1: all AP ifaces down ----------------------------------------
 ap_total=0
