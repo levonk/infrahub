@@ -152,6 +152,44 @@
   when: "'version=' ~ storage_qnap_tailscale_package_release not in qnap_initial_state.stdout"
   tags: ["qnap", "tailscale", "package"]
 
+- name: Patch Tailscale service script to detach the daemon cleanly
+  ansible.builtin.raw: |
+    conf="/etc/config/qpkg.conf"
+    root="$(/sbin/getcfg Tailscale Install_Path -f ${conf} 2>/dev/null || true)"
+    script="${root}/Tailscale.sh"
+    tmp="/tmp/Tailscale.sh.$$"
+
+    if [ ! -f "${script}" ]; then
+      echo "ERROR: ${script} not found" >&2
+      exit 27
+    fi
+
+    if grep -q 'setsid .*tailscaled' "${script}"; then
+      echo "TAILSCALE_SERVICE_SCRIPT_CURRENT"
+      exit 0
+    fi
+
+    awk '
+      index($0, "${QPKG_ROOT}/tailscaled --port") {
+        print "    setsid ${QPKG_ROOT}/tailscaled --port ${QPKG_PORT} --statedir=${QPKG_ROOT}/state --socket=/tmp/tailscale/tailscaled.sock </dev/null >/dev/null 2>/dev/null &"
+        next
+      }
+      { print }
+    ' "${script}" >"${tmp}" || exit 27
+
+    if ! grep -q 'setsid .*tailscaled' "${tmp}"; then
+      rm -f "${tmp}"
+      echo "ERROR: could not patch ${script}" >&2
+      exit 27
+    fi
+
+    cat "${tmp}" >"${script}"
+    rm -f "${tmp}"
+    echo "TAILSCALE_SERVICE_SCRIPT_PATCHED"
+  register: qnap_tailscale_service_script
+  changed_when: "'TAILSCALE_SERVICE_SCRIPT_PATCHED' in qnap_tailscale_service_script.stdout"
+  tags: ["qnap", "tailscale", "service"]
+
 - name: Enable and start Tailscale QPKG service
   ansible.builtin.raw: |
     conf="/etc/config/qpkg.conf"
@@ -182,15 +220,28 @@
     fi
 
     was_running=0
+    needs_detached_restart=0
     if [ -e /tmp/tailscale/tailscaled.pid ]; then
       pid="$(cat /tmp/tailscale/tailscaled.pid 2>/dev/null || true)"
-      [ -n "${pid}" ] && [ -d "/proc/${pid}" ] && was_running=1
+      if [ -n "${pid}" ] && [ -d "/proc/${pid}" ]; then
+        was_running=1
+        stdout_target="$(readlink "/proc/${pid}/fd/1" 2>/dev/null || true)"
+        [ "${stdout_target}" = "/dev/null" ] || needs_detached_restart=1
+      fi
     fi
 
-    /etc/init.d/Tailscale.sh start || {
-      echo "ERROR: Tailscale service failed to start" >&2
-      exit 28
-    }
+    if [ "${needs_detached_restart}" -eq 1 ]; then
+      /etc/init.d/Tailscale.sh restart || {
+        echo "ERROR: Tailscale service failed to restart detached" >&2
+        exit 28
+      }
+      changed=1
+    else
+      /etc/init.d/Tailscale.sh start || {
+        echo "ERROR: Tailscale service failed to start" >&2
+        exit 28
+      }
+    fi
 
     if [ "${changed}" -eq 1 ] || [ "${was_running}" -eq 0 ]; then
       echo "TAILSCALE_SERVICE_CHANGED"
