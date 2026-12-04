@@ -191,6 +191,25 @@
       when: not (storage_qnap_proxyserver_enabled | default(false) | bool)
       tags: ["validate", "qnap", "proxy", "squid"]
 
+    - name: "Check CloudLink disabled state"
+      ansible.builtin.raw: |
+        enabled="$(/sbin/getcfg CloudLink Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        procs="$(ps w 2>/dev/null | grep -E '[C]loudLink/bin/(tunnelagent|p2pagent)|[t]unnel_agent_daemon\.sh' || true)"
+        echo "enabled=${enabled}"
+        echo "processes=$(printf '%s' "${procs}" | tr '\n' ' ')"
+        [ "${enabled}" = "FALSE" ] && [ -z "${procs}" ]
+      register: qnap_val_cloudlink_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_cloudlink_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "cloudlink", "myqnapcloud"]
+
+    - name: "Record CloudLink disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'CloudLink/myQNAPcloud tunneling disabled', 'ok': (qnap_val_cloudlink_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_cloudlink_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "cloudlink", "myqnapcloud"]
+
     - name: "Check SMB protocol configuration"
       ansible.builtin.raw: |
         effective_protocol() {

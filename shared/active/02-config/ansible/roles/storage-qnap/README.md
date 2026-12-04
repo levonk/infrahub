@@ -8,8 +8,9 @@ host operations. It installs/upgrades the official Tailscale QPKG with SHA256
 verification, enables the QPKG service, performs non-interactive Tailscale
 authentication with an auth key, disables Tailscale DNS/route mutation by
 default, enforces SMB2/SMB3 protocol bounds, disables NFS when
-`storage_qnap_nfs_enabled` is false, and disables the ProxyServer Squid/c-icap
-stack when `storage_qnap_proxyserver_enabled` is false.
+`storage_qnap_nfs_enabled` is false, disables the ProxyServer Squid/c-icap
+stack when `storage_qnap_proxyserver_enabled` is false, and disables
+CloudLink/myQNAPcloud tunneling when `storage_qnap_cloudlink_enabled` is false.
 
 The role does not create SMB shares or NAS users. Those remain QTS data-plane
 configuration and should be managed explicitly before exposing them.
