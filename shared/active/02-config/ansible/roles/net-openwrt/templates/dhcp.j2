@@ -6,6 +6,9 @@ config dnsmasq
 	option filterwin2k '0'
 	option localise_queries '1'
 	option rebind_protection '1'
+{% for domain in openwrt_dns_rebind_domains %}
+	list rebind_domain '{{ domain }}'
+{% endfor %}
 	option local '/lan/'
 	option domain 'lan'
 	option expandhosts '1'
@@ -15,6 +18,9 @@ config dnsmasq
 	option resolvfile '/tmp/resolv.conf.d/resolv.conf.auto'
 	option localservice '1'
 	option ednspacket_max '1232'
+{% for rec in openwrt_https_lan_records | default([]) %}
+	list address '/{{ rec.name }}/{{ rec.ip }}'
+{% endfor %}
 
 config dhcp 'lan'
 	option interface 'lan'
@@ -38,6 +44,13 @@ config dhcp '{{ iface.name }}'
 	option leasetime '{{ iface.dhcp_leasetime | default(openwrt_dhcp_leasetime) }}'
 	option dhcpv4 'server'
 {% endif %}
+{% endfor %}
+{% for host in openwrt_dhcp_static_leases %}
+
+config host
+	option name '{{ host.name }}'
+	option mac '{{ host.mac }}'
+	option ip '{{ host.ip }}'
 {% endfor %}
 {% if openwrt_mode == 'router' %}
 

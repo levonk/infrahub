@@ -4,11 +4,72 @@
 - name: reload system
   ansible.builtin.command: /etc/init.d/system reload
 
+# logd/logread followers don't pick up log_file/log_size changes on
+# /etc/init.d/system reload — the log service must restart to spawn them.
+- name: restart log
+  ansible.builtin.command: /etc/init.d/log restart
+
 - name: reload network
   ansible.builtin.command: /etc/init.d/network reload
 
-- name: reload wireless
-  ansible.builtin.command: wifi reload
+- name: reload cron
+  ansible.builtin.command: /etc/init.d/cron reload
+
+# Wireless config changes trigger a full reboot, not `wifi reload`: on
+# WHW01/VLP01 radios, reloads repeatedly left BSS interfaces half-initialized
+# (SSID configured but never beaconing) while clean boots come up correct
+# every time (~105s). Evidence: 2026-11 rollout saga, three independent
+# degradations, zero clean-boot failures. ansible.builtin.reboot waits for
+# the host to return, and serial:1 + any_errors_fatal in the deploy play
+# makes the reboot double as a rollout gate. Placed LAST so every other
+# reload fires first (moot once the box reboots, but harmless).
+# ansible does not resolve a block nested under a handler name, so the three
+# steps are separate handlers sharing one listen topic; they run in order.
+# ansible.builtin.reboot misdetects busybox boot state, so the reboot is a
+# setsid-detached raw command (busybox has no nohup; setsid survives the ssh
+# session teardown), followed by explicit port 22 down/up waits.
+# ansible does not resolve a block nested under a handler name, so the steps
+# are separate handlers sharing one listen topic; they run in order. The gate
+# is the kernel boot_id, not port 22: a port check alone passes trivially when
+# the device never went down (observed 2026-11-29 — uptime proved no reboot).
+# ansible.builtin.reboot misdetects busybox boot state, so the reboot is a
+# setsid-detached raw command (busybox has no nohup; setsid survives the ssh
+# session teardown).
+- name: record boot id before wireless reboot
+  ansible.builtin.raw: cat /proc/sys/kernel/random/boot_id
+  register: wifi_boot_before
+  changed_when: false
+  listen: "reboot device for wireless change"
+
+- name: issue reboot for wireless change
+  ansible.builtin.raw: "setsid sh -c 'sleep 2; /sbin/reboot' >/dev/null 2>&1 </dev/null &"
+  ignore_errors: true
+  listen: "reboot device for wireless change"
+
+- name: wait for device to go down
+  ansible.builtin.wait_for:
+    port: 22
+    host: "{{ ansible_host | default(inventory_hostname) }}"
+    state: stopped
+    timeout: 90
+  ignore_errors: true
+  listen: "reboot device for wireless change"
+
+- name: wait for device to return
+  ansible.builtin.wait_for:
+    port: 22
+    host: "{{ ansible_host | default(inventory_hostname) }}"
+    state: started
+    delay: 100
+    timeout: 600
+  listen: "reboot device for wireless change"
+
+- name: verify wireless reboot actually happened
+  ansible.builtin.raw: cat /proc/sys/kernel/random/boot_id
+  register: wifi_boot_after
+  changed_when: false
+  failed_when: (wifi_boot_after.stdout | trim) == (wifi_boot_before.stdout | trim)
+  listen: "reboot device for wireless change"
 
 - name: reload dropbear
   ansible.builtin.command: /etc/init.d/dropbear reload
@@ -24,3 +85,6 @@
 
 - name: restart tailscale
   ansible.builtin.raw: /etc/init.d/tailscale restart || true
+
+- name: reload uhttpd
+  ansible.builtin.command: /etc/init.d/uhttpd reload

@@ -1,0 +1,397 @@
+{# PowerShell string literal helper: single-quote and double embedded single quotes. #}
+{% macro psq(value) -%}
+'{{ value | string | replace("'", "''") }}'
+{%- endmacro -%}
+{% macro psarray(values) -%}
+@({% for value in values %}{{ psq(value) }}{{ ', ' if not loop.last }}{% endfor %})
+{%- endmacro -%}
+$ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
+$log = 'C:\Users\Public\desktop-apps-winget.log'
+$winget = "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe"
+if (-not (Test-Path $winget)) { $winget = 'winget' }
+
+$apps = @(
+{% for app in windows_desktop_apps %}
+  @{
+    Name = {{ psq(app.name) }}
+    Type = {{ psq(app.type | default('winget')) }}
+    WingetId = {{ psq(app.winget_id | default('')) }}
+    Version = {{ psq(app.version | default('')) }}
+    InstallerUrl = {{ psq(app.installer_url | default('')) }}
+    InstallerSha256 = {{ psq(app.installer_sha256 | default('')) }}
+    InstallerArgs = {{ psarray(app.installer_args | default([])) }}
+    ExeRelativePath = {{ psq(app.exe_relative_path | default('')) }}
+    SettingsJsonRelativePath = {{ psq(app.settings_json_relative_path | default('')) }}
+    SettingsJson = {{ psq((app.settings | default({})) | to_json) }}
+    SettingsTomlRelativePath = {{ psq(app.settings_toml_relative_path | default('')) }}
+    SettingsTomlLines = {{ psarray(app.settings_toml_lines | default([])) }}
+    RegisterFolderHandler = {{ '$true' if app.register_folder_handler | default(false) else '$false' }}
+    FolderHandlerWinE = {{ '$true' if app.folder_handler_win_e | default(false) else '$false' }}
+    FolderHandlerBackupRelativePath = {{ psq(app.folder_handler_backup_relative_path | default('')) }}
+    VerifyFolderHandler = {{ '$true' if app.verify_folder_handler | default(false) else '$false' }}
+    FolderHandlerComClass = {{ psq(app.folder_handler_com_class | default('')) }}
+    DisabledComClsids = {{ psarray(app.disabled_com_clsids | default([])) }}
+    DisabledComServerContains = {{ psq(app.disabled_com_server_contains | default('')) }}
+  }
+{% endfor %}
+)
+
+function Write-AppLog {
+    param([string]$Text)
+    $Text | Out-File $log -Append -Encoding utf8
+}
+
+function Get-UserRegistryValue {
+    param(
+        [string]$Key,
+        [string]$ValueName
+    )
+    try {
+        $registryKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Key)
+        if ($null -eq $registryKey) { return $null }
+        try {
+            return $registryKey.GetValue($ValueName, $null)
+        } finally {
+            $registryKey.Close()
+        }
+    } catch {
+        return $null
+    }
+}
+
+function Test-CommandContainsExe {
+    param(
+        [object]$Command,
+        [string]$Exe
+    )
+    if ($null -eq $Command) { return $false }
+    $text = [string]$Command
+    if ([string]::IsNullOrWhiteSpace($text)) { return $false }
+    return $text.IndexOf($Exe, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+}
+
+function Test-FolderHandler {
+    param([hashtable]$App)
+
+    if (-not $App.VerifyFolderHandler) { return $true }
+    if ([string]::IsNullOrWhiteSpace($App.ExeRelativePath)) { return $false }
+
+    $exe = Join-Path $env:LOCALAPPDATA $App.ExeRelativePath
+    foreach ($verb in @('open', 'explore')) {
+        $key = "Software\Classes\Folder\shell\$verb\command"
+        $command = Get-UserRegistryValue -Key $key -ValueName ''
+        if (-not (Test-CommandContainsExe -Command $command -Exe $exe)) { return $false }
+
+        $delegate = Get-UserRegistryValue -Key $key -ValueName 'DelegateExecute'
+        if ($null -eq $delegate) { return $false }
+        $delegateText = [string]$delegate
+        if (-not [string]::IsNullOrWhiteSpace($App.FolderHandlerComClass) -and $delegateText -ine $App.FolderHandlerComClass) { return $false }
+    }
+    return $true
+}
+
+function Wait-Executable {
+    param([string]$Exe)
+
+    $timeoutSec = 30  # project-lint: disable=magic-int  installer completion wait, not a deployment value
+    $elapsed = 0  # project-lint: disable=magic-int  loop counter init, not a config value
+    while ($elapsed -lt $timeoutSec) {
+        if (Test-Path $exe) { return $true }
+        Start-Sleep -Seconds 1  # project-lint: disable=magic-int  polling interval, not a deployment value
+        $elapsed += 1  # project-lint: disable=magic-int  polling interval accumulator
+    }
+    return Test-Path $exe
+}
+
+function Install-ExeInstallerApp {
+    param([hashtable]$App)
+
+    if ([string]::IsNullOrWhiteSpace($App.ExeRelativePath)) {
+        throw "ExeRelativePath is required for $($App.Name)"
+    }
+    $exe = Join-Path $env:LOCALAPPDATA $App.ExeRelativePath
+    if (Test-Path $exe) {
+        Write-AppLog "$($App.Name) already installed at $exe"
+        return $exe
+    }
+
+    if ([string]::IsNullOrWhiteSpace($App.InstallerUrl)) {
+        throw "InstallerUrl is required for $($App.Name)"
+    }
+    if ([string]::IsNullOrWhiteSpace($App.InstallerSha256)) {
+        throw "InstallerSha256 is required for $($App.Name)"
+    }
+
+    $versionPart = if ([string]::IsNullOrWhiteSpace($App.Version)) { 'current' } else { $App.Version }
+    $installer = Join-Path $env:TEMP ($App.Name + '-' + $versionPart + '-setup.exe')
+    Write-AppLog "Downloading $($App.Name) installer from $($App.InstallerUrl)"
+    Invoke-WebRequest -Uri $App.InstallerUrl -OutFile $installer -UseBasicParsing
+    $actualHash = (Get-FileHash -Path $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+    $expectedHash = $App.InstallerSha256.ToLowerInvariant()
+    if ($actualHash -ne $expectedHash) {
+        throw "SHA256 mismatch for $($App.Name): expected $expectedHash, got $actualHash"
+    }
+
+    Write-AppLog "Installing $($App.Name) $versionPart"
+    $process = Start-Process -FilePath $installer -ArgumentList $App.InstallerArgs -Wait -PassThru
+    if ($process.ExitCode -ne 0) {
+        throw "$($App.Name) installer exited with code $($process.ExitCode)"
+    }
+    Remove-Item $installer -Force -ErrorAction SilentlyContinue
+
+    if (-not (Wait-Executable -Exe $exe)) {
+        throw "$($App.Name) executable not found after install: $exe"
+    }
+    return $exe
+}
+
+function Set-JsonSettings {
+    param(
+        [string]$Path,
+        [string]$SettingsJson
+    )
+
+    if ([string]::IsNullOrWhiteSpace($SettingsJson) -or $SettingsJson -eq '{}') { return }
+    $settingsDir = Split-Path $Path -Parent
+    if (-not (Test-Path $settingsDir)) {
+        New-Item -Path $settingsDir -ItemType Directory -Force | Out-Null
+    }
+
+    if (Test-Path $Path) {
+        $settings = Get-Content $Path -Raw | ConvertFrom-Json
+        if ($null -eq $settings) { $settings = [pscustomobject]@{} }
+    } else {
+        $settings = [pscustomobject]@{}
+    }
+
+    $desired = $SettingsJson | ConvertFrom-Json
+    foreach ($property in $desired.PSObject.Properties) {
+        if ($null -ne $settings.PSObject.Properties[$property.Name]) {
+            $settings.PSObject.Properties[$property.Name].Value = $property.Value
+        } else {
+            $settings | Add-Member -MemberType NoteProperty -Name $property.Name -Value $property.Value
+        }
+    }
+
+    [System.IO.File]::WriteAllText($Path, ($settings | ConvertTo-Json -Depth 100), [System.Text.UTF8Encoding]::new($false))  # project-lint: disable=magic-int  JSON nesting depth, not a deployment value
+    Write-AppLog "Updated settings file $Path"
+}
+
+function Set-TomlSettingsLines {
+    param(
+        [string]$Path,
+        [string[]]$Lines
+    )
+
+    if ($Lines.Count -eq 0) { return }
+    $settingsDir = Split-Path $Path -Parent
+    if (-not (Test-Path $settingsDir)) {
+        New-Item -Path $settingsDir -ItemType Directory -Force | Out-Null
+    }
+
+    $existing = [string[]]@()
+    if (Test-Path $Path) {
+        $existing = [string[]][System.IO.File]::ReadAllLines($Path)
+    }
+    foreach ($line in $Lines) {
+        if ($line -match '^\s*([^=\s]+)\s*=') {
+            $key = [regex]::Escape($Matches[1])
+        } else {
+            continue
+        }
+        $pattern = '^\s*' + $key + '\s*='
+        $replaced = $false
+        for ($index = 0; $index -lt $existing.Count; $index++) {
+            if ($existing[$index] -match $pattern) {
+                $existing[$index] = $line
+                $replaced = $true
+                break
+            }
+        }
+        if (-not $replaced) { $existing += $line }
+    }
+
+    [System.IO.File]::WriteAllLines($Path, $existing, [System.Text.UTF8Encoding]::new($false))
+    Write-AppLog "Updated TOML settings file $Path"
+}
+
+function Get-RegistryCommandState {
+    param([string]$Key)
+
+    $registryKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Key)
+    if ($null -eq $registryKey) {
+        return [pscustomobject]@{
+            Exists = $false
+            DefaultExists = $false
+            Default = $null
+            DelegateExists = $false
+            Delegate = $null
+        }
+    }
+    try {
+        $names = $registryKey.GetValueNames()
+        return [pscustomobject]@{
+            Exists = $true
+            DefaultExists = ($names -contains '')
+            Default = $registryKey.GetValue('', $null)
+            DelegateExists = ($names -contains 'DelegateExecute')
+            Delegate = $registryKey.GetValue('DelegateExecute', $null)
+        }
+    } finally {
+        $registryKey.Close()
+    }
+}
+
+function Backup-FolderHandler {
+    param(
+        [hashtable]$App,
+        [string[]]$Keys
+    )
+
+    if ([string]::IsNullOrWhiteSpace($App.FolderHandlerBackupRelativePath)) { return }
+    $backupPath = Join-Path $env:APPDATA $App.FolderHandlerBackupRelativePath
+    if (Test-Path $backupPath) {
+        Write-AppLog "Folder handler backup already exists: $backupPath"
+        return
+    }
+
+    $states = [ordered]@{}
+    foreach ($key in $Keys) {
+        $states[$key] = Get-RegistryCommandState -Key $key
+    }
+    $payload = [ordered]@{
+        captured_at = (Get-Date).ToString('o')
+        app = $App.Name
+        keys = $states
+    }
+    $backupDir = Split-Path $backupPath -Parent
+    if (-not (Test-Path $backupDir)) {
+        New-Item -Path $backupDir -ItemType Directory -Force | Out-Null
+    }
+    [System.IO.File]::WriteAllText($backupPath, ($payload | ConvertTo-Json -Depth 20), [System.Text.UTF8Encoding]::new($false))  # project-lint: disable=magic-int  JSON nesting depth, not a deployment value
+    Write-AppLog "Backed up folder handler registry state to $backupPath"
+}
+
+function Set-RegistryCommand {
+    param(
+        [string]$Key,
+        [string]$Command
+    )
+
+    $registryKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($Key)
+    if ($null -eq $registryKey) { throw "Could not create registry key $Key" }
+    try {
+        $registryKey.SetValue('', $Command, [Microsoft.Win32.RegistryValueKind]::String)
+        $registryKey.SetValue('DelegateExecute', '', [Microsoft.Win32.RegistryValueKind]::String)
+    } finally {
+        $registryKey.Close()
+    }
+}
+
+function Register-FolderHandler {
+    param(
+        [hashtable]$App,
+        [string]$Exe
+    )
+
+    $openKey = 'Software\Classes\Folder\shell\open\command'
+    $exploreKey = 'Software\Classes\Folder\shell\explore\command'
+    $winEKey = 'Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command'
+    $keys = @($openKey, $exploreKey, $winEKey)
+    Backup-FolderHandler -App $App -Keys $keys
+
+    $folderCommand = '"' + $Exe + '" "%1"'
+    Set-RegistryCommand -Key $openKey -Command $folderCommand
+    Set-RegistryCommand -Key $exploreKey -Command $folderCommand
+    if ($App.FolderHandlerWinE) {
+        Set-RegistryCommand -Key $winEKey -Command ('"' + $Exe + '"')
+    } else {
+        $winECommand = Get-UserRegistryValue -Key $winEKey -ValueName ''
+        if (Test-CommandContainsExe -Command $winECommand -Exe $Exe) {
+            Remove-Item -Path "Registry::HKEY_CURRENT_USER\$winEKey" -Recurse -Force -ErrorAction Stop
+            Write-AppLog "Removed $($App.Name) Win+E handler registration"
+        }
+    }
+    Write-AppLog "Registered $($App.Name) as this user's folder handler"
+}
+
+function Disable-ComServerRegistrations {
+    param([hashtable]$App)
+
+    if ($App.DisabledComClsids.Count -eq 0) { return }
+    foreach ($clsid in $App.DisabledComClsids) {
+        $serverKey = "Software\Classes\CLSID\$clsid\InprocServer32"
+        $server = Get-UserRegistryValue -Key $serverKey -ValueName ''
+        if ($null -eq $server) {
+            Write-AppLog "COM registration $clsid is not present"
+            continue
+        }
+        $serverText = [string]$server
+        if (-not [string]::IsNullOrWhiteSpace($App.DisabledComServerContains) -and
+            $serverText.IndexOf($App.DisabledComServerContains, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+            Write-AppLog "COM registration $clsid belongs to another server: $serverText"
+            continue
+        }
+        Remove-Item -Path "Registry::HKEY_CURRENT_USER\Software\Classes\CLSID\$clsid" -Recurse -Force -ErrorAction Stop
+        Write-AppLog "Removed COM registration $clsid for $serverText"
+    }
+}
+
+"=== desktop apps install $(Get-Date -Format o) ===" | Out-File $log -Encoding utf8
+$failed = $false
+foreach ($app in $apps) {
+    ">>> $($app.Name) [$($app.Type)]" | Out-File $log -Append -Encoding utf8
+    try {
+        if ($app.Type -eq 'winget') {
+            if ([string]::IsNullOrWhiteSpace($app.WingetId)) {
+                throw "WingetId is required for winget app $($app.Name)"
+            }
+            $wingetArgs = @(
+                'install',
+                '--id', $app.WingetId,
+                '--silent',
+                '--no-upgrade',
+                '--accept-package-agreements',
+                '--accept-source-agreements',
+                '--disable-interactivity'
+            )
+            if (-not [string]::IsNullOrWhiteSpace($app.Version)) {
+                $wingetArgs += @('--version', $app.Version)
+            }
+            & $winget @wingetArgs *>> $log
+            $code = $LASTEXITCODE
+            "<<< exit=$code" | Out-File $log -Append -Encoding utf8
+            $noApplicableUpgrade = -1978335189  # project-lint: disable=magic-int  winget APPINSTALLER_CLI_ERROR_NO_APPLICABLE_UPGRADE
+            $alreadyInstalled = -1978335135  # project-lint: disable=magic-int  winget APPINSTALLER_CLI_ERROR_PACKAGE_ALREADY_INSTALLED
+            if ($code -ne 0 -and $code -ne $noApplicableUpgrade -and $code -ne $alreadyInstalled) { throw "winget install failed for $($app.Name) with exit code $code" }
+        } elseif ($app.Type -eq 'exe_installer') {
+            $exe = Install-ExeInstallerApp -App $app
+
+            if (-not [string]::IsNullOrWhiteSpace($app.SettingsJsonRelativePath)) {
+                $settingsPath = Join-Path $env:APPDATA $app.SettingsJsonRelativePath
+                Set-JsonSettings -Path $settingsPath -SettingsJson $app.SettingsJson
+            }
+            if (-not [string]::IsNullOrWhiteSpace($app.SettingsTomlRelativePath)) {
+                $settingsPath = Join-Path $env:APPDATA $app.SettingsTomlRelativePath
+                Set-TomlSettingsLines -Path $settingsPath -Lines $app.SettingsTomlLines
+            }
+
+            Disable-ComServerRegistrations -App $app
+
+            if ($app.RegisterFolderHandler) {
+                Register-FolderHandler -App $app -Exe $exe
+            }
+            if ($app.VerifyFolderHandler -and -not (Test-FolderHandler -App $app)) {
+                throw "$($app.Name) folder handler registration was not observed"
+            }
+        } else {
+            throw "Unsupported desktop app type '$($app.Type)' for $($app.Name)"
+        }
+    } catch {
+        "ERROR: $($_.Exception.Message)" | Out-File $log -Append -Encoding utf8
+        $failed = $true
+    }
+}
+if ($failed) { exit 1 }
+exit 0

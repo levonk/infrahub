@@ -19,6 +19,23 @@
   vars:
     validation_results: []
 
+  pre_tasks:
+    - name: "Load shared infrastructure variable schemas"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - modes.yml
+        - timing.yml
+      tags: ["always"]
+
+    - name: "Load client infrastructure overrides (levonk)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - networks.yml
+        - domains.yml
+      tags: ["always"]
+
   tasks:
     - name: "Board info"
       ansible.builtin.command: ubus call system board
@@ -54,6 +71,7 @@
       ansible.builtin.set_fact:
         validation_results: "{{ validation_results + [{'check': 'ssid ' + item.ssid, 'ok': item.ssid in openwrt_uci_wireless.stdout}] }}"
       loop: "{{ openwrt_wireless_networks }}"
+      when: item.hosts is not defined or inventory_hostname in item.hosts
       tags: ["validate", "openwrt"]
 
     - name: "Radios up (iwinfo)"
@@ -112,6 +130,179 @@
       when: openwrt_mode == "ap"
       tags: ["validate", "openwrt"]
 
+    - name: "Live dhcp UCI config"
+      ansible.builtin.command: uci show dhcp
+      register: openwrt_uci_dhcp
+      changed_when: false
+      failed_when: false
+      when: openwrt_mode == "router" or ((openwrt_extra_interfaces | default([])) | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0)
+      tags: ["validate", "openwrt"]
+
+    - name: "Check rebind exceptions are committed"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'dnsmasq rebind exception ' + item, 'ok': item in (openwrt_uci_dhcp.stdout | default(''))}] }}"
+      loop: "{{ openwrt_dns_rebind_domains | default([]) }}"
+      when: >-
+        (openwrt_mode == "router" or ((openwrt_extra_interfaces | default([])) | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0))
+        and (openwrt_dns_rebind_domains | default([])) | length > 0
+      tags: ["validate", "openwrt"]
+
+    - name: "Check static DHCP leases are committed"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'static DHCP lease ' + item.name, 'ok': (item.mac in (openwrt_uci_dhcp.stdout | default(''))) and (item.ip in (openwrt_uci_dhcp.stdout | default('')))}] }}"
+      loop: "{{ openwrt_dhcp_static_leases | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: >-
+        (openwrt_mode == "router" or ((openwrt_extra_interfaces | default([])) | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0))
+        and (openwrt_dhcp_static_leases | default([])) | length > 0
+      tags: ["validate", "openwrt"]
+
+    - name: "Tailscale interface address"
+      ansible.builtin.command: ip -4 addr show tailscale0
+      register: openwrt_ts_addr
+      changed_when: false
+      failed_when: false
+      when: "'tailscale' in openwrt_packages"
+      tags: ["validate", "openwrt"]
+
+    - name: "Record tailnet presence check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'tailscale0 interface up with 100.x address', 'ok': (openwrt_ts_addr.stdout | default('')) is regex('inet 100\\.')} ] }}"
+      when: "'tailscale' in openwrt_packages"
+      tags: ["validate", "openwrt"]
+
+    # The fw4-tailnet bug class: config rendered fine but input path silently
+    # dead. Assert an actual TCP connect to port 22 over the tailnet succeeds
+    # from the controller — this is the test that would have caught it.
+    - name: "Tailnet SSH port reachable from controller"
+      ansible.builtin.wait_for:
+        host: "{{ openwrt_ts_addr.stdout | regex_search('inet (100\\.[0-9.]+)', '\\1') | first | default('') }}"
+        port: 22
+        timeout: 10
+      delegate_to: localhost
+      register: openwrt_ts_ssh
+      failed_when: false
+      when: "'tailscale' in openwrt_packages and (openwrt_ts_addr.stdout | default('')) is regex('inet 100\\.')"
+      tags: ["validate", "openwrt"]
+
+    - name: "Record tailnet SSH check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'tailnet port 22 accepts TCP (fw4 input path)', 'ok': (openwrt_ts_ssh.elapsed | default(-1)) >= 0 and (openwrt_ts_ssh.failed | default(true)) == false}] }}"
+      when: "'tailscale' in openwrt_packages and (openwrt_ts_addr.stdout | default('')) is regex('inet 100\\.')"
+      tags: ["validate", "openwrt"]
+
+    # --- Radio-health checks: catch reload-degradation (interfaces that never
+    # came up) and config-lineage damage (SSIDs missing entirely). A UCI-commit
+    # check alone cannot catch these: a consistently-wrong config passes it.
+    - name: "Install inspection helper"
+      ansible.builtin.copy:
+        dest: /tmp/openwrt-inspect.py
+        mode: "0755"
+        content: |
+          #!/usr/bin/python3
+          import subprocess, re, hashlib, sys
+          mode = sys.argv[1]
+          if mode == "beacons":
+              out = subprocess.run(['iw','dev'],capture_output=True,text=True).stdout
+              ifaces = [l.split()[1] for l in out.splitlines() if l.strip().startswith('Interface')]
+              for i in ifaces:
+                  info = subprocess.run(['iw','dev',i,'info'],capture_output=True,text=True).stdout
+                  ssid=''; chan=False
+                  for l in info.splitlines():
+                      l=l.strip()
+                      if l.startswith('ssid '): ssid=l[5:]
+                      if l.startswith('channel '): chan=True
+                  if ssid and chan: print(ssid)
+          elif mode == "fingerprint":
+              shared = set(sys.argv[2].split(',')) if len(sys.argv)>2 and sys.argv[2] else set()
+              uci = subprocess.run(['uci','show','wireless'],capture_output=True,text=True).stdout
+              secs={}
+              for l in uci.splitlines():
+                  m = re.match(r'wireless\.@wifi-iface\[(\d+)\]\.(\w+)=(.*)', l)
+                  if m:
+                      idx,k,v = m.groups(); secs.setdefault(idx,{})[k]=v.strip(chr(39))
+              tuples=[]
+              for d in secs.values():
+                  if not shared or d.get('ssid') in shared:
+                      tuples.append('|'.join([d.get('ssid',''),d.get('encryption',''),d.get('key',''),d.get('mobility_domain',''),d.get('ieee80211r',''),d.get('ieee80211w','')]))
+              print(hashlib.sha256(';'.join(sorted(tuples)).encode()).hexdigest()[:16])
+      changed_when: false
+      tags: ["validate", "openwrt"]
+
+    - name: "Collect beaconing SSIDs (iw, per-iface info)"
+      ansible.builtin.command: /tmp/openwrt-inspect.py beacons
+      register: openwrt_beacons
+      changed_when: false
+      failed_when: false
+      tags: ["validate", "openwrt"]
+
+    - name: "Check each expected SSID is live-beaconing"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'ssid ' + item.ssid + ' beaconing (radio-up)', 'ok': item.ssid in (openwrt_beacons.stdout_lines | default([])), 'fix': 'interface missing/down — reload-degradation pattern; remedy: reboot the node (proven ~105s), then re-run validation. If still absent, suspect stale config lineage — diff /etc/config/wireless against openwrt_wireless_networks'}] }}"
+      loop: "{{ openwrt_wireless_networks }}"
+      when: item.hosts is not defined or inventory_hostname in item.hosts
+      tags: ["validate", "openwrt"]
+
+    - name: "Mesh peer count"
+      ansible.builtin.shell: for m in $(iw dev | awk '/Interface/{print $2}' | grep mesh); do iw dev "$m" station dump 2>/dev/null; done | grep -c '^Station' || true
+      register: openwrt_mesh_peers
+      changed_when: false
+      failed_when: false
+      when: openwrt_mesh.id is defined
+      tags: ["validate", "openwrt"]
+
+    - name: "Record mesh check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'mesh backhaul peer established', 'ok': (openwrt_mesh_peers.stdout | default('0') | int) >= 1, 'fix': 'no mesh peer — check the other node is powered/reachable; if both up, reboot the AP-mode node first (canary), then the router'}] }}"
+      when: openwrt_mesh.id is defined
+      tags: ["validate", "openwrt"]
+
+    - name: "Shared SSID list (no hosts restriction = expected on all nodes)"
+      ansible.builtin.set_fact:
+        openwrt_shared_ssids: "{{ openwrt_wireless_networks | selectattr('hosts', 'undefined') | map(attribute='ssid') | list }}"
+      tags: ["validate", "openwrt"]
+
+    - name: "Canonical security fingerprint of shared SSIDs"
+      ansible.builtin.command: /tmp/openwrt-inspect.py fingerprint {{ openwrt_shared_ssids | join(',') }}
+      register: openwrt_sec_fingerprint
+      changed_when: false
+      failed_when: false
+      tags: ["validate", "openwrt"]
+
+    - name: "Record fingerprint fact for cross-node comparison"
+      ansible.builtin.set_fact:
+        openwrt_sec_fp: "{{ openwrt_sec_fingerprint.stdout | default('') }}"
+      tags: ["validate", "openwrt"]
+
+    - name: "Cross-node consistency — trusted SSID security config matches peer"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'trusted-SSID security config identical across velop01/velop02', 'ok': (openwrt_sec_fp in hostvars_peer_fps) or (hostvars_peer_fps | length == 0), 'fix': 'nodes disagree on trusted SSID encryption/key/FT — one node rendered a different lineage; redeploy BOTH nodes (staged order), then revalidate'}] }}"
+      vars:
+        hostvars_peer_fps: "{{ groups['openwrt_aps'] | difference([inventory_hostname]) | map('extract', hostvars) | map(attribute='openwrt_sec_fp', default='') | select('truthy') | list }}"
+      when: openwrt_sec_fp is defined and (openwrt_sec_fp | length) > 0
+      tags: ["validate", "openwrt"]
+
+    - name: "Correction walkthrough — printed when any check failed"
+      ansible.builtin.debug:
+        msg: |
+          REMEDIATION WALKTHROUGH (in order of escalation):
+          1. beacon/mesh failures after a deploy — reload-degradation pattern:
+             reboot the node. Clean boots are proven reliable; wireless reloads
+             are not. Re-run validation after ~105s.
+          2. SSIDs missing from UCI entirely — config-lineage damage: verify the
+             deployed branch actually contains the segmentation config
+             (git log -S the SSID name in group_vars). A deploy of reverted
+             config strips segments even though validation sourced from the
+             same reverted vars cannot see the loss — compare against the
+             peer node and against live client expectations.
+          3. cross-node mismatch — redeploy both nodes in staged order
+             (velop02 canary first), never just one.
+          4. if Roku/IoT clients vanish — their SSIDs are velop01-only:
+             prioritize checking phy0-ap1/phy0-ap2 exist there.
+      when: validation_results | selectattr('ok', 'false') | list | length > 0
+      tags: ["validate", "openwrt"]
+
     - name: "Validation summary"
       ansible.builtin.debug:
         msg: |
@@ -119,7 +310,7 @@
           OpenWrt validation — {{ inventory_hostname }}
           ========================================
           {% for r in validation_results %}
-          {{ 'PASS' if r.ok else 'FAIL' }}  {{ r.check }}
+          {{ 'PASS' if r.ok else 'FAIL' }}  {{ r.check }}{% if not r.ok and r.fix is defined %}\n      → {{ r.fix }}{% endif %}
           {% endfor %}
           ========================================
       tags: ["validate", "openwrt"]

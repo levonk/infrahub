@@ -131,6 +131,66 @@ fi
 VAULT_DIR="$(dirname "$VAULT_FILE")"
 VAULT_NAME="$(basename "$VAULT_FILE")"
 
+# Staleness check — the vault is a single encrypted blob that git cannot
+# merge, so editing a copy that is BEHIND origin/master silently reverts
+# keys other work streams added (this actually happened: PR #19 clobbered
+# 9 keys). Compare blob hashes; content equality is the common case since
+# every edit rewrites the blob anyway. Skip gracefully when offline or
+# the file is untracked/outside git.
+if [ "$ACTION" != "create" ] && [ -f "$VAULT_FILE" ]; then
+    VAULT_REPO="$(git -C "$VAULT_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
+    if [ -n "$VAULT_REPO" ]; then
+        VAULT_REL="$(python3 -c "import os,sys;print(os.path.relpath(sys.argv[1],sys.argv[2]))" "$VAULT_FILE" "$VAULT_REPO" 2>/dev/null || true)"
+        git -C "$VAULT_REPO" fetch origin master --quiet 2>/dev/null || true
+        LOCAL_HASH="$(git -C "$VAULT_REPO" hash-object "$VAULT_FILE" 2>/dev/null || true)"
+        HEAD_HASH="$(git -C "$VAULT_REPO" rev-parse "HEAD:$VAULT_REL" 2>/dev/null || true)"
+        REMOTE_HASH="$(git -C "$VAULT_REPO" rev-parse "origin/master:$VAULT_REL" 2>/dev/null || true)"
+        STALE_STATE=""
+        if [ -n "$REMOTE_HASH" ] && [ -n "$LOCAL_HASH" ]; then
+            if [ "$LOCAL_HASH" = "$REMOTE_HASH" ]; then
+                STALE_STATE="fresh"
+            elif [ "$LOCAL_HASH" = "$HEAD_HASH" ] && [ "$HEAD_HASH" != "$REMOTE_HASH" ]; then
+                STALE_STATE="behind"
+            else
+                STALE_STATE="diverged"
+            fi
+        fi
+        case "$STALE_STATE" in
+            behind)
+                echo "" >&2
+                echo "WARNING: this vault is BEHIND origin/master." >&2
+                echo "The copy on origin/master has changes this file does not." >&2
+                echo "Editing and committing from this copy will silently REVERT those" >&2
+                echo "changes (the vault is one encrypted blob — git cannot merge it)." >&2
+                echo "" >&2
+                echo "Safer: cd $VAULT_REPO && git pull --ff-only origin master" >&2
+                echo "       (or git submodule update from the parent repo), then re-run." >&2
+                echo "" >&2
+                if [ "$ACTION" = "edit" ] || [ "$ACTION" = "rekey" ]; then
+                    if [ -t 0 ]; then
+                        printf "Edit this STALE copy anyway? [y/N] " >&2
+                        read -r answer
+                        case "$answer" in
+                            y|Y|yes) echo "Proceeding with stale copy — you were warned." >&2 ;;
+                            *) echo "Aborted." >&2; exit 1 ;;
+                        esac
+                    else
+                        echo "ERROR: refusing to edit a stale vault non-interactively." >&2
+                        exit 1
+                    fi
+                fi
+                ;;
+            diverged)
+                echo "" >&2
+                echo "NOTE: this vault differs from BOTH local HEAD and origin/master" >&2
+                echo "(uncommitted changes or divergent copy). If those changes are not" >&2
+                echo "yours, verify before editing — vault blobs cannot be git-merged." >&2
+                echo "" >&2
+                ;;
+        esac
+    fi
+fi
+
 # podman and Apple container don't assume docker.io for unqualified image
 # names (podman may prompt interactively for a registry) — qualify explicitly.
 case "$CONTAINER_RUNTIME" in
@@ -181,10 +241,50 @@ if [ -t 0 ]; then
     TTY_FLAGS="-i -t"
 fi
 
+# Hash before editing — compared afterwards so a quit-without-save or a
+# no-change save produces no commit.
+PRE_HASH=""
+if [ -f "$VAULT_FILE" ]; then
+    PRE_HASH="$(git hash-object "$VAULT_FILE" 2>/dev/null || shasum "$VAULT_FILE" 2>/dev/null || true)"
+fi
+
 # shellcheck disable=SC2086
-exec "$CONTAINER_RUNTIME" run --rm $TTY_FLAGS \
+"$CONTAINER_RUNTIME" run --rm $TTY_FLAGS \
     "${MOUNT_ARGS[@]}" \
     -e "EDITOR=$CONTAINER_EDITOR" \
     "$ANSIBLE_IMAGE" \
     ansible-vault "$ACTION" "/vault-dir/$VAULT_NAME" --vault-password-file "$VAULT_PW_CONTAINER" \
     "${@:3}"
+RUN_STATUS=$?
+
+# Auto-commit after a successful mutating action — an uncommitted vault edit
+# can be destroyed by any later git operation in the submodule (demonstrated
+# 2026-11-29: a reset --hard wiped a key addition). Commit ONLY the vault
+# file by explicit pathspec so foreign staged content can never ride along.
+# Never pushes — push/PR remains the operator's call.
+case "$ACTION" in
+    edit|rekey|create)
+        if [ "$RUN_STATUS" -eq 0 ] && [ -f "$VAULT_FILE" ]; then
+            POST_HASH="$(git hash-object "$VAULT_FILE" 2>/dev/null || shasum "$VAULT_FILE" 2>/dev/null || true)"
+            if [ -n "$POST_HASH" ] && [ "$POST_HASH" != "$PRE_HASH" ]; then
+                # Recompute repo context if the staleness-check block didn't
+                # run (e.g. create action) so the commit still lands.
+                if [ -z "${VAULT_REPO:-}" ]; then
+                    VAULT_REPO="$(git -C "$VAULT_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
+                    VAULT_REL="$(python3 -c "import os,sys;print(os.path.relpath(sys.argv[1],sys.argv[2]))" "$VAULT_FILE" "$VAULT_REPO" 2>/dev/null || true)"
+                fi
+                if [ -n "$VAULT_REPO" ]; then
+                    if git -C "$VAULT_REPO" add -- "$VAULT_REL" 2>/dev/null && \
+                       git -C "$VAULT_REPO" commit -q -m "chore(vault): update $VAULT_NAME via edit-vault.sh" -- "$VAULT_REL" 2>/dev/null; then
+                        echo "Vault change committed locally (pathspec-limited). Push/PR is your call." >&2
+                    else
+                        echo "WARNING: vault changed but auto-commit failed — commit it manually NOW." >&2
+                    fi
+                else
+                    echo "WARNING: vault changed but is not inside a git repo — no auto-commit possible." >&2
+                fi
+            fi
+        fi
+        ;;
+esac
+exit "$RUN_STATUS"

@@ -1,0 +1,57 @@
+---
+# Configure Docker kernel keyring quotas
+# Location: shared/active/02-config/ansible/playbooks/configure-docker-keyring.yml
+#
+# Raises the per-UID kernel keyring quota used by runc. This is required when
+# Docker userns-remap runs many containers as the same dockremap UID; the
+# default quota causes healthchecks and docker exec to fail with
+# "unable to create session key: disk quota exceeded".
+#
+# Usage:
+#   ansible-playbook -i <client>/active/02-config/ansible/inventories/oci.yml \
+#     shared/active/02-config/ansible/playbooks/configure-docker-keyring.yml \
+#     --vault-password-file ~/.ansible/vault_password
+
+- name: "Configure Docker Kernel Keyring Quotas"
+  hosts: cloud_servers
+  become: true
+  gather_facts: true
+  vars:
+    docker_engine_skip_installation: true
+
+  roles:
+    - role: docker-engine
+      tags: ["docker", "keyring"]
+
+  post_tasks:
+    - name: "Read effective keyring sysctls"
+      ansible.builtin.command:
+        cmd: "sysctl -n {{ item }}"
+      loop:
+        - kernel.keys.maxkeys
+        - kernel.keys.maxbytes
+      register: docker_keyring_sysctls
+      changed_when: false
+      tags: ["verify"]
+
+    - name: "Report effective keyring sysctls"
+      ansible.builtin.debug:
+        msg: "{{ item.item }}={{ item.stdout }}"
+      loop: "{{ docker_keyring_sysctls.results }}"
+      tags: ["verify"]
+
+    - name: "Verify docker exec can create a session keyring"
+      community.docker.docker_container_exec:
+        container: local-registry
+        argv:
+          - registry
+          - --help
+      register: docker_keyring_exec_check
+      changed_when: false
+      tags: ["verify"]
+
+    - name: "Report docker exec verification"
+      ansible.builtin.debug:
+        msg: "docker exec keyring verification succeeded in local-registry"
+      when: docker_keyring_exec_check.rc == 0
+      tags: ["verify", "summary"]

@@ -110,7 +110,7 @@
         $survivors = @(Get-Process -Name 'Vesktop' -ErrorAction SilentlyContinue)
         "Vesktop stopped ($waited ms, survivors=$($survivors.Count))" | Out-File $log -Append -Encoding utf8
         if ($survivors.Count -gt 0) {
-          # A surviving process can flush stale state over our edits — abort rather than risk it.
+          # A surviving process can flush stale state over our edits - abort rather than risk it.
           "ERROR: Vesktop processes still alive after stop: $($survivors.Id -join ',')" | Out-File $log -Append -Encoding utf8
           exit 1
         }
@@ -179,25 +179,26 @@
         } else {
           $setRaw = '{"plugins":{}}'
         }
-        # flat entry — our plugin settings have no nested objects, so the
+        # flat entry - our plugin settings have no nested objects, so the
         # first closing brace after the entry's opening brace is its end
         $entryJson = (@{
           enabled         = $true
           acrmApiUrl      = $cfg.apiUrl
           acrmApiKey      = $cfg.apiKey
           capturePresence = $true
+          captureVoiceStates = $true
         } | ConvertTo-Json -Compress)
         $pluginKeyJson = ConvertTo-Json $pluginName
         $pluginKeyPattern = '"' + [regex]::Escape($pluginName) + '"\s*:\s*\{[^{}]*\}'
         $pluginPresent = $setRaw -match ('"' + [regex]::Escape($pluginName) + '"')
         if ([regex]::IsMatch($setRaw, $pluginKeyPattern)) {
-          # entry exists — only rewrite when values actually differ, and only
+          # entry exists - only rewrite when values actually differ, and only
           # the entry's own {...} span (surrounding bytes untouched)
           $em = [regex]::Match($setRaw, $pluginKeyPattern)
           $existing = $em.Value
           $alreadyCorrect = $existing -match '"enabled"\s*:\s*true'
-          foreach ($kv in @('acrmApiUrl', 'acrmApiKey', 'capturePresence')) {
-            $want = if ($kv -eq 'capturePresence') { 'true' } else { (ConvertTo-Json $(if ($kv -eq 'acrmApiUrl') { $cfg.apiUrl } else { $cfg.apiKey })) }
+          foreach ($kv in @('acrmApiUrl', 'acrmApiKey', 'capturePresence', 'captureVoiceStates')) {
+            $want = if ($kv -in @('capturePresence', 'captureVoiceStates')) { 'true' } else { (ConvertTo-Json $(if ($kv -eq 'acrmApiUrl') { $cfg.apiUrl } else { $cfg.apiKey })) }
             if ($existing -notmatch ('"' + $kv + '"\s*:\s*' + [regex]::Escape($want))) { $alreadyCorrect = $false; break }
           }
           if (-not $alreadyCorrect) {
@@ -210,12 +211,12 @@
             "settings.json plugin '$pluginName' already correct" | Out-File $log -Append -Encoding utf8
           }
         } elseif ($pluginPresent) {
-          # name exists but not as a flat entry (nested settings?) — refuse
+          # name exists but not as a flat entry (nested settings?) - refuse
           # rather than risk a duplicate key or corrupted structure
-          "ERROR: plugin '$pluginName' exists in settings.json but isn't a flat entry — inspect manually" | Out-File $log -Append -Encoding utf8
+          "ERROR: plugin '$pluginName' exists in settings.json but isn't a flat entry - inspect manually" | Out-File $log -Append -Encoding utf8
           exit 1
         } else {
-          # no entry — insert right after `"plugins": {` opening brace
+          # no entry - insert right after `"plugins": {` opening brace
           $pm = [regex]::Match($setRaw, '"plugins"\s*:\s*\{')
           if (-not $pm.Success) { "ERROR: settings.json has no plugins object" | Out-File $log -Append -Encoding utf8; exit 1 }
           $at = $pm.Index + $pm.Length
@@ -229,14 +230,59 @@
           "settings.json plugin '$pluginName' enabled + configured" | Out-File $log -Append -Encoding utf8
         }
 
+        # --- native-settings.json: allow the API origin in Vencord's CSP ---
+        # Vencord patches Discord's CSP with a managed host whitelist. Without
+        # a customCspRules entry for the API host every plugin fetch fails with
+        # TypeError: Failed to fetch even though networking is fine.
+        $nativePath = Join-Path $settingsDir 'native-settings.json'
+        if (Test-Path $nativePath) {
+          $natRaw = Get-Content $nativePath -Raw
+        } else {
+          $natRaw = '{"plugins":{},"customCspRules":{}}'
+        }
+        $cspHost = ([Uri]$cfg.apiUrl).Authority
+        $cspKeyJson = ConvertTo-Json $cspHost -Compress
+        $cspValue = '[' + '"connect-src"' + ']'
+        if ([regex]::IsMatch($natRaw, [regex]::Escape($cspKeyJson) + '\s*:\s*\[\s*"connect-src"')) {
+          "native-settings.json customCspRules already correct" | Out-File $log -Append -Encoding utf8
+        } elseif ($natRaw -match [regex]::Escape($cspKeyJson)) {
+          "ERROR: native-settings.json has a conflicting entry for $cspHost - inspect manually" | Out-File $log -Append -Encoding utf8
+          exit 1
+        } else {
+          $cm = [regex]::Match($natRaw, '"customCspRules"\s*:\s*\{')
+          if ($cm.Success) {
+            $at2 = $cm.Index + $cm.Length
+          } else {
+            # no customCspRules object yet - create one around the entry by
+            # inserting right after the document opening brace instead
+            $om = [regex]::Match($natRaw, '\{')
+            if (-not $om.Success) { "ERROR: native-settings.json has no opening brace" | Out-File $log -Append -Encoding utf8; exit 1 }
+            $at2 = $om.Index + 1
+            $tailx = $natRaw.Substring($at2)
+            $commax = ''
+            if (-not $tailx.TrimStart().StartsWith('}')) { $commax = ',' }
+            $natRaw = $natRaw.Substring(0, $at2) + "`n  " + '"customCspRules": {}' + $commax + $tailx
+            $cm = [regex]::Match($natRaw, '"customCspRules"\s*:\s*\{')
+            $at2 = $cm.Index + $cm.Length
+          }
+          $tail2 = $natRaw.Substring($at2)
+          $comma2 = ''
+          if (-not $tail2.TrimStart().StartsWith('}')) { $comma2 = ',' }
+          $entry2 = "`n    " + $cspKeyJson + ': ' + $cspValue + $comma2
+          $natRaw = $natRaw.Substring(0, $at2) + $entry2 + $tail2
+          Write-JsonSafe $nativePath $natRaw
+          $changed = $true
+          "native-settings.json customCspRules -> $cspHost connect-src" | Out-File $log -Append -Encoding utf8
+        }
+
         # --- consume the config (contains the api key) ---
         Remove-Item '{{ acrm_vencord_config_path }}' -Force -ErrorAction SilentlyContinue
 
-        # --- restart Vesktop inside this interactive session (only when we wrote) ---
+        # --- restart Vesktop inside this interactive session. The script always
+        #     stops Vesktop above, and dist-only updates need a restart even when
+        #     the JSON configuration was already correct.
         if (-not $changed) {
-          "no config changes — leaving Vesktop running" | Out-File $log -Append -Encoding utf8
-          "=== done $(Get-Date -Format o) ===" | Out-File $log -Append -Encoding utf8
-          exit 0
+          "no config changes - restarting to load staged dist" | Out-File $log -Append -Encoding utf8
         }
         Start-Sleep -Seconds 2  # project-lint: disable=magic-int  Windows/PowerShell config value, not a standalone magic number
         $exe = $null

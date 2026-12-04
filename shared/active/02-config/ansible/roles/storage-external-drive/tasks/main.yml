@@ -1,0 +1,206 @@
+---
+# Configure one explicitly approved external disk as cold storage.
+# The role is deliberately conservative: it refuses to partition a disk that
+# has unexpected partitions, a whole-disk filesystem, or the root filesystem.
+
+- name: Validate external storage variables
+  ansible.builtin.assert:
+    that:
+      - external_storage_device | length > 0
+      - external_storage_partition | length > 0
+      - external_storage_label | length > 0
+      - external_storage_mount_dir | length > 0
+      - external_storage_fstype | length > 0
+      - external_storage_device != external_storage_partition
+    fail_msg: >-
+      Missing or invalid external storage configuration. Set
+      infra_storage_external_device, infra_storage_external_partition,
+      infra_storage_external_label, and infra_storage_external_mount_dir in
+      host-specific client variables.
+  tags: ["always", "validate"]
+
+- name: Ensure target device exists
+  ansible.builtin.stat:
+    path: "{{ external_storage_device }}"
+  register: external_storage_device_stat
+  tags: ["always", "validate"]
+
+- name: Fail when target device is absent
+  ansible.builtin.assert:
+    that:
+      - external_storage_device_stat.stat.exists
+    fail_msg: >-
+      External storage device {{ external_storage_device }} does not exist on
+      {{ inventory_hostname }}. Refusing to guess or select another disk.
+  tags: ["always", "validate"]
+
+- name: Identify root filesystem source
+  ansible.builtin.set_fact:
+    external_storage_root_source: >-
+      {{ (ansible_facts.mounts | selectattr('mount', 'equalto', '/') | map(attribute='device') | list | first) | default('') }}
+  tags: ["always", "validate"]
+
+- name: Verify target disk is not the root disk
+  ansible.builtin.assert:
+    that:
+      - not (external_storage_root_source | length > 0 and external_storage_device in external_storage_root_source)
+    fail_msg: >-
+      Refusing to modify {{ external_storage_device }} because the root
+      filesystem is hosted on {{ external_storage_root_source }}.
+  tags: ["always", "validate"]
+
+- name: Inspect target disk signatures and partitions
+  ansible.builtin.command:
+    cmd: "lsblk -npPo NAME,TYPE,FSTYPE,LABEL,UUID {{ external_storage_device }}"
+  register: external_storage_lsblk_before
+  changed_when: false
+  check_mode: false
+  tags: ["always", "validate"]
+
+- name: Record target partition rows
+  ansible.builtin.set_fact:
+    external_storage_partition_rows: "{{ external_storage_lsblk_before.stdout_lines[1:] | default([]) }}"
+  tags: ["always", "validate"]
+
+- name: Determine whether formatting is required
+  ansible.builtin.set_fact:
+    external_storage_format_required: >-
+      {{ external_storage_partition_rows | length == 0 or
+         (external_storage_partition_rows | length == 1 and 'FSTYPE=""' in external_storage_partition_rows[0]) }}
+  tags: ["always", "validate"]
+
+- name: Verify target disk is blank or already converged
+  ansible.builtin.assert:
+    that:
+      - external_storage_partition_rows | length == 0 or (external_storage_partition_rows | length == 1 and ('NAME="' ~ external_storage_partition ~ '"') in external_storage_partition_rows[0])
+      - external_storage_partition_rows | length > 0 or 'FSTYPE=""' in external_storage_lsblk_before.stdout_lines[0]
+    fail_msg: >-
+      Refusing to modify {{ external_storage_device }} because it is neither
+      blank nor already converged as {{ external_storage_partition }}. Inspect
+      it manually before re-running with new host_vars.
+  tags: ["always", "validate"]
+
+- name: Require explicit approval before creating a filesystem
+  ansible.builtin.assert:
+    that:
+      - external_storage_allow_format | bool
+    fail_msg: >-
+      {{ external_storage_device }} needs partitioning or formatting. Re-run
+      with -e external_storage_allow_format=true only after explicit operator
+      approval for this exact disk.
+  tags: ["always", "validate"]
+  when: external_storage_format_required | bool
+
+- name: Create GPT partition table and external storage partition
+  community.general.parted:
+    device: "{{ external_storage_device }}"
+    label: gpt
+    number: 1
+    part_type: primary
+    fs_type: "{{ external_storage_fstype }}"
+    name: "{{ external_storage_label }}"
+    part_start: "1MiB"
+    part_end: "100%"
+    state: present
+  register: external_storage_parted
+  when: external_storage_partition_rows | length == 0
+
+- name: Wait for partition device node
+  ansible.builtin.wait_for:
+    path: "{{ external_storage_partition }}"
+    timeout: "{{ external_storage_device_wait_timeout }}"
+  when:
+    - external_storage_parted is changed
+    - not ansible_check_mode
+
+- name: Configure formatted and mountable storage
+  when: not (ansible_check_mode | bool and external_storage_format_required | bool)
+  block:
+    - name: Create external storage filesystem if absent
+      community.general.filesystem:
+        device: "{{ external_storage_partition }}"
+        fstype: "{{ external_storage_fstype }}"
+        force: false
+      when: external_storage_format_required | bool
+
+    - name: Read current filesystem label
+      ansible.builtin.command:
+        cmd: "blkid -s LABEL -o value {{ external_storage_partition }}"
+      register: external_storage_current_label
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: Set filesystem label
+      ansible.builtin.command:
+        cmd: "e2label {{ external_storage_partition }} {{ external_storage_label }}"
+      when:
+        - external_storage_fstype == "ext4"
+        - external_storage_current_label.stdout != external_storage_label
+
+    - name: Read filesystem UUID
+      ansible.builtin.command:
+        cmd: "blkid -s UUID -o value {{ external_storage_partition }}"
+      register: external_storage_uuid
+      changed_when: false
+      check_mode: false
+
+    - name: Verify filesystem UUID exists
+      ansible.builtin.assert:
+        that:
+          - external_storage_uuid.stdout | length > 0
+        fail_msg: "Could not read a filesystem UUID from {{ external_storage_partition }}."
+
+    - name: Ensure mount directory exists
+      ansible.builtin.file:
+        path: "{{ external_storage_mount_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ infra_mode_dir }}"
+
+    - name: Mount external storage persistently
+      ansible.posix.mount:
+        path: "{{ external_storage_mount_dir }}"
+        src: "UUID={{ external_storage_uuid.stdout }}"
+        fstype: "{{ external_storage_fstype }}"
+        opts: "{{ external_storage_mount_options }}"
+        dump: "{{ external_storage_fstab_dump }}"
+        passno: "{{ external_storage_fstab_passno }}"
+        state: mounted
+      register: external_storage_mount
+
+    - name: Reload systemd after external mount changes
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: external_storage_mount is changed
+
+    - name: Create user-writable cold-storage directories
+      ansible.builtin.file:
+        path: "{{ external_storage_mount_dir }}/{{ item }}"
+        state: directory
+        owner: "{{ external_storage_owner }}"
+        group: "{{ external_storage_group }}"
+        mode: "{{ infra_mode_dir }}"
+      loop: "{{ external_storage_user_dirs }}"
+
+    - name: Create restricted backup directories
+      ansible.builtin.file:
+        path: "{{ external_storage_mount_dir }}/{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ infra_mode_dir_restricted }}"
+      loop: "{{ external_storage_restricted_dirs }}"
+
+- name: Redirect approved cache directories to external storage
+  ansible.builtin.include_tasks: cache-link.yml
+  vars:
+    external_storage_cache_link: "{{ item }}"
+  loop: "{{ external_storage_cache_links }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when:
+    - external_storage_cache_links_enabled | bool
+    - not (ansible_check_mode | bool and external_storage_format_required | bool)
+  tags: ["storage", "external-drive", "cache-links"]

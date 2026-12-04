@@ -62,6 +62,12 @@
   ansible.builtin.raw: /etc/init.d/wpad restart; sleep 2; wifi reload
   when: (openwrt_pkg_remove is defined and openwrt_pkg_remove is changed) or (openwrt_pkg_install is defined and openwrt_pkg_install is changed)
 
+- name: Remove stale Ansible temp artifacts from persistent root overlay
+  ansible.builtin.file:
+    path: "/root/.ansible/tmp"
+    state: absent
+  when: ansible_remote_tmp is defined and ansible_remote_tmp != "/root/.ansible/tmp"
+
 # /etc/tailscale is not in the default sysupgrade backup list — without this,
 # every sysupgrade wipes tailscaled.state (node key) and the box rejoins the
 # tailnet as a new node. Register the dir so identity survives flashes.
@@ -85,6 +91,13 @@
   failed_when: false
   when: "'tailscale' in openwrt_packages and openwrt_tailscale_version | length > 0"
 
+- name: Check for tmpfs tailscale CLI (wiped on reboot)
+  ansible.builtin.raw: test -x /tmp/tailscale
+  register: openwrt_ts_tmpcli
+  changed_when: false
+  failed_when: false
+  when: "'tailscale' in openwrt_packages"
+
 - name: Fetch upstream tailscale static build (controller-side)
   ansible.builtin.unarchive:
     src: "https://pkgs.tailscale.com/stable/tailscale_{{ openwrt_tailscale_version }}_{{ openwrt_tailscale_arch }}.tgz"
@@ -92,7 +105,10 @@
     remote_src: true
   delegate_to: localhost
   run_once: true
-  when: "'tailscale' in openwrt_packages and openwrt_tailscale_version | length > 0 and (openwrt_ts_running.stdout | default('0')) is version(openwrt_tailscale_version, '<')"
+  when: >-
+    'tailscale' in openwrt_packages
+    and openwrt_tailscale_version | length > 0
+    and ((openwrt_ts_running.stdout | default('0')) is version(openwrt_tailscale_version, '<') or (openwrt_ts_tmpcli.rc | default(1) | int) != 0)
 
 - name: Stage upstream tailscaled on device
   ansible.builtin.copy:
@@ -109,7 +125,10 @@
     src: "/tmp/ts-{{ openwrt_tailscale_version }}-{{ openwrt_tailscale_arch }}/tailscale_{{ openwrt_tailscale_version }}_{{ openwrt_tailscale_arch }}/tailscale"
     dest: "/tmp/tailscale"
     mode: "0755"
-  when: "'tailscale' in openwrt_packages and openwrt_tailscale_version | length > 0 and (openwrt_ts_running.stdout | default('0')) is version(openwrt_tailscale_version, '<')"
+  when: >-
+    'tailscale' in openwrt_packages
+    and openwrt_tailscale_version | length > 0
+    and (openwrt_ts_tmpcli.rc | default(1) | int) != 0
 
 - name: Swap in upstream tailscaled binary
   ansible.builtin.raw: >-

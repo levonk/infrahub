@@ -112,6 +112,8 @@ openwrt_wan_port: "wan"
 openwrt_dhcp_start: 100
 openwrt_dhcp_limit: 150
 openwrt_dhcp_leasetime: "12h"
+openwrt_dns_rebind_domains: []
+openwrt_dhcp_static_leases: []
 
 # ---------------------------------------------------------------------------
 # Wireless
@@ -150,6 +152,88 @@ openwrt_radios:
 #   disabled:      keep defined but off air (default false)
 openwrt_mobility_domain: "4f57"
 openwrt_wireless_networks: []
+
+# BSS Load update cadence (beacon intervals, ~102.4ms each) — emitted as a
+# wifi-iface option on every AP iface when non-empty; per-network
+# `bss_load_update_period`/`chan_util_avg_period` override. OpenWrt's
+# wifi-scripts unconditionally apply bss_load_update_period=60 to EVERY BSS
+# (units: beacon intervals; ~6.1s at the default 100 TU beacon interval).
+# Each period fires a channel-survey query plus a beacon/BSS-parameter
+# reprogramming burst into the ath10k firmware, multiplied by the number of
+# BSSs — the leading suspect in the 2026-12 ath10k/IPQ4019 WMI wedge
+# investigation (analysis tree on devdisk:
+# analysis/network/ath10k-ipq4019-wmi-wedge/).
+#
+# VALID RANGES (enforced by hostapd itself, mirrored in validate asserts in
+# tasks/configure.yml — update both together if upstream ever widens them):
+#   bss_load_update_period: 0..100  — 0 disables periodic BSS Load updates
+#   chan_util_avg_period:   0..(no upper bound)
+#
+# WHY THE OVERRIDE IS CURRENTLY EMPTY EVERYWHERE: the maximum legal value
+# (100, ~10.2s) is only a 1.6x reduction versus the default 60 — not worth
+# the risk surface. A 600 attempt on 2026-12-02 was rejected by hostapd and,
+# because hostapd config-parse failure kills EVERY BSS on the device, caused
+# a total wireless outage. The cadence is therefore left at the default and
+# the mitigation instead comes from the patched OpenWrt build in
+# ~/p/gh/levonk-3rd/openwrt, which carries the upstream hostapd patch
+# "BSS Load: Update the Beacon frame only when the element changes"
+# (attacking the burst cost, not the cadence).
+#
+# WHEN TO REVERT/REMOVE this knob and the patch: once OpenWrt ships a hostapd
+# build containing that upstream patch (hostap repo commit post-2026-10-16),
+# the custom build and these knobs can be retired. Check whether the
+# wpad/hostapd package version in a new OpenWrt release postdates the patch.
+# Setting bss_load_update_period to "0" here remains a valid emergency
+# mitigation if the wedge recurs before the patched build lands.
+openwrt_bss_load_update_period: ""
+openwrt_chan_util_avg_period: ""
+
+# ---------------------------------------------------------------------------
+# Wireless wedge watchdog
+# ---------------------------------------------------------------------------
+# ath10k/IPQ4019 radios can wedge: every AP netdev goes operstate-down while
+# hostapd still reports ENABLED, and logread fills with `failed to send pdev
+# bss chan info request` / `bss channel survey timed out`. In that state NO
+# clients can associate, `wifi` restart does not recover (observed
+# 2026-12-02: the restart attempt took the whole router down into an
+# unplanned reboot), and only a clean reboot restores service. This watchdog
+# detects the signature, captures evidence to persistent storage for upstream
+# reporting, and reboots cleanly — turning an indefinite total Wi-Fi outage
+# into ~105s of downtime.
+openwrt_wireless_watchdog_enabled: false
+# Minimum uptime (seconds) before the watchdog may act — covers legitimate
+# radio-down windows during boot/reconfiguration.
+openwrt_wireless_watchdog_min_uptime: 600
+# Minimum count of wedge log lines in the ring before confirming.
+openwrt_wireless_watchdog_log_threshold: 5
+# Evidence capture directory (persistent overlay — survives the reboot).
+openwrt_wireless_watchdog_evidence_dir: "/root/wedge-evidence"
+# Cron spec for the check.
+openwrt_wireless_watchdog_cron: "* * * * *"
+
+# Mesh backhaul isolation detection (2026-12-03 velop02 incident: mesh never
+# re-formed after a spontaneous reboot; node isolated for hours, invisible to
+# the wedge detector). Counts consecutive peerless minutes (cron is 1/min);
+# at the threshold, captures evidence and reboots — but only if the reboot
+# action is enabled. Enable on mesh EXTENDERS only (already isolated, clean
+# boot re-attempts peering); the wired root should NOT auto-reboot since its
+# own clients are unaffected (default false).
+openwrt_wireless_watchdog_mesh_isolation_minutes: 10
+openwrt_wireless_watchdog_mesh_isolation_reboot: false
+
+# ---------------------------------------------------------------------------
+# ath10k debug instrumentation
+# ---------------------------------------------------------------------------
+# Boot-time init script setting ath10k debugfs masks so the NEXT wedge is
+# captured with firmware/WMI detail instead of overwritten 6s error spam.
+# 0xc0000032 is the value CT upstream asks for in bug reports (WMI+MAC+BOOT+
+# HTT plus firmware dbglog enabled). Runtime-only (debugfs), no config cost;
+# small log-volume cost. fw_dbglog stays 0 by default — enable only when
+# CT developers ask for firmware-internal tracing.
+openwrt_ath10k_debug_enabled: false
+openwrt_ath10k_debug_level: "0xc0000032"
+openwrt_ath10k_fw_dbglog: "0"
+
 
 # 802.11s wireless backhaul — emits a `mode mesh` wifi-iface on each listed
 # radio, bridged into the given network. Leave `id` empty to disable.
@@ -202,3 +286,29 @@ openwrt_ap_disabled_services:
   - "dnsmasq"
   - "odhcpd"
   - "firewall"
+
+# ---------------------------------------------------------------------------
+# HTTPS for uHTTPd (LuCI) via Let's Encrypt — acme.sh, DNS-01 challenge
+# ---------------------------------------------------------------------------
+openwrt_https_enabled: false
+# Public name on the cert, e.g. "velop01.example.com". Must have a public A
+# record (tailnet IP is fine — DNS-01 does not need inbound reachability).
+openwrt_https_domain: ""
+openwrt_https_ca: "letsencrypt"
+# Cloudflare API token with Zone:DNS edit on the domain's zone (dns_cf plugin).
+openwrt_https_cf_token: ""
+openwrt_https_email: ""
+openwrt_https_dns_plugin: "dns_cf"
+# LAN-side split-horizon: dnsmasq answers these names with LAN IPs so
+# https://<domain> works for DHCP clients. Rendered only on router-mode
+# nodes (AP mode skips the dhcp config entirely).
+# Each entry: {name: "host.example.com", ip: "192.168.x.y"}
+openwrt_https_lan_records: []
+
+# ---------------------------------------------------------------------------
+# Tailscale HTTPS (tailnet-only *.ts.net cert via `tailscale serve`)
+# ---------------------------------------------------------------------------
+# Requires "HTTPS Certificates" enabled in the tailnet admin console, and the
+# node cert provisioned by `tailscale cert`. Serve config persists in
+# tailscaled state across reboots; the CLI is staged to /tmp on demand.
+openwrt_tailscale_https: false

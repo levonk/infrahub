@@ -1,0 +1,41 @@
+---
+# Orca desktop — installation dispatch
+#
+# Linux uses pinned, hash-verified .deb/.rpm packages. macOS and Windows are
+# intentionally out of scope here: macOS is managed through the nix-darwin
+# Homebrew cask, and Windows through the interactive-user winget flow.
+
+- name: Validate required variables are defined
+  ansible.builtin.assert:
+    that:
+      - desktop_orca_version is defined
+      - desktop_orca_version | length > 0
+      - desktop_orca_release_base_url is defined
+      - desktop_orca_release_base_url | length > 0
+      - desktop_orca_package_name is defined
+      - desktop_orca_package_name | length > 0
+      - desktop_orca_packages is defined
+      - desktop_orca_packages is mapping
+    fail_msg: >-
+      Missing required desktop_orca variables. Check
+      roles/desktop-orca/defaults/main.yml.
+    success_msg: "All required desktop_orca variables are defined."
+  tags: ["always", "validate"]
+
+- name: Include Linux tasks
+  ansible.builtin.include_tasks: linux.yml
+  when:
+    - desktop_orca_enabled | bool
+    - ansible_facts['os_family'] in ["Debian", "RedHat"]
+  tags: ["orca", "desktop-apps"]
+
+- name: Warn on unsupported platform
+  ansible.builtin.debug:
+    msg: >-
+      desktop-orca: unsupported platform
+      (distribution={{ ansible_facts['distribution'] | default('?') }},
+      os_family={{ ansible_facts['os_family'] | default('?') }}). Nothing was done.
+  when: >-
+    desktop_orca_enabled | bool
+    and ansible_facts['os_family'] not in ["Debian", "RedHat"]
+  tags: ["always"]

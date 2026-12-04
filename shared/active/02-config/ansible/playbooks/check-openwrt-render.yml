@@ -1,0 +1,105 @@
+---
+# Static render check — renders OpenWrt templates LOCALLY (no router contact)
+# and asserts structural expectations. Catches semantic deletions the variable
+# lint cannot: a commit whose variables are all defined but whose rendered
+# output drops networks/security features (the lineage-sweep incident).
+#
+# Usage:
+#   ansible-playbook -i levonk/active/02-config/ansible/inventories/localnet.yml \
+#     shared/active/02-config/ansible/playbooks/check-openwrt-render.yml \
+#     --vault-password-file ~/.ansible/vault_password
+
+- name: "Render OpenWrt wireless configs locally and verify structure"
+  hosts: openwrt_aps
+  connection: local
+  gather_facts: false
+  become: false
+
+  pre_tasks:
+    - name: "Load shared infrastructure variable schemas"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - modes.yml
+        - timing.yml
+
+    - name: "Load client infrastructure overrides (levonk)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - networks.yml
+        - domains.yml
+
+    - name: "Apply role defaults needed by local renders when unset"
+      ansible.builtin.set_fact:
+        openwrt_dhcp_start: "{{ openwrt_dhcp_start | default(100) }}"
+        openwrt_dhcp_limit: "{{ openwrt_dhcp_limit | default(150) }}"
+        openwrt_dhcp_leasetime: "{{ openwrt_dhcp_leasetime | default('12h') }}"
+        openwrt_extra_interfaces: "{{ openwrt_extra_interfaces | default([]) }}"
+        openwrt_dns_rebind_domains: "{{ openwrt_dns_rebind_domains | default([]) }}"
+        openwrt_dhcp_static_leases: "{{ openwrt_dhcp_static_leases | default([]) }}"
+
+  tasks:
+    - name: "Render wireless config locally"
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/net-openwrt/templates/wireless.j2"
+        dest: "/tmp/openwrt-render-{{ inventory_hostname }}-wireless.conf"
+
+    - name: "Structural expectations — every configured SSID present in render"
+      ansible.builtin.assert:
+        that:
+          - "item.ssid in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-wireless.conf')"
+        fail_msg: >-
+          RENDER REGRESSION on {{ inventory_hostname }}: SSID '{{ item.ssid }}' is configured
+          in openwrt_wireless_networks but missing from the rendered wireless config.
+          This is the lineage-deletion class: a commit sweeping stale content can silently
+          drop entire networks. Diff the render before merging.
+      loop: "{{ openwrt_wireless_networks }}"
+      loop_control:
+        label: "{{ item.ssid }}"
+      when: item.hosts is not defined or inventory_hostname in item.hosts
+
+    - name: "Mesh present in render when configured"
+      ansible.builtin.assert:
+        that:
+          - "openwrt_mesh.id in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-wireless.conf')"
+        fail_msg: "mesh backhaul configured but missing from render on {{ inventory_hostname }}"
+      when: openwrt_mesh.id is defined
+
+    - name: "Render dhcp config locally"
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/net-openwrt/templates/dhcp.j2"
+        dest: "/tmp/openwrt-render-{{ inventory_hostname }}-dhcp.conf"
+      when: openwrt_mode == "router" or (openwrt_extra_interfaces | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0)
+
+    - name: "Structural expectations — rebind exceptions present in dhcp render"
+      ansible.builtin.assert:
+        that:
+          - "item in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-dhcp.conf')"
+        fail_msg: >-
+          RENDER REGRESSION on {{ inventory_hostname }}: rebind exception '{{ item }}'
+          is configured in openwrt_dns_rebind_domains but missing from the rendered dhcp config.
+      loop: "{{ openwrt_dns_rebind_domains }}"
+      when: >-
+        (openwrt_mode == "router" or (openwrt_extra_interfaces | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0))
+        and openwrt_dns_rebind_domains | length > 0
+
+    - name: "Structural expectations — static DHCP leases present in dhcp render"
+      ansible.builtin.assert:
+        that:
+          - "item.name in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-dhcp.conf')"
+          - "item.mac in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-dhcp.conf')"
+          - "item.ip in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-dhcp.conf')"
+        fail_msg: >-
+          RENDER REGRESSION on {{ inventory_hostname }}: static DHCP lease '{{ item.name }}'
+          is configured in openwrt_dhcp_static_leases but incomplete in the rendered dhcp config.
+      loop: "{{ openwrt_dhcp_static_leases }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: >-
+        (openwrt_mode == "router" or (openwrt_extra_interfaces | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0))
+        and openwrt_dhcp_static_leases | length > 0
+
+    - name: "Render summary"
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: render OK — all expected SSIDs + mesh present in rendered output"

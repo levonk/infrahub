@@ -1,12 +1,52 @@
----
 # Deploy rendered UCI configs and apply service state.
+
+# =========================================================================
+# PRE-DEPLOYMENT VALIDATION — runs before anything touches the target.
+#
+# Why this exists (2026-12-02 production incident): an invalid
+# bss_load_update_period value (600) passed all static render checks and
+# deployed cleanly, but hostapd REJECTS values outside its valid range at
+# runtime — and its config-parse failure has no per-BSS fault isolation:
+# ONE bad value takes down EVERY BSS on EVERY radio. Result: total wireless
+# outage on both APs until manually reverted. Static rendering cannot catch
+# this class of bug; only semantic range validation can. These asserts mirror
+# hostapd's own validation (hostapd/config_file.c upstream):
+#   - bss_load_update_period: integer 0..100  (units: beacon intervals)
+#   - chan_util_avg_period:   integer >= 0    (units: beacon intervals)
+# If hostapd's upstream validation ever widens, update these asserts AND the
+# docs in defaults/main.yml together.
+# =========================================================================
+
+- name: Validate wireless BSS Load cadence values against hostapd's accepted ranges
+  ansible.builtin.assert:
+    that:
+      - (bss_load_period_val | int) >= 0
+      - (bss_load_period_val | int) <= 100
+      - (chan_util_period_val | int) >= 0
+    fail_msg: >-
+      Invalid wireless cadence value for interface '{{ item.key | default(item.ssid | default(item.name | default('?'))) }}':
+      bss_load_update_period={{ bss_load_period_val }} must be 0..100,
+      chan_util_avg_period={{ chan_util_period_val }} must be >= 0.
+      hostapd rejects out-of-range values and the parse failure takes down
+      EVERY BSS on the device (2026-12-02 total-outage incident).
+  vars:
+    bss_load_period_val: >-
+      {{ item.bss_load_update_period | default(openwrt_bss_load_update_period) | default('') }}
+    chan_util_period_val: >-
+      {{ item.chan_util_avg_period | default(openwrt_chan_util_avg_period) | default('') }}
+  loop: "{{ openwrt_wireless_networks | default([]) }}"
+  when:
+    - bss_load_period_val != '' or chan_util_period_val != ''
+  tags: always
 
 - name: Render /etc/config/system
   ansible.builtin.template:
     src: system.j2
     dest: /etc/config/system
     mode: "0644"
-  notify: reload system
+  notify:
+    - reload system
+    - restart log
 
 - name: Render /etc/config/network
   ansible.builtin.template:
@@ -20,7 +60,7 @@
     src: wireless.j2
     dest: /etc/config/wireless
     mode: "0644"
-  notify: reload wireless
+  notify: reboot device for wireless change
 
 - name: Render /etc/config/dropbear
   ansible.builtin.template:
@@ -57,6 +97,17 @@
   when: openwrt_mode == "router"
   notify: reload firewall
 
+# fw4 input dispatch is iifname-based and tailscale0 is not netifd-managed,
+# so the lan zone's `list network 'tailscale0'` never matches. The include
+# file bridges tailnet input into input_lan on every fw4 reload.
+- name: Render /etc/firewall.user (tailscale input bridge)
+  ansible.builtin.template:
+    src: firewall.user.j2
+    dest: /etc/firewall.user
+    mode: "0644"
+  when: openwrt_mode == "router" and 'tailscale' in openwrt_packages
+  notify: reload firewall
+
 - name: Disable services not needed in pure AP mode (idempotent)
   ansible.builtin.raw: >-
     (/etc/init.d/{{ item }} enabled && /etc/init.d/{{ item }} stop &&
@@ -78,6 +129,76 @@
     - "odhcpd"
     - "firewall"
   when: openwrt_mode == "router"
+
+# ---------------------------------------------------------------------------
+# Wireless wedge watchdog + ath10k debug instrumentation
+# ---------------------------------------------------------------------------
+- name: Ensure /root/bin exists for watchdog script
+  ansible.builtin.file:
+    path: /root/bin
+    state: directory
+    mode: "0755"
+  when: openwrt_wireless_watchdog_enabled | bool
+
+- name: Deploy wireless wedge watchdog script
+  ansible.builtin.template:
+    src: wireless-watchdog.sh.j2
+    dest: /root/bin/wireless-wedge-watchdog.sh
+    mode: "0755"
+  when: openwrt_wireless_watchdog_enabled | bool
+
+- name: Remove watchdog script when disabled
+  ansible.builtin.file:
+    path: /root/bin/wireless-wedge-watchdog.sh
+    state: absent
+  when: not (openwrt_wireless_watchdog_enabled | bool)
+
+- name: Render root crontab
+  ansible.builtin.template:
+    src: crontab.j2
+    dest: /etc/crontabs/root
+    mode: "0600"
+  when: openwrt_wireless_watchdog_enabled | bool or (openwrt_cron_extra_entries | default([]) | length > 0)
+  notify: reload cron
+
+- name: Ensure cron is enabled and running
+  ansible.builtin.raw: >-
+    /etc/init.d/cron enabled && exit 1; /etc/init.d/cron enable; /etc/init.d/cron start
+  register: openwrt_cron_svc
+  changed_when: openwrt_cron_svc.rc == 0
+  failed_when: false
+  when: openwrt_wireless_watchdog_enabled | bool or (openwrt_cron_extra_entries | default([]) | length > 0)
+
+- name: Deploy ath10k debug init script
+  ansible.builtin.template:
+    src: ath10k-debug.init.j2
+    dest: /etc/init.d/ath10k-debug
+    mode: "0755"
+  when: openwrt_ath10k_debug_enabled | bool
+
+# Enable and START it in the same deploy — the debugfs masks are runtime-only
+# and there is no reason to wait for the next reboot to instrument.
+- name: Enable and start ath10k debug instrumentation (idempotent)
+  ansible.builtin.raw: >-
+    C=0;
+    /etc/init.d/ath10k-debug enabled || { /etc/init.d/ath10k-debug enable; C=1; };
+    APPLIED=1;
+    for d in /sys/kernel/debug/ieee80211/phy*/ath10k; do
+      [ -d "$d" ] || continue;
+      [ "$(cat $d/debug_level 2>/dev/null)" = "{{ openwrt_ath10k_debug_level }}" ] || APPLIED=0;
+    done;
+    [ "$APPLIED" = "1" ] && [ "$C" = "0" ] && exit 1;
+    /etc/init.d/ath10k-debug start
+  register: openwrt_ath10k_dbg
+  changed_when: openwrt_ath10k_dbg.rc == 0
+  failed_when: false
+  when: openwrt_ath10k_debug_enabled | bool
+
+- name: Remove ath10k debug init script when disabled
+  ansible.builtin.file:
+    path: /etc/init.d/ath10k-debug
+    state: absent
+  when: not (openwrt_ath10k_debug_enabled | bool)
 
 # ---------------------------------------------------------------------------
 # Tailscale (procd-managed, proxy-aware)
@@ -129,3 +250,23 @@
   failed_when: false
   no_log: true
   when: "'tailscale' in openwrt_packages and openwrt_tailscale_auth_key | length > 0"
+
+# Prompt for sysupgrades on first LuCI login after boot.
+- name: Check attended sysupgrade login check setting
+  ansible.builtin.raw: uci -q get attendedsysupgrade.client.login_check_for_upgrades
+  register: openwrt_asu_check
+  changed_when: false
+  failed_when: false
+  when: "'attendedsysupgrade' in openwrt_packages"
+
+- name: Enable attended sysupgrade login check
+  ansible.builtin.raw: >-
+    uci set attendedsysupgrade.client.login_check_for_upgrades='1';
+    uci commit attendedsysupgrade
+  when: >-
+    'attendedsysupgrade' in openwrt_packages and
+    openwrt_asu_check.stdout | default('') | trim != '1'
+
+- name: HTTPS for uHTTPd (Let's Encrypt via acme.sh)
+  ansible.builtin.include_tasks: https.yml
+  when: openwrt_https_enabled | bool or openwrt_tailscale_https | bool
