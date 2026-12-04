@@ -1,0 +1,55 @@
+---
+# Controlled Docker host maintenance
+# Location: shared/active/02-config/ansible/playbooks/maintain-docker-host.yml
+#
+# Performs approved maintenance on a Docker cloud host:
+# - audits authentication/Docker log counters without printing log contents
+# - installs size-aware compressed syslog rotation and rotates/compresses logs
+# - prunes stopped containers, unused images, and excess build cache
+# - garbage-collects the local registry while it is in read-only mode
+#
+# Destructive cleanup requires explicit confirmation:
+#   ansible-playbook -i <client>/active/02-config/ansible/inventories/oci.yml \
+#     shared/active/02-config/ansible/playbooks/maintain-docker-host.yml \
+#     --vault-password-file ~/.ansible/vault_password \
+#     -e docker_host_maintenance_confirm=true
+
+- name: "Maintain Docker Host"
+  hosts: cloud_servers
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: "Load shared infrastructure defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+        - storage.yml
+        - timing.yml
+      tags: ["always"]
+
+    - name: "Load client infrastructure overrides"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+        - storage.yml
+      tags: ["always"]
+
+    - name: "Validate required infrastructure variables"
+      ansible.builtin.assert:
+        that:
+          - infra_port_registry_host is defined
+          - infra_port_registry_container is defined
+          - infra_http_status_ok is defined
+          - infra_timeout_short is defined
+          - infra_retry_default is defined
+          - infra_http_status_service_unavailable is defined
+        fail_msg: "Missing registry port infrastructure variables."
+        success_msg: "Docker host maintenance variables OK."
+      tags: ["always", "validate"]
+
+  roles:
+    - role: docker-host-maintenance
+      tags: ["maintenance", "docker", "cleanup"]

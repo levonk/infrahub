@@ -1,0 +1,246 @@
+---
+# Controlled Docker host maintenance.
+# Destructive operations require docker_host_maintenance_confirm=true.
+
+- name: Validate docker host maintenance confirmation
+  ansible.builtin.assert:
+    that:
+      - docker_host_maintenance_confirm | bool
+    fail_msg: >-
+      Refusing maintenance without explicit confirmation.
+      Run with -e docker_host_maintenance_confirm=true during an approved
+      maintenance window. This role prunes unused Docker objects and runs
+      registry garbage collection.
+    success_msg: "Docker host maintenance explicitly confirmed."
+  tags: ["always", "validate"]
+
+- name: Capture initial root filesystem usage
+  ansible.builtin.command:
+    cmd: df -h /
+  register: docker_host_maintenance_df_before
+  changed_when: false
+  tags: ["always", "report"]
+
+- name: Audit authentication and Docker error logs without exposing log contents
+  ansible.builtin.shell: |
+    set +e
+    set -o pipefail
+    echo "scope=current_active_secure_and_messages"
+    awk '
+      /Failed password/ {failed++}
+      /Invalid user/ {invalid++}
+      /Accepted publickey/ {accepted++}
+      /sudo:.*authentication failure/ {sudofail++}
+      /session opened for user root/ {rootopen++}
+      END {
+        printf "secure failed_password=%d invalid_user=%d accepted_publickey=%d sudo_failures=%d root_session_opens=%d\n", failed+0, invalid+0, accepted+0, sudofail+0, rootopen+0
+      }' /var/log/secure 2>/dev/null
+    failed_sources=$(awk '/Failed password/ {for(i=1;i<=NF;i++) if($i=="from") print $(i+1)}' /var/log/secure 2>/dev/null | sort -u | wc -l | tr -d ' ')
+    printf 'secure unique_failed_sources=%s\n' "${failed_sources:-0}"
+    awk '
+      /dockerd/ && /level=error/ {
+        total++
+        if ($0 ~ /copy stream failed/) copy++
+        if ($0 ~ /session key|disk quota/) keyring++
+      }
+      END {
+        printf "messages docker_errors=%d copy_stream_errors=%d keyring_mentions=%d\n", total+0, copy+0, keyring+0
+      }' /var/log/messages 2>/dev/null
+    awk '
+      BEGIN {IGNORECASE=1}
+      /api[_-]?key|secret|token/ && !/Failed password/ {sensitive++}
+      END {printf "messages potential_sensitive_keyword_count=%d (count only; no log content emitted)\n", sensitive+0}' /var/log/messages 2>/dev/null
+  register: docker_host_maintenance_security_audit_result
+  changed_when: false
+  when: docker_host_maintenance_security_audit | bool
+  tags: ["audit", "security", "report"]
+
+- name: Report security audit counters
+  ansible.builtin.debug:
+    msg: "{{ docker_host_maintenance_security_audit_result.stdout_lines }}"
+  when:
+    - docker_host_maintenance_security_audit | bool
+    - docker_host_maintenance_security_audit_result.stdout_lines is defined
+  tags: ["audit", "security", "report"]
+
+- name: Deploy size-aware compressed syslog rotation policy
+  ansible.builtin.template:
+    src: rsyslog-logrotate.j2
+    dest: /etc/logrotate.d/rsyslog
+    owner: root
+    group: root
+    mode: "0644"  # project-lint: disable=magic-int  file mode
+  become: true
+  when: docker_host_maintenance_logrotate_manage | bool
+  tags: ["logs", "logrotate"]
+
+- name: Rotate logs according to the deployed policy
+  ansible.builtin.command:
+    cmd: "{{ 'logrotate --force /etc/logrotate.conf' if docker_host_maintenance_logrotate_force | bool else 'logrotate /etc/logrotate.conf' }}"
+  register: docker_host_maintenance_logrotate_result
+  changed_when: true
+  become: true
+  when:
+    - docker_host_maintenance_logrotate_manage | bool
+    - docker_host_maintenance_logrotate_run | bool
+  tags: ["logs", "logrotate"]
+
+- name: Compress existing uncompressed rotated system logs
+  ansible.builtin.shell: |
+    compressed=0
+    for log in /var/log/cron-[0-9]* /var/log/maillog-[0-9]* /var/log/messages-[0-9]* /var/log/secure-[0-9]* /var/log/spooler-[0-9]*; do
+      case "$log" in
+        *.gz) continue ;;
+      esac
+      [ -f "$log" ] || continue
+      if gzip -n "$log"; then
+        compressed=$((compressed + 1))
+      fi
+    done
+    printf 'compressed=%d\n' "$compressed"
+  register: docker_host_maintenance_compress_existing_result
+  changed_when: "'compressed=0' not in docker_host_maintenance_compress_existing_result.stdout"
+  become: true
+  when:
+    - docker_host_maintenance_logrotate_manage | bool
+    - docker_host_maintenance_logrotate_compress_existing | bool
+  tags: ["logs", "logrotate"]
+
+- name: Report rotated-log compression
+  ansible.builtin.debug:
+    msg: "{{ docker_host_maintenance_compress_existing_result.stdout }}"
+  when:
+    - docker_host_maintenance_logrotate_manage | bool
+    - docker_host_maintenance_logrotate_compress_existing | bool
+    - docker_host_maintenance_compress_existing_result.stdout is defined
+  tags: ["logs", "logrotate", "report"]
+
+- name: Prune stopped containers, unused images, and excess build cache
+  community.docker.docker_prune:
+    containers: "{{ docker_host_maintenance_prune_stopped_containers | bool }}"
+    containers_filters:
+      until: "{{ docker_host_maintenance_stopped_container_age }}"
+    images: "{{ docker_host_maintenance_prune_images | bool }}"
+    images_filters:
+      dangling: false
+    builder_cache: "{{ docker_host_maintenance_prune_builder_cache | bool }}"
+    builder_cache_keep_storage: "{{ docker_host_maintenance_builder_cache_keep_storage }}"
+    networks: false
+    volumes: false
+    timeout: "{{ docker_host_maintenance_docker_api_timeout }}"
+  register: docker_host_maintenance_prune_result
+  when: docker_host_maintenance_docker_prune | bool
+  tags: ["docker", "cleanup", "prune"]
+
+- name: Report Docker prune reclaimed space
+  ansible.builtin.debug:
+    msg: >-
+      Docker prune reclaimed:
+      containers={{ docker_host_maintenance_prune_result.containers_space_reclaimed | default(0) }} bytes,
+      images={{ docker_host_maintenance_prune_result.images_space_reclaimed | default(0) }} bytes,
+      builder_cache={{ docker_host_maintenance_prune_result.builder_cache_space_reclaimed | default(0) }} bytes.
+      Volumes and networks were intentionally not pruned.
+  when:
+    - docker_host_maintenance_docker_prune | bool
+    - docker_host_maintenance_prune_result is defined
+  tags: ["docker", "cleanup", "report"]
+
+- name: Run registry garbage collection in read-only maintenance mode
+  when: docker_host_maintenance_registry_gc | bool
+  tags: ["registry", "cleanup"]
+  block:
+    - name: Restart registry in read-only maintenance mode
+      community.docker.docker_container:
+        name: "{{ docker_host_maintenance_registry_container }}"
+        image: "{{ docker_host_maintenance_registry_image }}"
+        state: started
+        restart: true
+        restart_policy: unless-stopped
+        published_ports:
+          - "{{ infra_port_registry_host }}:{{ infra_port_registry_container }}/tcp"
+        volumes:
+          - "{{ docker_host_maintenance_registry_volume }}:/var/lib/registry"
+        env:
+          REGISTRY_STORAGE_DELETE_ENABLED: "true"
+          REGISTRY_STORAGE_MAINTENANCE_READONLY: '{"enabled":true}'
+      register: docker_host_maintenance_registry_readonly_entered
+      when: docker_host_maintenance_registry_readonly | bool
+
+    - name: Wait for registry API before garbage collection
+      ansible.builtin.uri:
+        url: "http://{{ ansible_facts['default_ipv4']['address'] }}:{{ infra_port_registry_host }}/v2/"
+        status_code: "{{ infra_http_status_ok }}"
+        timeout: "{{ infra_timeout_short }}"
+      register: docker_host_maintenance_registry_ready
+      retries: "{{ infra_retry_default }}"
+      delay: 3
+      until: docker_host_maintenance_registry_ready is success
+
+    - name: Verify registry rejects writes in maintenance mode
+      ansible.builtin.uri:
+        url: "http://{{ ansible_facts['default_ipv4']['address'] }}:{{ infra_port_registry_host }}/v2/{{ docker_host_maintenance_registry_probe_repository }}/manifests/{{ docker_host_maintenance_registry_probe_digest }}"
+        method: DELETE
+        status_code: "{{ infra_http_status_service_unavailable }}"
+        timeout: "{{ infra_timeout_short }}"
+      when: docker_host_maintenance_registry_readonly | bool
+
+    - name: Dry-run registry garbage collection
+      community.docker.docker_container_exec:
+        container: "{{ docker_host_maintenance_registry_container }}"
+        argv: "{{ docker_host_maintenance_registry_gc_dryrun_argv }}"
+        timeout: "{{ docker_host_maintenance_docker_api_timeout }}"
+      register: docker_host_maintenance_registry_gc_dryrun
+      changed_when: false
+
+    - name: Run registry garbage collection
+      community.docker.docker_container_exec:
+        container: "{{ docker_host_maintenance_registry_container }}"
+        argv: "{{ docker_host_maintenance_registry_gc_run_argv }}"
+        timeout: "{{ docker_host_maintenance_docker_api_timeout }}"
+      register: docker_host_maintenance_registry_gc_run
+
+  always:
+    - name: Restore registry to read-write operation
+      community.docker.docker_container:
+        name: "{{ docker_host_maintenance_registry_container }}"
+        image: "{{ docker_host_maintenance_registry_image }}"
+        state: started
+        restart: true
+        restart_policy: unless-stopped
+        published_ports:
+          - "{{ infra_port_registry_host }}:{{ infra_port_registry_container }}/tcp"
+        volumes:
+          - "{{ docker_host_maintenance_registry_volume }}:/var/lib/registry"
+        env:
+          REGISTRY_STORAGE_DELETE_ENABLED: "true"
+      when:
+        - docker_host_maintenance_registry_readonly | bool
+        - docker_host_maintenance_registry_readonly_entered is defined
+        - not docker_host_maintenance_registry_readonly_entered.skipped | default(false)
+
+- name: Verify registry catalog after garbage collection
+  ansible.builtin.uri:
+    url: "http://{{ ansible_facts['default_ipv4']['address'] }}:{{ infra_port_registry_host }}/v2/_catalog"
+    status_code: "{{ infra_http_status_ok }}"
+    timeout: "{{ infra_timeout_short }}"
+  register: docker_host_maintenance_registry_catalog
+  when: docker_host_maintenance_registry_gc | bool
+  tags: ["registry", "verify"]
+
+- name: Capture final root filesystem usage
+  ansible.builtin.command:
+    cmd: df -h /
+  register: docker_host_maintenance_df_after
+  changed_when: false
+  tags: ["always", "report"]
+
+- name: Report maintenance disk usage
+  ansible.builtin.debug:
+    msg: |
+      Docker host maintenance complete.
+      Before:
+      {{ docker_host_maintenance_df_before.stdout }}
+      After:
+      {{ docker_host_maintenance_df_after.stdout }}
+      Registry repositories visible after GC: {{ docker_host_maintenance_registry_catalog.json.repositories | default([]) | length if docker_host_maintenance_registry_catalog.json is defined else 'not-run' }}
+  tags: ["always", "report", "summary"]
