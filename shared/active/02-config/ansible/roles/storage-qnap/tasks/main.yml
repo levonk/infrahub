@@ -152,39 +152,131 @@
   when: "'version=' ~ storage_qnap_tailscale_package_release not in qnap_initial_state.stdout"
   tags: ["qnap", "tailscale", "package"]
 
-- name: Patch Tailscale service script to detach the daemon cleanly
+- name: Install a resilient Infrahub-managed Tailscale service launcher
   ansible.builtin.raw: |
     conf="/etc/config/qpkg.conf"
     root="$(/sbin/getcfg Tailscale Install_Path -f ${conf} 2>/dev/null || true)"
     script="${root}/Tailscale.sh"
-    tmp="/tmp/Tailscale.sh.$$"
 
     if [ ! -f "${script}" ]; then
       echo "ERROR: ${script} not found" >&2
       exit 27
     fi
 
-    if grep -q 'setsid .*tailscaled' "${script}"; then
+    if grep -q 'Infrahub managed QPKG launcher v2' "${script}"; then
       echo "TAILSCALE_SERVICE_SCRIPT_CURRENT"
       exit 0
     fi
 
-    awk '
-      index($0, "${QPKG_ROOT}/tailscaled --port") {
-        print "    setsid ${QPKG_ROOT}/tailscaled --port ${QPKG_PORT} --statedir=${QPKG_ROOT}/state --socket=/tmp/tailscale/tailscaled.sock </dev/null >/dev/null 2>/dev/null &"
-        next
-      }
-      { print }
-    ' "${script}" >"${tmp}" || exit 27
+    cat >"${script}" <<'TAILSCALE_INIT_EOF'
+    #!/bin/sh
+    # Infrahub managed QPKG launcher v2
+    # Replaces the vendor launcher because it leaves tailscaled attached to the
+    # lifecycle of the invoking service shell and records an unreliable PID.
+    CONF=/etc/config/qpkg.conf
+    QPKG_NAME="Tailscale"
+    QPKG_ROOT=`/sbin/getcfg ${QPKG_NAME} Install_Path -f ${CONF}`
+    QPKG_PORT=`/sbin/getcfg ${QPKG_NAME} Service_Port -f ${CONF}`
+    PIDFILE=/tmp/tailscale/tailscaled.pid
+    export QNAP_QPKG=${QPKG_NAME}
+    set -e
 
-    if ! grep -q 'setsid .*tailscaled' "${tmp}"; then
-      rm -f "${tmp}"
-      echo "ERROR: could not patch ${script}" >&2
-      exit 27
-    fi
+    pid_is_tailscaled() {
+      [ -n "$1" ] && [ -d "/proc/$1" ] && [ "$(cat /proc/$1/comm 2>/dev/null)" = "tailscaled" ]
+    }
 
-    cat "${tmp}" >"${script}"
-    rm -f "${tmp}"
+    tailscaled_pids() {
+      pidof tailscaled 2>/dev/null || true
+    }
+
+    case "$1" in
+      start)
+        ENABLED=$(/sbin/getcfg ${QPKG_NAME} Enable -u -d FALSE -f ${CONF})
+        if [ "${ENABLED}" != "TRUE" ]; then
+            echo "${QPKG_NAME} is disabled."
+            exit 1
+        fi
+        mkdir -p /home/httpd/cgi-bin/qpkg
+        ln -sf ${QPKG_ROOT}/ui /home/httpd/cgi-bin/qpkg/${QPKG_NAME}
+        mkdir -p -m 0755 /tmp/tailscale
+
+        if [ -e "${PIDFILE}" ]; then
+            PID=$(cat "${PIDFILE}" 2>/dev/null || true)
+            if pid_is_tailscaled "${PID}"; then
+              echo "${QPKG_NAME} is already running."
+              exit 0
+            fi
+        fi
+
+        PIDS="$(tailscaled_pids)"
+        if [ -n "${PIDS}" ]; then
+            set -- ${PIDS}
+            echo "$1" > "${PIDFILE}"
+            echo "${QPKG_NAME} is already running."
+            exit 0
+        fi
+
+        rm -f "${PIDFILE}"
+        setsid ${QPKG_ROOT}/tailscaled --port ${QPKG_PORT} --statedir=${QPKG_ROOT}/state --socket=/tmp/tailscale/tailscaled.sock </dev/null >>${QPKG_ROOT}/tailscaled.log 2>&1 &
+
+        i=0
+        while [ "${i}" -lt 10 ]; do
+            PIDS="$(tailscaled_pids)"
+            if [ -n "${PIDS}" ]; then
+                set -- ${PIDS}
+                echo "$1" > "${PIDFILE}"
+                echo "${QPKG_NAME} started."
+                exit 0
+            fi
+            i=$((i + 1))
+            sleep 1
+        done
+
+        echo "${QPKG_NAME} failed to start; see ${QPKG_ROOT}/tailscaled.log" >&2
+        exit 1
+        ;;
+
+      stop)
+        PIDS="$(tailscaled_pids)"
+        if [ -z "${PIDS}" ] && [ -e "${PIDFILE}" ]; then
+            PID=$(cat "${PIDFILE}" 2>/dev/null || true)
+            if pid_is_tailscaled "${PID}"; then
+                PIDS="${PID}"
+            fi
+        fi
+
+        if [ -n "${PIDS}" ]; then
+            kill ${PIDS} 2>/dev/null || true
+            i=0
+            while [ "${i}" -lt 10 ]; do
+                PIDS="$(tailscaled_pids)"
+                [ -z "${PIDS}" ] && break
+                i=$((i + 1))
+                sleep 1
+            done
+            if [ -n "${PIDS}" ]; then
+                kill -9 ${PIDS} 2>/dev/null || true
+            fi
+        fi
+        rm -f "${PIDFILE}"
+        ;;
+
+      restart)
+        $0 stop
+        $0 start
+        ;;
+      remove)
+        ;;
+
+      *)
+        echo "Usage: $0 {start|stop|restart|remove}"
+        exit 1
+    esac
+
+    exit 0
+    TAILSCALE_INIT_EOF
+
+    chmod 0755 "${script}"
     echo "TAILSCALE_SERVICE_SCRIPT_PATCHED"
   register: qnap_tailscale_service_script
   changed_when: "'TAILSCALE_SERVICE_SCRIPT_PATCHED' in qnap_tailscale_service_script.stdout"
