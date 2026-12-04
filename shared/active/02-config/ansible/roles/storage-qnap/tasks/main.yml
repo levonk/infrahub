@@ -762,10 +762,41 @@
       fi
     }
 
+    signing_cfg=""
+    signing_effective=""
+    case "${server_signing}" in
+      required|mandatory)
+        signing_cfg="1"
+        signing_effective="required"
+        ;;
+      auto|if_required|on|yes|enabled)
+        signing_cfg="0"
+        signing_effective="if_required"
+        ;;
+      disabled|off|no)
+        signing_cfg="2"
+        signing_effective="No"
+        ;;
+      *)
+        echo "ERROR: unsupported SMB server signing value ${server_signing}" >&2
+        exit 32
+        ;;
+    esac
+    signing_before="$(effective_protocol 'server signing')"
+    signing_ulinux_before="$(/sbin/getcfg Samba signing -f /etc/config/uLinux.conf 2>/dev/null || true)"
+    echo "smb_server_signing_before=${signing_before}"
+    echo "smb_ulinux_signing_before=${signing_ulinux_before}"
+    if [ "${signing_ulinux_before}" != "${signing_cfg}" ] || [ "${signing_before}" != "${signing_effective}" ]; then
+      /sbin/setcfg Samba signing "${signing_cfg}" -f /etc/config/uLinux.conf || {
+        echo "ERROR: failed to write QTS SMB signing policy" >&2
+        exit 32
+      }
+      changed=1
+    fi
+
     enforce_smb_key 'server min protocol' "${minproto}"
     enforce_smb_key 'server max protocol' "${maxproto}"
     enforce_smb_key 'ntlm auth' "${ntlm_auth}"
-    enforce_smb_key 'server signing' "${server_signing}"
     enforce_smb_key 'server smb encrypt' "${server_encrypt}"
 
     if [ "${changed}" -eq 1 ]; then
