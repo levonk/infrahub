@@ -135,6 +135,35 @@
       when: storage_qnap_admin_ssh_public_keys | length > 0
       tags: ["validate", "qnap", "ssh"]
 
+    - name: "Check NFS disabled state"
+      ansible.builtin.raw: |
+        enabled="$(/sbin/getcfg NFS Enable_NFS -u -d FALSE 2>/dev/null || true)"
+        listeners="$(netstat -ln 2>/dev/null | grep -E ':(111|2049)[[:space:]]' || true)"
+        exports="$(exportfs 2>/dev/null | sed -n '/^\//p' || true)"
+        procs=""
+        for proc in rpc.mountd rpc.statd rpc.rquotad rpc.idmapd nfsd_logd; do
+          pids="$(pidof "${proc}" 2>/dev/null || true)"
+          if [ -n "${pids}" ]; then
+            procs="${procs}${proc}:${pids} "
+          fi
+        done
+        echo "enabled=${enabled}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        echo "exports=$(printf '%s' "${exports}" | tr '\n' ' ')"
+        echo "processes=${procs}"
+        [ "${enabled}" = "FALSE" ] && [ -z "${listeners}" ] && [ -z "${exports}" ] && [ -z "${procs}" ]
+      register: qnap_val_nfs_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_nfs_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "nfs"]
+
+    - name: "Record NFS disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'NFS service, exports, and RPC listeners disabled', 'ok': (qnap_val_nfs_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_nfs_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "nfs"]
+
     - name: "Check SMB protocol configuration"
       ansible.builtin.raw: |
         effective_protocol() {
@@ -188,4 +217,16 @@
           Tailscale: {{ qnap_val_tailscale.stdout | default('unavailable') }}
           SMB config: {{ qnap_val_smb_config.stdout | default('unavailable') }}
           ========================================
+      tags: ["validate", "qnap"]
+
+    - name: "Collect failed validation checks"
+      ansible.builtin.set_fact:
+        failed_validation_results: "{{ validation_results | selectattr('ok', 'equalto', false) | list }}"
+      tags: ["validate", "qnap"]
+
+    - name: "Fail when any QNAP validation check failed"
+      ansible.builtin.assert:
+        that:
+          - failed_validation_results | length == 0
+        fail_msg: "QNAP validation failed: {{ failed_validation_results | map(attribute='check') | join(', ') }}"
       tags: ["validate", "qnap"]
