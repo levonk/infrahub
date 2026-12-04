@@ -119,6 +119,78 @@
   when: not (storage_qnap_nfs_enabled | bool)
   tags: ["qnap", "nfs", "configure"]
 
+- name: Disable QNAP ProxyServer and its c-icap helper
+  ansible.builtin.raw: |
+    desired="{{ 'TRUE' if storage_qnap_proxyserver_enabled | bool else 'FALSE' }}"
+    if [ "${desired}" = "TRUE" ]; then
+      echo "PROXYSERVER_ENABLED_UNMANAGED"
+      exit 0
+    fi
+
+    qpkg="ProxyServer"
+    conf="/etc/config/qpkg.conf"
+    enabled_before="$(/sbin/getcfg "${qpkg}" Enable -u -d FALSE -f "${conf}" 2>/dev/null || true)"
+    listeners_before="$(netstat -ln 2>/dev/null | grep -E ':(3128|1344)[[:space:]]' || true)"
+    procs_before=""
+    process_running=0
+    for proc in squid c-icap; do
+      pids="$(pidof "${proc}" 2>/dev/null || true)"
+      if [ -n "${pids}" ]; then
+        process_running=1
+        procs_before="${procs_before}${proc}:${pids} "
+      fi
+    done
+
+    changed=0
+    if [ "${enabled_before}" != "FALSE" ] || [ -n "${listeners_before}" ] || [ "${process_running}" -eq 1 ]; then
+      shell="$(/sbin/getcfg "${qpkg}" Shell -f "${conf}" 2>/dev/null || true)"
+      /sbin/setcfg "${qpkg}" Enable FALSE -f "${conf}"
+      if [ -n "${listeners_before}" ] || [ "${process_running}" -eq 1 ]; then
+        if [ -x "${shell}" ]; then
+          "${shell}" stop || {
+            echo "ERROR: ProxyServer stop failed" >&2
+            exit 42
+          }
+        else
+          echo "ERROR: ProxyServer launcher is missing while service processes remain" >&2
+          exit 43
+        fi
+      fi
+      changed=1
+    fi
+
+    enabled_after="$(/sbin/getcfg "${qpkg}" Enable -u -d FALSE -f "${conf}" 2>/dev/null || true)"
+    listeners_after="$(netstat -ln 2>/dev/null | grep -E ':(3128|1344)[[:space:]]' || true)"
+    procs_after=""
+    process_running_after=0
+    for proc in squid c-icap; do
+      pids="$(pidof "${proc}" 2>/dev/null || true)"
+      if [ -n "${pids}" ]; then
+        process_running_after=1
+        procs_after="${procs_after}${proc}:${pids} "
+      fi
+    done
+
+    echo "proxy_enable_before=${enabled_before}"
+    echo "proxy_enable_after=${enabled_after}"
+    echo "proxy_listeners_after=$(printf '%s' "${listeners_after}" | tr '\n' ' ')"
+    echo "proxy_processes_after=${procs_after}"
+
+    if [ "${enabled_after}" != "FALSE" ] || [ -n "${listeners_after}" ] || [ "${process_running_after}" -eq 1 ]; then
+      echo "ERROR: ProxyServer, Squid, or c-icap is still enabled or reachable after disablement" >&2
+      exit 44
+    fi
+
+    if [ "${changed}" -eq 1 ]; then
+      echo "PROXYSERVER_DISABLE_CHANGED"
+    else
+      echo "PROXYSERVER_DISABLE_CURRENT"
+    fi
+  register: qnap_proxyserver_disable
+  changed_when: "'PROXYSERVER_DISABLE_CHANGED' in qnap_proxyserver_disable.stdout"
+  when: not (storage_qnap_proxyserver_enabled | bool)
+  tags: ["qnap", "proxy", "squid", "configure"]
+
 - name: Check QNAP architecture and current QPKG state
   ansible.builtin.raw: |
     arch="$(uname -m)"
