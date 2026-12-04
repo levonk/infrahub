@@ -20,7 +20,7 @@
       - software-properties-common
     state: present
   become: true
-  when: 
+  when:
     - ansible_facts['os_family'] == "Debian"
     - not docker_engine_skip_installation | default(false) | bool
 
@@ -97,7 +97,7 @@
     gid: "{{ infra_storage_userns_remap_gid }}"
     state: present
   become: true
-  when: 
+  when:
     - docker_engine_userns_remap | length > 0
     - not docker_engine_skip_installation | default(false) | bool
 
@@ -112,7 +112,7 @@
     system: true
     state: present
   become: true
-  when: 
+  when:
     - docker_engine_userns_remap | length > 0
     - not docker_engine_skip_installation | default(false) | bool
 
@@ -123,7 +123,7 @@
     create: true
     mode: "{{ infra_mode_file }}"
   become: true
-  when: 
+  when:
     - docker_engine_userns_remap | length > 0
     - not docker_engine_skip_installation | default(false) | bool
 
@@ -134,9 +134,34 @@
     create: true
     mode: "{{ infra_mode_file }}"
   become: true
-  when: 
+  when:
     - docker_engine_userns_remap | length > 0
     - not docker_engine_skip_installation | default(false) | bool
+
+# ---------------------------------------------------------------------------
+# Kernel Keyring Quotas for userns-remap
+# ---------------------------------------------------------------------------
+- name: Configure kernel keyring key-count quota for Docker userns-remap
+  ansible.posix.sysctl:
+    name: kernel.keys.maxkeys
+    value: "{{ docker_engine_kernel_keys_maxkeys | string }}"
+    state: present
+    sysctl_file: "{{ docker_engine_kernel_keys_sysctl_file }}"
+    sysctl_set: true
+    reload: true
+  become: true
+  when: docker_engine_userns_remap | length > 0
+
+- name: Configure kernel keyring byte quota for Docker userns-remap
+  ansible.posix.sysctl:
+    name: kernel.keys.maxbytes
+    value: "{{ docker_engine_kernel_keys_maxbytes | string }}"
+    state: present
+    sysctl_file: "{{ docker_engine_kernel_keys_sysctl_file }}"
+    sysctl_set: true
+    reload: true
+  become: true
+  when: docker_engine_userns_remap | length > 0
 
 # ---------------------------------------------------------------------------
 # Deploy hardened daemon.json
