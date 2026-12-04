@@ -359,7 +359,14 @@
     else
       echo "TS_NOT_RUNNING"
     fi
-    if printf '%s' "${json}" | grep -Eq '"Tags"[[:space:]]*:[[:space:]]*\[[[:space:]]*"tag:'; then
+    self_json="$(printf '%s' "${json}" | sed -n '/"Self"[[:space:]]*:/,/"Health"[[:space:]]*:/p')"
+    required_tag="{{ storage_qnap_tailscale_required_tag | default('') }}"
+    if [ -n "${required_tag}" ]; then
+      printf '%s' "${self_json}" | grep -Fq "\"${required_tag}\"" && tagged=yes || tagged=no
+    else
+      printf '%s' "${self_json}" | grep -Eq '"Tags"[[:space:]]*:[[:space:]]*\[[[:space:]]*"tag:' && tagged=yes || tagged=no
+    fi
+    if [ "${tagged}" = "yes" ]; then
       echo "TS_TAGGED"
     else
       echo "TS_UNTAGGED"
@@ -468,6 +475,35 @@
     exit 30
   register: qnap_tailscale_ready
   changed_when: false
+  tags: ["qnap", "tailscale", "verify"]
+
+- name: Verify tagged Tailscale node identity
+  ansible.builtin.raw: |
+    root="$(/sbin/getcfg Tailscale Install_Path -f /etc/config/qpkg.conf 2>/dev/null || true)"
+    ts="${root}/tailscale"
+    sock="{{ storage_qnap_tailscale_socket }}"
+    i=0
+    while [ "${i}" -lt 15 ]; do
+      json="$(${ts} --socket=${sock} status --json 2>/dev/null || true)"
+      self_json="$(printf '%s' "${json}" | sed -n '/"Self"[[:space:]]*:/,/"Health"[[:space:]]*:/p')"
+      required_tag="{{ storage_qnap_tailscale_required_tag | default('') }}"
+      if [ -n "${required_tag}" ]; then
+        printf '%s' "${self_json}" | grep -Fq "\"${required_tag}\"" && tagged=yes || tagged=no
+      else
+        printf '%s' "${self_json}" | grep -Eq '"Tags"[[:space:]]*:[[:space:]]*\[[[:space:]]*"tag:' && tagged=yes || tagged=no
+      fi
+      if [ "${tagged}" = "yes" ]; then
+        echo "TAILSCALE_NODE_TAGGED"
+        exit 0
+      fi
+      i=$((i + 1))
+      sleep 1
+    done
+    echo "ERROR: Tailscale node is running but is not tagged; use a tagged auth key or assign the required ACL tag in the Tailscale admin console" >&2
+    exit 35
+  register: qnap_tailscale_tagged
+  changed_when: false
+  when: storage_qnap_tailscale_require_tagged_node | bool
   tags: ["qnap", "tailscale", "verify"]
 
 - name: Configure SMB minimum and maximum protocol versions

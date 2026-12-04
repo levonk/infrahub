@@ -87,7 +87,14 @@
           echo "backend=not-running"
           backend_rc=1
         fi
-        if printf '%s' "${json}" | grep -Eq '"Tags"[[:space:]]*:[[:space:]]*\[[[:space:]]*"tag:'; then
+        self_json="$(printf '%s' "${json}" | sed -n '/"Self"[[:space:]]*:/,/"Health"[[:space:]]*:/p')"
+        required_tag="{{ storage_qnap_tailscale_required_tag | default('') }}"
+        if [ -n "${required_tag}" ]; then
+          printf '%s' "${self_json}" | grep -Fq "\"${required_tag}\"" && tagged=yes || tagged=no
+        else
+          printf '%s' "${self_json}" | grep -Eq '"Tags"[[:space:]]*:[[:space:]]*\[[[:space:]]*"tag:' && tagged=yes || tagged=no
+        fi
+        if [ "${tagged}" = "yes" ]; then
           echo "tagged=yes"
         else
           echo "tagged=no"
