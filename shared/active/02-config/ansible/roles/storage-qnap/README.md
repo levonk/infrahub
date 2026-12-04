@@ -7,7 +7,8 @@ package manager, so this role intentionally uses `ansible.builtin.raw` for all
 host operations. It installs/upgrades the official Tailscale QPKG with SHA256
 verification, enables the QPKG service, performs non-interactive Tailscale
 authentication with an auth key, disables Tailscale DNS/route mutation by
-default, and enforces SMB2/SMB3 protocol bounds.
+default, enforces SMB2/SMB3 protocol bounds, and disables NFS when
+`storage_qnap_nfs_enabled` is false.
 
 The role does not create SMB shares or NAS users. Those remain QTS data-plane
 configuration and should be managed explicitly before exposing them.
