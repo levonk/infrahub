@@ -36,6 +36,16 @@ docker_engine_log_opts:
 docker_engine_extra_daemon_config: {}
 
 # ---------------------------------------------------------------------------
+# Kernel Keyring Quotas
+# ---------------------------------------------------------------------------
+# runc creates a session keyring per container/exec. The default per-UID
+# kernel quota (200 keys) is exhausted quickly when all userns-remapped
+# containers share the dockremap UID.
+docker_engine_kernel_keys_maxkeys: "20000"  # project-lint: disable=magic-int  kernel keyring quota for many containers/healthchecks
+docker_engine_kernel_keys_maxbytes: "500000"  # project-lint: disable=magic-int  kernel keyring payload quota matching container runtime guidance
+docker_engine_kernel_keys_sysctl_file: "/etc/sysctl.d/99-docker-keyring.conf"
+
+# ---------------------------------------------------------------------------
 # Service Configuration
 # ---------------------------------------------------------------------------
 docker_engine_service_name: "docker"
