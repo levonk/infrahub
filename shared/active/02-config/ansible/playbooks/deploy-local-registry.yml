@@ -27,9 +27,12 @@
         gather_subset: ["all"]
       tags: ["always"]
 
-    - name: "Load shared infrastructure port defaults"
+    - name: "Load shared infrastructure port and storage defaults"
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../infrastructure/ports.yml"
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+        - storage.yml
       tags: ["always"]
 
     - name: "Validate required variables"
@@ -44,7 +47,7 @@
   tasks:
     - name: "Create registry data volume"
       community.docker.docker_volume:
-        name: "registry-data"
+        name: "{{ infra_storage_registry_volume }}"
         state: present
       tags: ["deploy"]
 
@@ -57,7 +60,7 @@
         ports:
           - "{{ infra_port_registry_host }}:{{ infra_port_registry_container }}"
         volumes:
-          - "registry-data:/var/lib/registry"
+          - "{{ infra_storage_registry_volume }}:/var/lib/registry"
         env:
           REGISTRY_STORAGE_DELETE_ENABLED: "true"
       tags: ["deploy"]
