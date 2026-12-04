@@ -1,0 +1,127 @@
+---
+# Orca desktop — Linux install
+# Supports Debian/Ubuntu (.deb) and EL/RHEL-family (.rpm) distributions on
+# x86_64 and aarch64. Package artifacts are pinned and SHA256-verified.
+
+- name: Select Orca package for this platform
+  ansible.builtin.set_fact:
+    desktop_orca_package: "{{ desktop_orca_packages.get(ansible_facts['os_family'], {}).get(ansible_facts['architecture'], {}) }}"
+  tags: ["orca", "desktop-apps", "check"]
+
+- name: Fail on unsupported Linux architecture or package family
+  ansible.builtin.fail:
+    msg: >-
+      Orca desktop has no packaged artifact for
+      os_family={{ ansible_facts['os_family'] }}
+      architecture={{ ansible_facts['architecture'] }}. Upstream publishes
+      x86_64 and aarch64 .deb/.rpm artifacts only; unsupported hosts such as
+      armv7 must not be members of interactive_linux_hosts.
+  when: not desktop_orca_package
+  tags: ["orca", "desktop-apps", "check"]
+
+- name: Validate selected Orca package metadata
+  ansible.builtin.assert:
+    that:
+      - desktop_orca_package.filename is defined
+      - desktop_orca_package.filename | length > 0
+      - desktop_orca_package.sha256 is defined
+      - desktop_orca_package.sha256 | length == 64
+    fail_msg: >-
+      Invalid desktop_orca package metadata for
+      {{ ansible_facts['os_family'] }}/{{ ansible_facts['architecture'] }}.
+    success_msg: "Orca package metadata is present."
+  when: desktop_orca_package | length > 0
+  tags: ["orca", "desktop-apps", "check"]
+
+- name: Query installed packages
+  ansible.builtin.package_facts:
+    manager: auto
+  tags: ["orca", "desktop-apps", "check"]
+
+- name: Resolve installed Orca package version
+  ansible.builtin.set_fact:
+    desktop_orca_installed_version: >-
+      {{ ansible_facts.packages.get(desktop_orca_package_name, [{}])[0].get('version', '') }}
+  tags: ["orca", "desktop-apps", "check"]
+
+- name: Set Orca package paths
+  ansible.builtin.set_fact:
+    desktop_orca_package_url: "{{ desktop_orca_release_base_url }}/{{ desktop_orca_package.filename }}"
+    desktop_orca_package_dest: "{{ desktop_orca_download_dir }}/{{ desktop_orca_package.filename }}"
+  when: desktop_orca_installed_version != desktop_orca_version
+  tags: ["orca", "desktop-apps", "install"]
+
+- name: Download pinned Orca package
+  ansible.builtin.get_url:
+    url: "{{ desktop_orca_package_url }}"
+    dest: "{{ desktop_orca_package_dest }}"
+    checksum: "sha256:{{ desktop_orca_package.sha256 }}"
+    mode: "0644"
+  when: desktop_orca_installed_version != desktop_orca_version
+  tags: ["orca", "desktop-apps", "install"]
+
+- name: Install Orca .deb package
+  ansible.builtin.apt:
+    deb: "{{ desktop_orca_package_dest }}"
+    state: present
+  when:
+    - ansible_facts['os_family'] == "Debian"
+    - desktop_orca_installed_version != desktop_orca_version
+    - not ansible_check_mode
+  tags: ["orca", "desktop-apps", "install"]
+
+- name: Install Orca .rpm package
+  ansible.builtin.dnf:
+    name: "{{ desktop_orca_package_dest }}"
+    state: present
+    disable_gpg_check: true
+  when:
+    - ansible_facts['os_family'] == "RedHat"
+    - desktop_orca_installed_version != desktop_orca_version
+    - not ansible_check_mode
+  tags: ["orca", "desktop-apps", "install"]
+
+- name: Remove downloaded Orca installer artifact
+  ansible.builtin.file:
+    path: "{{ desktop_orca_download_dir }}/{{ desktop_orca_package.filename }}"
+    state: absent
+  when: desktop_orca_installed_version != desktop_orca_version
+  tags: ["orca", "desktop-apps", "install", "cleanup"]
+
+- name: Refresh installed package facts
+  ansible.builtin.package_facts:
+    manager: auto
+  tags: ["orca", "desktop-apps", "verify"]
+
+- name: Resolve verified Orca package version
+  ansible.builtin.set_fact:
+    desktop_orca_verified_version: >-
+      {{ ansible_facts.packages.get(desktop_orca_package_name, [{}])[0].get('version', '') }}
+  tags: ["orca", "desktop-apps", "verify"]
+
+- name: Verify Orca CLI is installed
+  ansible.builtin.stat:
+    path: "{{ desktop_orca_cli_path }}"
+  register: desktop_orca_cli
+  tags: ["orca", "desktop-apps", "verify"]
+
+- name: Assert Orca installation
+  ansible.builtin.assert:
+    that:
+      - desktop_orca_verified_version == desktop_orca_version
+      - desktop_orca_cli.stat.exists | default(false)
+    fail_msg: >-
+      Orca desktop verification failed: installed_version={{ desktop_orca_verified_version | default('') }},
+      expected_version={{ desktop_orca_version }}, cli={{ desktop_orca_cli_path }}.
+    success_msg: "Orca desktop {{ desktop_orca_version }} is installed."
+  when: not ansible_check_mode
+  tags: ["orca", "desktop-apps", "verify"]
+
+- name: Report Orca desktop status
+  ansible.builtin.debug:
+    msg: |
+      Orca desktop installed:
+        - Version: {{ desktop_orca_verified_version }}
+        - Package: {{ desktop_orca_package_name }}
+        - CLI:     {{ desktop_orca_cli_path }}
+  tags: ["always", "info"]

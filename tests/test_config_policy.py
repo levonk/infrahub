@@ -272,6 +272,59 @@ class TestMacPowerPolicy(unittest.TestCase):
         self.assertGreater(values[0], 0)
 
 
+class TestOrcaInteractiveInstallPolicy(unittest.TestCase):
+    """Coverage and pinning policy for Orca on interactive machines."""
+
+    def test_linux_release_is_pinned_and_hash_verified(self):
+        defaults = _load_yaml(ANSIBLE / "roles" / "desktop-orca" / "defaults" / "main.yml")
+        self.assertIsInstance(defaults, dict)
+        version = defaults["desktop_orca_version"]
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+        self.assertNotIn("latest", defaults["desktop_orca_release_base_url"])
+
+        packages = defaults["desktop_orca_packages"]
+        self.assertEqual(set(packages), {"Debian", "RedHat"})
+        expected_arches = {"x86_64", "aarch64"}
+        for family in ("Debian", "RedHat"):
+            self.assertEqual(set(packages[family]), expected_arches)
+            for arch, package in packages[family].items():
+                with self.subTest(family=family, arch=arch):
+                    self.assertRegex(package["sha256"], r"^[0-9a-f]{64}$")
+                    filename = package["filename"].replace("{{ desktop_orca_version }}", version)
+                    self.assertIn(version, filename)
+                    self.assertTrue(filename.endswith(".deb") if family == "Debian" else filename.endswith(".rpm"))
+
+    def test_linux_inventory_targets_supported_interactive_hosts(self):
+        inventory = _load_yaml(CLIENT / "inventories" / "localnet.yml")
+        group = inventory["all"]["children"].get("interactive_linux_hosts", {})
+        hosts = set((group.get("hosts") or {}).keys())
+        self.assertIn("kckinai", hosts)
+        self.assertNotIn("minime01", hosts, "armv7 has no upstream Orca package")
+
+    def test_linux_playbook_uses_interactive_group_and_desktop_role(self):
+        playbook = _load_yaml(ANSIBLE / "playbooks" / "install-orca-linux-desktop.yml")
+        self.assertIsInstance(playbook, list)
+        play = playbook[0]
+        self.assertEqual(play["hosts"], "interactive_linux_hosts")
+        roles = [r["role"] if isinstance(r, dict) else r for r in play.get("roles", [])]
+        self.assertIn("desktop-orca", roles)
+
+    def test_windows_orca_is_present_and_version_pinned(self):
+        group_vars = _load_yaml(CLIENT / "inventories" / "group_vars" / "windows_docker_hosts.yml")
+        apps = group_vars["windows_desktop_apps"]
+        orca = [app for app in apps if app.get("winget_id") == "StablyAI.Orca"]
+        self.assertEqual(len(orca), 1)
+        self.assertRegex(orca[0].get("version", ""), r"^\d+\.\d+\.\d+$")
+
+    def test_windows_winget_template_honors_pinned_versions(self):
+        template = (ANSIBLE / "playbooks" / "templates" / "install-desktop-apps.ps1.j2").read_text()
+        self.assertIn("'--version', $app.Version", template)
+
+    def test_macos_orca_cask_remains_managed(self):
+        homebrew = (ROOT / "shared" / "active" / "02-config" / "nix" / "darwin" / "modules" / "system" / "homebrew.nix").read_text()
+        self.assertIn('"stablyai/orca/orca"', homebrew)
+
+
 class TestInfraVarIntegrity(unittest.TestCase):
     """Cross-checks on the tailnet IP vars the A records depend on."""
 

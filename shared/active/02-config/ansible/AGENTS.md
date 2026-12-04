@@ -111,6 +111,7 @@ See [`internal-docs/troubleshooting/ansible-lint.md`](../../../internal-docs/tro
 | `bootstrap-macos-host.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | macOS hosts |
 | `localnet-tailscale.yml` | `levonk/.../inventories/localnet.yml` | `vpn_tailscale_clients` | Linux | localnet hosts |
 | `bootstrap-ai-inference-host.yml` | `levonk/.../inventories/localnet.yml --limit kckinai` | `vpn_tailscale_clients` | Linux | kckinai (NVIDIA inference host) |
+| `install-orca-linux-desktop.yml` | `levonk/.../inventories/localnet.yml` | `interactive_linux_hosts` | Linux | interactive Linux workstations (currently kckinai) |
 | `deploy-cast-sponsor-skip.yml` | `levonk/.../inventories/localnet.yml --limit minime01` | `localnet_hosts` | Linux | minime01 (RPi2 DietPi, armv7) |
 | `deploy-dns-lite.yml` | `levonk/.../inventories/localnet.yml` | `localnet_hosts` | Linux | reduced AdGuard→Unbound chain for low-RAM/armv7 hosts (minime01) |
 | `dns-stack.yml` | `levonk/.../inventories/oci.yml` | `cloud_servers` | Oracle Linux (EL) | full DNS chain on OCI (cno) — AdGuard→dnsdist→CoreDNS→{dnscrypt,unbound,tor}, tailnet-only binds |
