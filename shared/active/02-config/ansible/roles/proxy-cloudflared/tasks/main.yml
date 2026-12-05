@@ -64,7 +64,7 @@
     volumes:
       - "{{ cloudflared_config_dir }}/config.yml:/etc/cloudflared/config.yml:ro"
     command: >-
-      tunnel --config /etc/cloudflared/config.yml run
+      tunnel --metrics {{ cloudflared_metrics_listen }} --config /etc/cloudflared/config.yml run
     env:
       TUNNEL_TOKEN: "{{ cloudflared_tunnel_token }}"
       TZ: "{{ localnet_tz | default('UTC') }}"
@@ -75,7 +75,7 @@
     security_opts:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD", "cloudflared", "tunnel", "info"]
+      test: ["CMD", "cloudflared", "tunnel", "--metrics", "{{ cloudflared_metrics_listen }}", "ready"]
       interval: "{{ cloudflared_healthcheck_interval }}"
       timeout: "{{ cloudflared_healthcheck_timeout }}"
       retries: "{{ cloudflared_healthcheck_retries }}"
