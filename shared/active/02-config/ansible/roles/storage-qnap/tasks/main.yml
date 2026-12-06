@@ -1376,3 +1376,121 @@
   changed_when: "'SMB_CONFIG_CHANGED' in qnap_smb_config.stdout"
   when: storage_qnap_smb_enabled | bool
   tags: ["qnap", "smb", "configure"]
+
+- name: Disable legacy NetBIOS and SMB TCP 139 exposure
+  ansible.builtin.raw: |
+    if [ "{{ storage_qnap_netbios_enabled | lower }}" = "true" ]; then
+      echo "NETBIOS_ENABLED_UNMANAGED"
+      exit 0
+    fi
+
+    smbconf="/etc/config/smb.conf"
+    nmbd_bin="/usr/local/samba/sbin/nmbd"
+    changed=0
+
+    effective_key() {
+      /usr/bin/testparm -v -s "${smbconf}" 2>/dev/null | sed -n "s/^[[:space:]]*$1 = //p" | head -n 1
+    }
+
+    write_smb_key() {
+      key="$1"
+      value="$2"
+      tmp="/tmp/smb.conf.netbios.$$"
+      awk -v key="${key}" -v value="${value}" '
+        BEGIN { in_global=0; written=0 }
+        /^\[global\]/ { print; in_global=1; next }
+        /^\[/ {
+          if (in_global && !written) { print key " = " value; written=1 }
+          in_global=0
+          print
+          next
+        }
+        in_global && $0 ~ ("^[[:space:]]*" key "[[:space:]]*=") {
+          if (!written) { print key " = " value; written=1 }
+          next
+        }
+        { print }
+        END { if (in_global && !written) print key " = " value }
+      ' "${smbconf}" >"${tmp}" || return 1
+      cat "${tmp}" >"${smbconf}" || { rm -f "${tmp}"; return 1; }
+      rm -f "${tmp}"
+    }
+
+    netbios_pids() {
+      pidof nmbd 2>/dev/null || true
+    }
+
+    netbios_listeners() {
+      result=""
+      for port in {{ storage_qnap_netbios_ports | join(' ') }}; do
+        match="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+        [ -n "${match}" ] && result="${result}${match} "
+      done
+      printf '%s' "${result}"
+    }
+
+    ports_before="$(effective_key 'smb ports')"
+    pids_before="$(netbios_pids)"
+    listeners_before="$(netbios_listeners)"
+    daemon_before="stop"
+    grep -q "= nmbd, start," /etc/daemon_mgr.conf 2>/dev/null && daemon_before="start"
+
+    if [ "${ports_before}" != "445" ]; then
+      write_smb_key 'smb ports' '445' || {
+        echo "ERROR: failed to write smb ports policy" >&2
+        exit 90
+      }
+      /etc/init.d/smb.sh restart >/dev/null 2>&1 || {
+        echo "ERROR: SMB restart failed while applying smb ports policy" >&2
+        exit 91
+      }
+      changed=1
+    fi
+
+    if [ "${daemon_before}" = "start" ] || [ -n "${pids_before}" ] || [ "${changed}" -eq 1 ]; then
+      /sbin/daemon_mgr nmbd stop "${nmbd_bin}" >/dev/null 2>&1 || true
+      for pid in $(netbios_pids); do
+        kill "${pid}" 2>/dev/null || true
+      done
+      changed=1
+    fi
+
+    if [ "${changed}" -eq 1 ]; then
+      attempts=0
+      while [ "${attempts}" -lt 8 ]; do
+        [ -z "$(netbios_pids)" ] && break
+        attempts=$((attempts + 1))
+        sleep 1
+      done
+      for pid in $(netbios_pids); do
+        kill -9 "${pid}" 2>/dev/null || true
+      done
+    fi
+
+    ports_after="$(effective_key 'smb ports')"
+    pids_after="$(netbios_pids)"
+    listeners_after="$(netbios_listeners)"
+    daemon_after="stop"
+    grep -q "= nmbd, start," /etc/daemon_mgr.conf 2>/dev/null && daemon_after="start"
+
+    echo "netbios_smb_ports_before=${ports_before}"
+    echo "netbios_smb_ports_after=${ports_after}"
+    echo "netbios_daemon_before=${daemon_before}"
+    echo "netbios_daemon_after=${daemon_after}"
+    echo "netbios_listeners_after=$(printf '%s' "${listeners_after}" | tr '\n' ' ')"
+    echo "netbios_processes_after=${pids_after}"
+
+    if [ "${ports_after}" != "445" ] || [ "${daemon_after}" = "start" ] || [ -n "${listeners_after}" ] || [ -n "${pids_after}" ]; then
+      echo "ERROR: NetBIOS or SMB TCP 139 exposure remains after disablement" >&2
+      exit 92
+    fi
+
+    if [ "${changed}" -eq 1 ]; then
+      echo "NETBIOS_DISABLE_CHANGED"
+    else
+      echo "NETBIOS_DISABLE_CURRENT"
+    fi
+  register: qnap_netbios_disable
+  changed_when: "'NETBIOS_DISABLE_CHANGED' in qnap_netbios_disable.stdout"
+  when: not (storage_qnap_netbios_enabled | bool)
+  tags: ["qnap", "netbios", "smb", "configure"]

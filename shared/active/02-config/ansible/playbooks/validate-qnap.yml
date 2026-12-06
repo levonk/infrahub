@@ -370,6 +370,34 @@
       when: storage_qnap_syncthing_gui_lockdown_enabled | default(false) | bool
       tags: ["validate", "qnap", "syncthing"]
 
+    - name: "Check NetBIOS disabled state"
+      ansible.builtin.raw: |
+        ports="$(/usr/bin/testparm -v -s /etc/config/smb.conf 2>/dev/null | sed -n 's/^[[:space:]]*smb ports = //p' | head -n 1)"
+        daemon_state="stop"
+        grep -q "= nmbd, start," /etc/daemon_mgr.conf 2>/dev/null && daemon_state="start"
+        listeners=""
+        for port in {{ storage_qnap_netbios_ports | default([137, 138, 139]) | join(' ') }}; do
+          match="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+          [ -n "${match}" ] && listeners="${listeners}${match} "
+        done
+        procs="$(pidof nmbd 2>/dev/null || true)"
+        echo "smb_ports=${ports}"
+        echo "daemon_state=${daemon_state}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        echo "processes=${procs}"
+        [ "${ports}" = "445" ] && [ "${daemon_state}" = "stop" ] && [ -z "${listeners}" ] && [ -z "${procs}" ]
+      register: qnap_val_netbios_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_netbios_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "netbios"]
+
+    - name: "Record NetBIOS disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'NetBIOS and SMB TCP 139 disabled', 'ok': (qnap_val_netbios_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_netbios_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "netbios"]
+
     - name: "Check SMB protocol configuration"
       ansible.builtin.raw: |
         effective_protocol() {
