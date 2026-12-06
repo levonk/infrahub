@@ -511,6 +511,39 @@
       when: storage_qnap_plex_enabled | default(true) | bool
       tags: ["validate", "qnap", "plex"]
 
+    - name: "Check Qmiix Agent disabled state"
+      ansible.builtin.raw: |
+        enabled="$(/sbin/getcfg qmiixagent Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        qpat="qmiix""agent"
+        procs=""
+        for proc_dir in /proc/[0-9]*; do
+          pid="${proc_dir#/proc/}"
+          cmdline="$(tr '\0' ' ' <"${proc_dir}/cmdline" 2>/dev/null || true)"
+          case "${cmdline}" in
+            *"/${qpat}/"*) procs="${procs}${pid} " ;;
+          esac
+        done
+        listeners=""
+        for port in {{ storage_qnap_qmiixagent_ports | default([9040, 9041, 9042]) | join(' ') }}; do
+          match="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+          [ -n "${match}" ] && listeners="${listeners}${match} "
+        done
+        echo "enabled=${enabled}"
+        echo "processes=${procs}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        [ "${enabled}" = "FALSE" ] && [ -z "${procs}" ] && [ -z "${listeners}" ]
+      register: qnap_val_qmiixagent_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_qmiixagent_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "qmiixagent"]
+
+    - name: "Record Qmiix Agent disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Qmiix Agent processes and listeners disabled', 'ok': (qnap_val_qmiixagent_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_qmiixagent_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "qmiixagent"]
+
     - name: "Check SMB protocol configuration"
       ansible.builtin.raw: |
         effective_protocol() {

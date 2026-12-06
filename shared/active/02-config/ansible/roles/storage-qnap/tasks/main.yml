@@ -1579,6 +1579,82 @@
   when: not (storage_qnap_qsync_enabled | bool)
   tags: ["qnap", "qsync", "configure"]
 
+- name: Disable Qmiix automation agent
+  ansible.builtin.raw: |
+    if [ "{{ storage_qnap_qmiixagent_enabled | lower }}" = "true" ]; then
+      echo "QMIIXAGENT_ENABLED_UNMANAGED"
+      exit 0
+    fi
+    qpkg_conf="/etc/config/qpkg.conf"
+    shell="$(/sbin/getcfg qmiixagent Shell -f "${qpkg_conf}" 2>/dev/null || true)"
+    enabled_before="$(/sbin/getcfg qmiixagent Enable -u -d FALSE -f "${qpkg_conf}" 2>/dev/null || true)"
+    qpat="qmiix""agent"
+
+    qmiix_pids() {
+      result=""
+      for proc_dir in /proc/[0-9]*; do
+        pid="${proc_dir#/proc/}"
+        cmdline="$(tr '\0' ' ' <"${proc_dir}/cmdline" 2>/dev/null || true)"
+        case "${cmdline}" in
+          *"/${qpat}/"*) result="${result} ${pid}" ;;
+        esac
+      done
+      printf '%s' "${result# }"
+    }
+
+    qmiix_listeners() {
+      result=""
+      for port in {{ storage_qnap_qmiixagent_ports | join(' ') }}; do
+        match="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+        [ -n "${match}" ] && result="${result}${match} "
+      done
+      printf '%s' "${result}"
+    }
+
+    pids_before="$(qmiix_pids)"
+    listeners_before="$(qmiix_listeners)"
+    changed=0
+    if [ "${enabled_before}" != "FALSE" ] || [ -n "${pids_before}" ] || [ -n "${listeners_before}" ]; then
+      /sbin/setcfg qmiixagent Enable FALSE -f "${qpkg_conf}"
+      if [ -x "${shell}" ]; then
+        "${shell}" stop >/dev/null 2>&1 || true
+      fi
+      for pid in ${pids_before}; do
+        kill "${pid}" 2>/dev/null || true
+      done
+      changed=1
+    fi
+
+    if [ "${changed}" -eq 1 ]; then
+      attempts=0
+      while [ "${attempts}" -lt 10 ]; do
+        [ -z "$(qmiix_pids)" ] && break
+        attempts=$((attempts + 1))
+        sleep 1
+      done
+      for pid in $(qmiix_pids); do
+        kill -9 "${pid}" 2>/dev/null || true
+      done
+    fi
+
+    enabled_after="$(/sbin/getcfg qmiixagent Enable -u -d FALSE -f "${qpkg_conf}" 2>/dev/null || true)"
+    pids_after="$(qmiix_pids)"
+    listeners_after="$(qmiix_listeners)"
+    echo "qmiixagent_enable_before=${enabled_before}"
+    echo "qmiixagent_enable_after=${enabled_after}"
+    echo "qmiixagent_processes_after=${pids_after}"
+    echo "qmiixagent_listeners_after=$(printf '%s' "${listeners_after}" | tr '\n' ' ')"
+
+    if [ "${enabled_after}" != "FALSE" ] || [ -n "${pids_after}" ] || [ -n "${listeners_after}" ]; then
+      echo "ERROR: Qmiix Agent remains enabled, running, or reachable" >&2
+      exit 130
+    fi
+    [ "${changed}" -eq 1 ] && echo "QMIIXAGENT_DISABLE_CHANGED" || echo "QMIIXAGENT_DISABLE_CURRENT"
+  register: qnap_qmiixagent_disable
+  changed_when: "'QMIIXAGENT_DISABLE_CHANGED' in qnap_qmiixagent_disable.stdout"
+  when: not (storage_qnap_qmiixagent_enabled | bool)
+  tags: ["qnap", "qmiixagent", "configure"]
+
 - name: Restrict QTS web interface to HTTPS and disable optional web server
   ansible.builtin.raw: |
     changed=0
