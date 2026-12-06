@@ -4,7 +4,10 @@
 [rules]
 mode = "denylist"
 enabled_checks = ["magic_numbers"]
-disabled_checks = []
+# compose-no-latest-tag and compose-pinned-images are mutually unsatisfiable
+# for locally-built images: scripts/build-and-push-images.sh tags :latest by
+# design (one tag serves all arches), and local images have no stable digest.
+disabled_checks = ["compose-no-latest-tag", "compose-pinned-images"]
 
 [scanner_config.magic_numbers]
 # Directories where variable definitions are expected (key: value is exempt).
