@@ -118,8 +118,8 @@ See [`internal-docs/troubleshooting/ansible-lint.md`](../../../internal-docs/tro
 | `validate-dns.yml` | `levonk/.../inventories/oci.yml` | `cloud_servers` | Oracle Linux (EL) | read-only post-deploy checks for the cno DNS chain |
 | `deploy-openwrt.yml` | `levonk/.../inventories/localnet.yml` | `openwrt_aps` | OpenWrt | velop01/velop02 (Linksys VLP01/WHW01) APs; bootstraps python3-light then renders UCI configs |
 | `validate-openwrt.yml` | `levonk/.../inventories/localnet.yml` | `openwrt_aps` | OpenWrt | read-only post-deploy checks for the Velop APs |
-| `deploy-qnap.yml` | `levonk/.../inventories/localnet.yml` | `qnap_hosts` | QNAP QTS | qnap01 (TS-853A NAS); raw-shell Tailscale QPKG + SMB protocol enforcement |
-| `validate-qnap.yml` | `levonk/.../inventories/localnet.yml` | `qnap_hosts` | QNAP QTS | read-only post-deploy checks for Tailscale QPKG/auth state and SMB listener |
+| `deploy-qnap.yml` | `levonk/.../inventories/localnet.yml` | `qnap_hosts` | QNAP QTS | qnap01 (TS-853A NAS); raw-shell Tailscale QPKG, SSH/SMB/service hardening, and external plain-snapshot backup automation |
+| `validate-qnap.yml` | `levonk/.../inventories/localnet.yml` | `qnap_hosts` | QNAP QTS | read-only post-deploy checks for Tailscale, hardening, service exposure, SMB, and backup automation |
 | `deploy-wanbonding.yml` ⚠️ NOT YET DEPLOYED | `levonk/.../inventories/oci.yml` | `cloud_servers`, `wanbonding_vms` | Oracle Linux (EL host) + Debian arm64 (guest) | provisions bonding-vm (2nd KVM guest) + DNAT WAN ports; configures MPTCP guest kernel + shadowsocks/glorytun containers — manual approval required, see ADR-20261115001 |
 | `validate-wanbonding.yml` | `levonk/.../inventories/oci.yml` | `cloud_servers`, `wanbonding_vms` | EL + Debian arm64 | read-only checks: VM state, DNAT, MPTCP sysctl, listeners, glorytun dev, containers, nftables |
 | `deploy-imagination-studio.yml` | `levonk/.../inventories/localnet.yml --limit kckinai` | `localnet_hosts` | Linux | kckinai (GB10) — native Imagination Studio converge: `ai-imagination-studio` role (deps, checkout @ v4.5.0, dirs, env, systemd --user unit + linger, tailnet bind :7870) |
@@ -128,6 +128,35 @@ See [`internal-docs/troubleshooting/ansible-lint.md`](../../../internal-docs/tro
 | `deploy-whisper-server.yml` | `levonk/.../inventories/localnet.yml --limit kckinai` | `localnet_hosts` | Linux | kckinai (GB10) — `ai-whisper-server` role: on-host CUDA build of whisper.cpp (`docker_image source: build`), container `whisper-server` with NVIDIA GPU passthrough, models ro-mounted from `whisper_models_host_dir`, :8178, Silero VAD; consumed by bffdwn audio-pipeline |
 
 When adding a new role to a playbook, check this table to know which playbook(s) cover which hosts. Use `--tags <role-tag>` to deploy only that role across all inventories.
+
+## QNAP External Backup Rules
+
+QNAP external backup behavior is Ansible-managed through the `storage-qnap`
+role. Do not implement or modify the operational process ad hoc on the NAS.
+
+Mandatory rules:
+
+- The backup script source is `roles/storage-qnap/templates/run-qnap-backup.sh.j2`;
+  the live QNAP script is deployed output, not editable source of truth.
+- Backup enablement, disk UUID, scope, retention, schedule, and notification
+  endpoints belong in client inventory/vault, not hardcoded in `shared/`.
+- Ansible must not blindly erase or format external disks. Disk erasure is a
+  destructive one-time operational action requiring explicit device identity
+  confirmation. Recurring Ansible automation may mount, validate, back up, and
+  unmount the identified filesystem.
+- Snapshots must remain plain browsable filesystem trees unless a separate
+  explicit decision selects a repository format.
+- Never power off an external disk while it is mounted. Power-off is allowed
+  only after successful unmount/`power_safe=yes` confirmation.
+- Smart plugs/Home Assistant may participate only after the power-control
+  integration is locally observable and codified. Google/Alexa cloud-only
+  control is not a sufficient safety interlock.
+- Backup failure must emit a machine-checkable signal. Critical backups need
+  dead-man detection so a missed schedule itself alerts.
+
+The operational runbook is
+[`roles/storage-qnap/README.md`](roles/storage-qnap/README.md) — external disk
+plain-snapshot backup section.
 
 ## DNS Architecture (Two-Layer)
 
