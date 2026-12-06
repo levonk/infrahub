@@ -97,20 +97,29 @@
     tmp_fragment="/tmp/infrahub-sshd-hardening.$$"
     cat >"${tmp_fragment}" <<'EOF'
     # Managed by infrahub storage-qnap. Executed from QTS login.sh after mksshdconf.
+    # Build and validate a replacement before touching the live sshd_config.
+    infrahub_original="${SSHD_CONF}"
+    infrahub_tmp="${SSHD_CONF}.infrahub-new.$$"
+    infrahub_err="/tmp/infrahub-sshd-validate.$$.err"
+    if ! cp "${infrahub_original}" "${infrahub_tmp}"; then
+      echo "WARNING: unable to stage SSH hardening config; leaving prior config unchanged" >&2
+      return 0 2>/dev/null || exit 0
+    fi
+
     set_sshd_option() {
       key="$1"
       value="$2"
-      if grep -q "^${key}[[:space:]]" "${SSHD_CONF}"; then
-        sed -i "s|^${key}[[:space:]].*|${key} ${value}|" "${SSHD_CONF}"
+      if grep -q "^${key}[[:space:]]" "${infrahub_tmp}"; then
+        sed -i "s|^${key}[[:space:]].*|${key} ${value}|" "${infrahub_tmp}"
       else
-        echo "${key} ${value}" >>"${SSHD_CONF}"
+        echo "${key} ${value}" >>"${infrahub_tmp}"
       fi
     }
 
-    sed -i '/^HostKeyAlgorithms /d;/^KexAlgorithms /d;/^PubkeyAcceptedAlgorithms /d;/^CASignatureAlgorithms /d;/^HostbasedAcceptedAlgorithms /d' "${SSHD_CONF}"
-    sed -i '/^HostKey \/etc\/ssh\/ssh_host_rsa_key/d;/^HostKey \/etc\/ssh\/ssh_host_dsa_key/d;/^HostKey \/etc\/ssh\/ssh_host_ecdsa_key/d' "${SSHD_CONF}"
-    if ! grep -qx 'HostKey /etc/ssh/ssh_host_ed25519_key' "${SSHD_CONF}"; then
-      echo 'HostKey /etc/ssh/ssh_host_ed25519_key' >>"${SSHD_CONF}"
+    sed -i '/^HostKeyAlgorithms /d;/^KexAlgorithms /d;/^PubkeyAcceptedAlgorithms /d;/^CASignatureAlgorithms /d;/^HostbasedAcceptedAlgorithms /d' "${infrahub_tmp}"
+    sed -i '/^HostKey \/etc\/ssh\/ssh_host_rsa_key/d;/^HostKey \/etc\/ssh\/ssh_host_dsa_key/d;/^HostKey \/etc\/ssh\/ssh_host_ecdsa_key/d' "${infrahub_tmp}"
+    if ! grep -qx 'HostKey /etc/ssh/ssh_host_ed25519_key' "${infrahub_tmp}"; then
+      echo 'HostKey /etc/ssh/ssh_host_ed25519_key' >>"${infrahub_tmp}"
     fi
 
     set_sshd_option PasswordAuthentication {{ storage_qnap_ssh_password_authentication }}
@@ -118,6 +127,14 @@
     set_sshd_option KexAlgorithms {{ storage_qnap_ssh_kex_algorithms }}
     set_sshd_option HostKeyAlgorithms {{ storage_qnap_ssh_hostkey_algorithms }}
     set_sshd_option PubkeyAcceptedAlgorithms {{ storage_qnap_ssh_pubkey_accepted_algorithms }}
+
+    if /usr/sbin/sshd -t -f "${infrahub_tmp}" 2>"${infrahub_err}"; then
+      cat "${infrahub_tmp}" >"${infrahub_original}"
+    else
+      echo "WARNING: infrahub SSH hardening produced invalid sshd config; leaving prior config unchanged" >&2
+      cat "${infrahub_err}" >&2
+    fi
+    rm -f "${infrahub_tmp}" "${infrahub_err}"
     EOF
     if ! cmp -s "${tmp_fragment}" "${fragment}" 2>/dev/null; then
       cat "${tmp_fragment}" >"${fragment}"
