@@ -398,6 +398,38 @@
       when: not (storage_qnap_netbios_enabled | default(false) | bool)
       tags: ["validate", "qnap", "netbios"]
 
+    - name: "Check Qsync disabled state"
+      ansible.builtin.raw: |
+        enabled="$(/sbin/getcfg QsyncServer Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        daemon_state=""
+        for proc in qsyncsrv_dbm qsyncsrv_man qsyncsrv_metad; do
+          grep -q "= ${proc}, start," /etc/daemon_mgr.conf 2>/dev/null && daemon_state="${daemon_state}${proc} "
+        done
+        procs=""
+        for proc in qsyncsrv_dbm qsyncsrv_man qsyncsrv_metad qsyncsrvd qsyncsrv_monitor; do
+          found="$(pidof "${proc}" 2>/dev/null || true)"
+          [ -n "${found}" ] && procs="${procs}${proc}:${found} "
+        done
+        qbox="$(ps w 2>/dev/null | grep 'mariadb/bin/mysqld' | grep qbox | grep -v grep || true)"
+        db_listener="$(netstat -ln 2>/dev/null | grep -E ":{{ storage_qnap_qsync_db_port | default(23310) }}[[:space:]]" || true)"
+        echo "enabled=${enabled}"
+        echo "daemon_state=${daemon_state}"
+        echo "processes=${procs}"
+        echo "qbox_db=$(printf '%s' "${qbox}" | tr '\n' ' ')"
+        echo "db_listener=${db_listener}"
+        [ "${enabled}" = "FALSE" ] && [ -z "${daemon_state}" ] && [ -z "${procs}" ] && [ -z "${qbox}" ] && [ -z "${db_listener}" ]
+      register: qnap_val_qsync_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_qsync_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "qsync"]
+
+    - name: "Record Qsync disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Qsync service and database disabled', 'ok': (qnap_val_qsync_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_qsync_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "qsync"]
+
     - name: "Check SMB protocol configuration"
       ansible.builtin.raw: |
         effective_protocol() {

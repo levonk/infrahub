@@ -1494,3 +1494,87 @@
   changed_when: "'NETBIOS_DISABLE_CHANGED' in qnap_netbios_disable.stdout"
   when: not (storage_qnap_netbios_enabled | bool)
   tags: ["qnap", "netbios", "smb", "configure"]
+
+- name: Disable Qsync endpoint synchronization service
+  ansible.builtin.raw: |
+    if [ "{{ storage_qnap_qsync_enabled | lower }}" = "true" ]; then
+      echo "QSYNC_ENABLED_UNMANAGED"
+      exit 0
+    fi
+
+    qpkg_conf="/etc/config/qpkg.conf"
+    shell="$(/sbin/getcfg QsyncServer Shell -f "${qpkg_conf}" 2>/dev/null || true)"
+    enabled_before="$(/sbin/getcfg QsyncServer Enable -u -d FALSE -f "${qpkg_conf}" 2>/dev/null || true)"
+
+    qsync_pids() {
+      result=""
+      for proc in qsyncsrv_dbm qsyncsrv_man qsyncsrv_metad qsyncsrvd qsyncsrv_monitor; do
+        found="$(pidof "${proc}" 2>/dev/null || true)"
+        [ -n "${found}" ] && result="${result} ${found}"
+      done
+      qbox="$(ps w 2>/dev/null | grep 'mariadb/bin/mysqld' | grep qbox | grep -v grep | sed 's/^ *//' | cut -d' ' -f1 || true)"
+      [ -n "${qbox}" ] && result="${result} ${qbox}"
+      printf '%s' "${result# }"
+    }
+
+    pids_before="$(qsync_pids)"
+    daemon_before=""
+    for proc in qsyncsrv_dbm qsyncsrv_man qsyncsrv_metad; do
+      grep -q "= ${proc}, start," /etc/daemon_mgr.conf 2>/dev/null && daemon_before="${daemon_before}${proc} "
+    done
+
+    changed=0
+    if [ "${enabled_before}" != "FALSE" ] || [ -n "${pids_before}" ] || [ -n "${daemon_before}" ]; then
+      /sbin/setcfg QsyncServer Enable FALSE -f "${qpkg_conf}"
+      if [ -x "${shell}" ]; then
+        "${shell}" stop >/dev/null 2>&1 || true
+      fi
+      /sbin/daemon_mgr qsyncsrv_dbm stop "/sbin/qsyncsrv_dbm" >/dev/null 2>&1 || true
+      /sbin/daemon_mgr qsyncsrv_man stop "/sbin/qsyncsrv_man" >/dev/null 2>&1 || true
+      /sbin/daemon_mgr qsyncsrv_metad stop "/sbin/qsyncsrv_metad" >/dev/null 2>&1 || true
+      for pid in ${pids_before}; do
+        kill "${pid}" 2>/dev/null || true
+      done
+      changed=1
+    fi
+
+    if [ "${changed}" -eq 1 ]; then
+      attempts=0
+      while [ "${attempts}" -lt 10 ]; do
+        [ -z "$(qsync_pids)" ] && break
+        attempts=$((attempts + 1))
+        sleep 1
+      done
+      for pid in $(qsync_pids); do
+        kill -9 "${pid}" 2>/dev/null || true
+      done
+    fi
+
+    enabled_after="$(/sbin/getcfg QsyncServer Enable -u -d FALSE -f "${qpkg_conf}" 2>/dev/null || true)"
+    pids_after="$(qsync_pids)"
+    daemon_after=""
+    for proc in qsyncsrv_dbm qsyncsrv_man qsyncsrv_metad; do
+      grep -q "= ${proc}, start," /etc/daemon_mgr.conf 2>/dev/null && daemon_after="${daemon_after}${proc} "
+    done
+    db_listener="$(netstat -ln 2>/dev/null | grep -E ":{{ storage_qnap_qsync_db_port }}[[:space:]]" || true)"
+
+    echo "qsync_enable_before=${enabled_before}"
+    echo "qsync_enable_after=${enabled_after}"
+    echo "qsync_daemon_after=${daemon_after}"
+    echo "qsync_processes_after=${pids_after}"
+    echo "qsync_db_listener_after=${db_listener}"
+
+    if [ "${enabled_after}" != "FALSE" ] || [ -n "${daemon_after}" ] || [ -n "${pids_after}" ] || [ -n "${db_listener}" ]; then
+      echo "ERROR: Qsync remains enabled or running after disablement" >&2
+      exit 100
+    fi
+
+    if [ "${changed}" -eq 1 ]; then
+      echo "QSYNC_DISABLE_CHANGED"
+    else
+      echo "QSYNC_DISABLE_CURRENT"
+    fi
+  register: qnap_qsync_disable
+  changed_when: "'QSYNC_DISABLE_CHANGED' in qnap_qsync_disable.stdout"
+  when: not (storage_qnap_qsync_enabled | bool)
+  tags: ["qnap", "qsync", "configure"]
