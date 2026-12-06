@@ -439,9 +439,14 @@
     if [ "${enabled_before}" != "0" ] || [ -n "${listeners_before}" ] || [ -n "${procs_before}" ]; then
       /sbin/setcfg QWEB Enable_WebDAV 0
       if [ -n "${procs_before}" ]; then
-        for pid in ${procs_before}; do
-          kill "${pid}" 2>/dev/null || true
-        done
+        if [ -x /etc/init.d/Qthttpd.sh ]; then
+          /etc/init.d/Qthttpd.sh stop_dav >/dev/null 2>&1 || true
+          /etc/init.d/Qthttpd.sh stop_apache_dav >/dev/null 2>&1 || true
+        else
+          for pid in ${procs_before}; do
+            kill "${pid}" 2>/dev/null || true
+          done
+        fi
       fi
       changed=1
     fi
@@ -600,9 +605,9 @@
     [ -f "${backup}" ] || cp -a "${launcher}" "${backup}"
 
     changed=0
-    if grep -Fq "${desired_arg}" "${launcher}"; then
+    if grep -Fq -e "${desired_arg}" "${launcher}"; then
       :
-    elif grep -Fq "${wildcard_arg}" "${launcher}"; then
+    elif grep -Fq -e "${wildcard_arg}" "${launcher}"; then
       tmp_launcher="/tmp/SyncThing.sh.$$"
       sed "s|-gui-address=0\.0\.0\.0:${port}|-gui-address=${bind}:${port}|g" "${launcher}" >"${tmp_launcher}"
       cat "${tmp_launcher}" >"${launcher}"
