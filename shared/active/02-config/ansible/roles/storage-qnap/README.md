@@ -4,8 +4,9 @@ Configures a QNAP QTS NAS for reliable Tailscale access and SMB3 file sharing.
 
 QTS does not provide a dependable Python interpreter, systemd, or a normal Linux
 package manager, so this role intentionally uses `ansible.builtin.raw` for all
-host operations. It installs/upgrades the official Tailscale QPKG with SHA256
-verification, enables the QPKG service, performs non-interactive Tailscale
+host operations. It hardens QTS SSH for key-only admin authentication with
+post-quantum-preferred key exchange, installs/upgrades the official Tailscale
+QPKG with SHA256 verification, enables the QPKG service, performs non-interactive Tailscale
 authentication with an auth key, disables Tailscale DNS/route mutation by
 default, enforces SMB2/SMB3 protocol bounds and NTLMv2/signing/encryption
 policy, disables NFS when

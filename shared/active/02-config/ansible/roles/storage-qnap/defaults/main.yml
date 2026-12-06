@@ -26,6 +26,18 @@ storage_qnap_tailscale_verify_timeout_seconds: 30
 
 storage_qnap_admin_ssh_public_keys: []
 
+# SSH hardening keeps key-based admin access while disabling password and
+# keyboard-interactive authentication. OpenSSH 10 on current QTS already
+# supports post-quantum hybrid key exchange; the explicit ordering prefers it.
+storage_qnap_ssh_hardening_enabled: true
+storage_qnap_ssh_allow_users: "admin"
+storage_qnap_ssh_permit_root_login: "prohibit-password"
+storage_qnap_ssh_password_authentication: "no"
+storage_qnap_ssh_kbd_interactive_authentication: "no"
+storage_qnap_ssh_kex_algorithms: "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org"
+storage_qnap_ssh_hostkey_algorithms: "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519"
+storage_qnap_ssh_pubkey_accepted_algorithms: "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519"
+
 # SMB is the approved file-sharing protocol for this role. NFS is disabled by
 # default because QTS NFS exports use unauthenticated RPC security and can
 # otherwise be exposed broadly on LAN and tailnet interfaces.

@@ -135,6 +135,42 @@
       when: storage_qnap_admin_ssh_public_keys | length > 0
       tags: ["validate", "qnap", "ssh"]
 
+    - name: "Check SSH authentication and cryptographic hardening"
+      ansible.builtin.raw: |
+        conf="/etc/config/ssh/sshd_config"
+        sshd_value() {
+          /usr/sbin/sshd -T -f "${conf}" 2>/dev/null | awk -v key="$1" 'tolower($1)==key { print $2; exit }'
+        }
+        permit="$(sshd_value permitrootlogin)"
+        password="$(sshd_value passwordauthentication)"
+        kbd="$(sshd_value kbdinteractiveauthentication)"
+        kex="$(sshd_value kexalgorithms)"
+        hostkey="$(sshd_value hostkeyalgorithms)"
+        pubkey="$(sshd_value pubkeyacceptedalgorithms)"
+        echo "permitrootlogin=${permit}"
+        echo "passwordauthentication=${password}"
+        echo "kbdinteractiveauthentication=${kbd}"
+        echo "kexalgorithms=${kex}"
+        echo "hostkeyalgorithms=${hostkey}"
+        echo "pubkeyacceptedalgorithms=${pubkey}"
+        [ "${permit}" = "{{ storage_qnap_ssh_permit_root_login }}" ] && \
+          [ "${password}" = "{{ storage_qnap_ssh_password_authentication }}" ] && \
+          [ "${kbd}" = "{{ storage_qnap_ssh_kbd_interactive_authentication }}" ] && \
+          [ "${kex}" = "{{ storage_qnap_ssh_kex_algorithms }}" ] && \
+          [ "${hostkey}" = "{{ storage_qnap_ssh_hostkey_algorithms }}" ] && \
+          [ "${pubkey}" = "{{ storage_qnap_ssh_pubkey_accepted_algorithms }}" ]
+      register: qnap_val_ssh_hardening
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_ssh_hardening_enabled | default(false) | bool
+      tags: ["validate", "qnap", "ssh"]
+
+    - name: "Record SSH hardening check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'SSH key-only authentication and post-quantum-preferred cryptography enforced', 'ok': (qnap_val_ssh_hardening.rc | default(1)) == 0}] }}"
+      when: storage_qnap_ssh_hardening_enabled | default(false) | bool
+      tags: ["validate", "qnap", "ssh"]
+
     - name: "Check NFS disabled state"
       ansible.builtin.raw: |
         enabled="$(/sbin/getcfg NFS Enable_NFS -u -d FALSE 2>/dev/null || true)"

@@ -50,6 +50,120 @@
   when: storage_qnap_admin_ssh_public_keys | length > 0
   tags: ["qnap", "ssh", "keys"]
 
+- name: Harden QNAP SSH authentication and cryptographic policy
+  ansible.builtin.raw: |
+    if [ "{{ storage_qnap_ssh_hardening_enabled | lower }}" != "true" ]; then
+      echo "SSH_HARDENING_DISABLED_UNMANAGED"
+      exit 0
+    fi
+
+    permit="{{ storage_qnap_ssh_permit_root_login }}"
+    password_auth="{{ storage_qnap_ssh_password_authentication }}"
+    kbd_auth="{{ storage_qnap_ssh_kbd_interactive_authentication }}"
+    allow_users="{{ storage_qnap_ssh_allow_users }}"
+    kex="{{ storage_qnap_ssh_kex_algorithms }}"
+    hostkey_algs="{{ storage_qnap_ssh_hostkey_algorithms }}"
+    pubkey_algs="{{ storage_qnap_ssh_pubkey_accepted_algorithms }}"
+    conf="/etc/config/ssh/sshd_config"
+    userconf="/etc/config/ssh/sshd_user_config"
+    login="/etc/init.d/login.sh"
+
+    if [ ! -s /etc/config/ssh/authorized_keys ]; then
+      echo "ERROR: refusing to disable SSH password authentication because no authorized_keys file with content exists" >&2
+      exit 50
+    fi
+    if [ ! -f "${conf}" ] || [ ! -f "${login}" ]; then
+      echo "ERROR: QTS sshd config or login service script not found" >&2
+      exit 50
+    fi
+
+    sshd_value() {
+      /usr/sbin/sshd -T -f "${conf}" 2>/dev/null | awk -v key="$1" 'tolower($1)==key { print $2; exit }'
+    }
+
+    changed=0
+    tmp_user="/tmp/infrahub-sshd-user-config.$$"
+    cat >"${tmp_user}" <<EOF
+    AllowUsers ${allow_users}
+    PasswordAuthentication ${password_auth}
+    KbdInteractiveAuthentication ${kbd_auth}
+    KexAlgorithms ${kex}
+    HostKeyAlgorithms ${hostkey_algs}
+    PubkeyAcceptedAlgorithms ${pubkey_algs}
+    EOF
+    if ! cmp -s "${tmp_user}" "${userconf}" 2>/dev/null; then
+      cat "${tmp_user}" >"${userconf}"
+      chmod 644 "${userconf}"
+      changed=1
+    fi
+    rm -f "${tmp_user}"
+
+    backup="${login}.infrahub-backup"
+    [ -f "${backup}" ] || cp -a "${login}" "${backup}"
+    tmp_login="/tmp/login.sh.$$"
+    awk -v desired="${permit}" '
+      NR==102 { $0 = "\t#Set PermitRootLogin " desired }
+      NR==105 { $0 = "\t    echo \"${OPTION} " desired "\" > ${SSHD_CONF}" }
+      NR==107 { $0 = "        sed -i \"s/^#\\s\\?${OPTION}\\s\\?[yesno]\\{1,3\\}.*/${OPTION} " desired "/g\" ${SSHD_CONF}" }
+      { print }
+    ' "${login}" >"${tmp_login}"
+    if ! cmp -s "${tmp_login}" "${login}"; then
+      cat "${tmp_login}" >"${login}"
+      chmod 755 "${login}"
+      changed=1
+    fi
+    rm -f "${tmp_login}"
+
+    if ! grep -q "echo \"\${OPTION} ${permit}\" > \${SSHD_CONF}" "${login}" || ! grep -q "\${OPTION} ${permit}/g" "${login}"; then
+      echo "ERROR: failed to persist QTS PermitRootLogin hardening in login.sh" >&2
+      exit 51
+    fi
+
+    [ "$(sshd_value permitrootlogin)" = "${permit}" ] || changed=1
+    [ "$(sshd_value passwordauthentication)" = "${password_auth}" ] || changed=1
+    [ "$(sshd_value kbdinteractiveauthentication)" = "${kbd_auth}" ] || changed=1
+    [ "$(sshd_value kexalgorithms)" = "${kex}" ] || changed=1
+    [ "$(sshd_value hostkeyalgorithms)" = "${hostkey_algs}" ] || changed=1
+    [ "$(sshd_value pubkeyacceptedalgorithms)" = "${pubkey_algs}" ] || changed=1
+
+    if [ "${changed}" -eq 1 ]; then
+      /etc/init.d/login.sh reload || {
+        echo "ERROR: sshd configuration reload failed" >&2
+        exit 52
+      }
+    fi
+
+    permit_after="$(sshd_value permitrootlogin)"
+    password_after="$(sshd_value passwordauthentication)"
+    kbd_after="$(sshd_value kbdinteractiveauthentication)"
+    kex_after="$(sshd_value kexalgorithms)"
+    hostkey_after="$(sshd_value hostkeyalgorithms)"
+    pubkey_after="$(sshd_value pubkeyacceptedalgorithms)"
+
+    echo "permitrootlogin=${permit_after}"
+    echo "passwordauthentication=${password_after}"
+    echo "kbdinteractiveauthentication=${kbd_after}"
+    echo "kexalgorithms=${kex_after}"
+    echo "hostkeyalgorithms=${hostkey_after}"
+    echo "pubkeyacceptedalgorithms=${pubkey_after}"
+
+    if [ "${permit_after}" != "${permit}" ] || [ "${password_after}" != "${password_auth}" ] || \
+      [ "${kbd_after}" != "${kbd_auth}" ] || [ "${kex_after}" != "${kex}" ] || \
+      [ "${hostkey_after}" != "${hostkey_algs}" ] || [ "${pubkey_after}" != "${pubkey_algs}" ]; then
+      echo "ERROR: effective sshd security policy does not match desired values" >&2
+      exit 53
+    fi
+
+    if [ "${changed}" -eq 1 ]; then
+      echo "SSH_HARDENING_CHANGED"
+    else
+      echo "SSH_HARDENING_CURRENT"
+    fi
+  register: qnap_ssh_hardening
+  changed_when: "'SSH_HARDENING_CHANGED' in qnap_ssh_hardening.stdout"
+  when: storage_qnap_ssh_hardening_enabled | bool
+  tags: ["qnap", "ssh", "configure"]
+
 - name: Disable QNAP NFS service when it is not an approved sharing protocol
   ansible.builtin.raw: |
     desired="{{ 'TRUE' if storage_qnap_nfs_enabled | bool else 'FALSE' }}"
