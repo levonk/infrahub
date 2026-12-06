@@ -545,6 +545,119 @@
   when: not (storage_qnap_virtualhere_enabled | bool)
   tags: ["qnap", "virtualhere", "configure"]
 
+- name: Lock down Syncthing administrative GUI bind address
+  ansible.builtin.raw: |
+    if [ "{{ storage_qnap_syncthing_gui_lockdown_enabled | lower }}" != "true" ]; then
+      echo "SYNCTHING_GUI_LOCKDOWN_DISABLED_UNMANAGED"
+      exit 0
+    fi
+
+    qpkg="SyncThing"
+    conf="/etc/config/qpkg.conf"
+    bind="{{ storage_qnap_syncthing_gui_bind_address }}"
+    port="{{ storage_qnap_syncthing_gui_port }}"
+    shell="$(/sbin/getcfg "${qpkg}" Shell -f "${conf}" 2>/dev/null || true)"
+    launcher="${shell}"
+    desired_arg="-gui-address=${bind}:${port}"
+    wildcard_arg="-gui-address=0.0.0.0:${port}"
+
+    if [ ! -x "${shell}" ]; then
+      echo "ERROR: SyncThing launcher is missing" >&2
+      exit 70
+    fi
+    if [ "${bind}" = "0.0.0.0" ] || [ "${bind}" = "::" ]; then
+      echo "ERROR: refusing to manage a wildcard Syncthing GUI bind address" >&2
+      exit 70
+    fi
+
+    inspect_syncthing() {
+      running=0
+      desiredproc=0
+      wildcardproc=0
+      for pid in $(pidof syncthing 2>/dev/null || true); do
+        running=1
+        cmdline="$(tr '\0' ' ' <"/proc/${pid}/cmdline" 2>/dev/null || true)"
+        case "${cmdline}" in
+          *"${wildcard_arg}"*) wildcardproc=1 ;;
+        esac
+        case "${cmdline}" in
+          *"${desired_arg}"*) desiredproc=1 ;;
+        esac
+      done
+    }
+
+    gui_listeners() {
+      netstat -ltn 2>/dev/null | grep -E ":${port}[[:space:]]" || true
+    }
+
+    listener_state() {
+      listeners="$(gui_listeners)"
+      desired_lines="$(printf '%s\n' "${listeners}" | grep -F "${bind}:${port}" || true)"
+      other_lines="$(printf '%s\n' "${listeners}" | grep -vF "${bind}:${port}" || true)"
+    }
+
+    backup="${launcher}.infrahub-backup"
+    [ -f "${backup}" ] || cp -a "${launcher}" "${backup}"
+
+    changed=0
+    if grep -Fq "${desired_arg}" "${launcher}"; then
+      :
+    elif grep -Fq "${wildcard_arg}" "${launcher}"; then
+      tmp_launcher="/tmp/SyncThing.sh.$$"
+      sed "s|-gui-address=0\.0\.0\.0:${port}|-gui-address=${bind}:${port}|g" "${launcher}" >"${tmp_launcher}"
+      cat "${tmp_launcher}" >"${launcher}"
+      rm -f "${tmp_launcher}"
+      changed=1
+    else
+      echo "ERROR: SyncThing launcher does not contain the expected GUI address override" >&2
+      exit 71
+    fi
+
+    inspect_syncthing
+    listener_state
+    if [ "${changed}" -eq 1 ] || [ "${wildcardproc}" -eq 1 ] || [ "${desiredproc}" -ne 1 ] || [ -z "${desired_lines}" ] || [ -n "${other_lines}" ]; then
+      "${shell}" stop >/dev/null 2>&1 || true
+      "${shell}" start || {
+        echo "ERROR: SyncThing restart failed" >&2
+        exit 72
+      }
+      changed=1
+    fi
+
+    attempts=0
+    while [ "${attempts}" -lt 20 ]; do
+      inspect_syncthing
+      listener_state
+      if [ "${desiredproc}" -eq 1 ] && [ "${wildcardproc}" -eq 0 ] && [ -n "${desired_lines}" ] && [ -z "${other_lines}" ]; then
+        break
+      fi
+      attempts=$((attempts + 1))
+      sleep 1
+    done
+
+    inspect_syncthing
+    listener_state
+    echo "syncthing_gui_bind=${bind}"
+    echo "syncthing_gui_port=${port}"
+    echo "syncthing_desired_process=${desiredproc}"
+    echo "syncthing_wildcard_process=${wildcardproc}"
+    echo "syncthing_listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+
+    if [ "${desiredproc}" -ne 1 ] || [ "${wildcardproc}" -ne 0 ] || [ -z "${desired_lines}" ] || [ -n "${other_lines}" ]; then
+      echo "ERROR: Syncthing GUI is not locked to the desired bind address" >&2
+      exit 73
+    fi
+
+    if [ "${changed}" -eq 1 ]; then
+      echo "SYNCTHING_GUI_LOCKDOWN_CHANGED"
+    else
+      echo "SYNCTHING_GUI_LOCKDOWN_CURRENT"
+    fi
+  register: qnap_syncthing_gui_lockdown
+  changed_when: "'SYNCTHING_GUI_LOCKDOWN_CHANGED' in qnap_syncthing_gui_lockdown.stdout"
+  when: storage_qnap_syncthing_gui_lockdown_enabled | bool
+  tags: ["qnap", "syncthing", "configure"]
+
 - name: Check QNAP architecture and current QPKG state
   ansible.builtin.raw: |
     arch="$(uname -m)"

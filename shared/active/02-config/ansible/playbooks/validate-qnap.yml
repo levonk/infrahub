@@ -295,6 +295,45 @@
       when: not (storage_qnap_virtualhere_enabled | default(false) | bool)
       tags: ["validate", "qnap", "virtualhere"]
 
+    - name: "Check Syncthing GUI bind lockdown"
+      ansible.builtin.raw: |
+        bind="{{ storage_qnap_syncthing_gui_bind_address | default('127.0.0.1') }}"
+        port="{{ storage_qnap_syncthing_gui_port | default('8384') }}"
+        desired_arg="-gui-address=${bind}:${port}"
+        wildcard_arg="-gui-address=0.0.0.0:${port}"
+        desiredproc=0
+        wildcardproc=0
+        running=0
+        for pid in $(pidof syncthing 2>/dev/null || true); do
+          running=1
+          cmdline="$(tr '\0' ' ' <"/proc/${pid}/cmdline" 2>/dev/null || true)"
+          case "${cmdline}" in
+            *"${wildcard_arg}"*) wildcardproc=1 ;;
+          esac
+          case "${cmdline}" in
+            *"${desired_arg}"*) desiredproc=1 ;;
+          esac
+        done
+        listeners="$(netstat -ltn 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+        desired_lines="$(printf '%s\n' "${listeners}" | grep -F "${bind}:${port}" || true)"
+        other_lines="$(printf '%s\n' "${listeners}" | grep -vF "${bind}:${port}" || true)"
+        echo "running=${running}"
+        echo "desired_process=${desiredproc}"
+        echo "wildcard_process=${wildcardproc}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        [ "${running}" -eq 1 ] && [ "${desiredproc}" -eq 1 ] && [ "${wildcardproc}" -eq 0 ] && [ -n "${desired_lines}" ] && [ -z "${other_lines}" ]
+      register: qnap_val_syncthing_gui_lockdown
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_syncthing_gui_lockdown_enabled | default(false) | bool
+      tags: ["validate", "qnap", "syncthing"]
+
+    - name: "Record Syncthing GUI lockdown check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Syncthing GUI bound to loopback only', 'ok': (qnap_val_syncthing_gui_lockdown.rc | default(1)) == 0}] }}"
+      when: storage_qnap_syncthing_gui_lockdown_enabled | default(false) | bool
+      tags: ["validate", "qnap", "syncthing"]
+
     - name: "Check SMB protocol configuration"
       ansible.builtin.raw: |
         effective_protocol() {
