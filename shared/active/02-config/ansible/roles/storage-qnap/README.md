@@ -15,6 +15,11 @@ stack when `storage_qnap_proxyserver_enabled` is false, and disables
 CloudLink/myQNAPcloud tunneling when `storage_qnap_cloudlink_enabled` is false, and disables WebDAV/VirtualHere when their respective enable variables are false, and locks the Syncthing administrative GUI to a non-wildcard bind address when `storage_qnap_syncthing_gui_lockdown_enabled` is true, and disables UPnP discovery/port-forwarding when `storage_qnap_upnp_enabled` is false, and disables legacy NetBIOS/TCP 139 exposure when `storage_qnap_netbios_enabled` is false. It can also disable
 the Qmiix cloud/local workflow automation agent when `storage_qnap_qmiixagent_enabled`
 is false.
+is false. When enabled by client inventory, it can also install a daily rsync/hardlink
+plain-file snapshot backup to a client-identified external ext4 disk. Snapshots
+are ordinary browsable filesystem trees rather than compressed or database-backed
+backup repositories; runtime status is logged on the NAS and failures are emitted
+to the QTS event log, with optional healthchecks/ntfy webhook integration.
 
 The role does not create SMB shares or NAS users. Those remain QTS data-plane
 configuration and should be managed explicitly before exposing them.

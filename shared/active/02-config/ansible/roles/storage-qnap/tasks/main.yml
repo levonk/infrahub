@@ -1778,3 +1778,48 @@
   changed_when: "'DOWNLOADSTATION_DISABLE_CHANGED' in qnap_downloadstation_disable.stdout"
   when: not (storage_qnap_downloadstation_enabled | bool)
   tags: ["qnap", "downloadstation", "configure"]
+
+- name: Install external disk plain-snapshot backup automation
+  ansible.builtin.raw: |
+    script_path="{{ storage_qnap_backup_state_dir }}/bin/run-qnap-backup.sh"
+    desired='{{ lookup("template", "run-qnap-backup.sh.j2") | b64encode }}'
+    tmp_path="${script_path}.tmp.$$"
+    mkdir -p "$(dirname "${script_path}")" "{{ storage_qnap_backup_state_dir }}"
+    printf '%s' "${desired}" | base64 -d > "${tmp_path}" || exit 140
+    changed=0
+    if [ ! -f "${script_path}" ] || ! cmp -s "${tmp_path}" "${script_path}"; then
+      chmod 700 "${tmp_path}"
+      mv "${tmp_path}" "${script_path}"
+      changed=1
+    else
+      rm -f "${tmp_path}"
+    fi
+    [ -x "${script_path}" ] || exit 141
+    sh -n "${script_path}" || exit 142
+    [ "${changed}" -eq 1 ] && echo "BACKUP_SCRIPT_CHANGED" || echo "BACKUP_SCRIPT_CURRENT"
+  register: qnap_backup_script_install
+  changed_when: "'BACKUP_SCRIPT_CHANGED' in qnap_backup_script_install.stdout"
+  when: storage_qnap_backup_enabled | bool
+  tags: ["qnap", "backup", "configure"]
+
+- name: Schedule external disk backup
+  ansible.builtin.raw: |
+    cron_file="/etc/config/crontab"
+    marker="infrahub-qnap-external-backup"
+    line='{{ storage_qnap_backup_schedule }} {{ storage_qnap_backup_state_dir }}/bin/run-qnap-backup.sh >/dev/null 2>&1 # infrahub-qnap-external-backup'
+    tmp_file="/tmp/crontab.infrahub.$$"
+    awk '!/infrahub-qnap-external-backup/' "${cron_file}" > "${tmp_file}" || exit 143
+    echo "${line}" >> "${tmp_file}"
+    changed=0
+    if ! cmp -s "${tmp_file}" "${cron_file}"; then
+      cat "${tmp_file}" > "${cron_file}" || exit 144
+      crontab "${cron_file}" || exit 145
+      changed=1
+    fi
+    rm -f "${tmp_file}"
+    crontab -l 2>/dev/null | grep -F "${marker}" >/dev/null || exit 146
+    [ "${changed}" -eq 1 ] && echo "BACKUP_CRON_CHANGED" || echo "BACKUP_CRON_CURRENT"
+  register: qnap_backup_cron
+  changed_when: "'BACKUP_CRON_CHANGED' in qnap_backup_cron.stdout"
+  when: storage_qnap_backup_enabled | bool
+  tags: ["qnap", "backup", "configure"]

@@ -544,6 +544,33 @@
       when: not (storage_qnap_qmiixagent_enabled | default(false) | bool)
       tags: ["validate", "qnap", "qmiixagent"]
 
+    - name: "Check external backup automation installation"
+      ansible.builtin.raw: |
+        script="{{ storage_qnap_backup_state_dir }}/bin/run-qnap-backup.sh"
+        missing_sources=""
+        {% for item in storage_qnap_backup_sources %}
+        [ -d "{{ item.path }}" ] || missing_sources="${missing_sources}{{ item.path }} "
+        {% endfor %}
+        cron_active="$(crontab -l 2>/dev/null | grep -F 'infrahub-qnap-external-backup' || true)"
+        script_ok=no
+        [ -x "${script}" ] && sh -n "${script}" 2>/dev/null && script_ok=yes
+        echo "script_ok=${script_ok}"
+        echo "cron_active=$(printf '%s' "${cron_active}" | tr '\n' ' ')"
+        echo "missing_sources=${missing_sources}"
+        echo "retention={{ storage_qnap_backup_snapshot_retention }}"
+        [ "${script_ok}" = "yes" ] && [ -n "${cron_active}" ] && [ -z "${missing_sources}" ]
+      register: qnap_val_backup_automation
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_backup_enabled | default(false) | bool
+      tags: ["validate", "qnap", "backup"]
+
+    - name: "Record external backup automation check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'External plain-snapshot backup automation installed and scheduled', 'ok': (qnap_val_backup_automation.rc | default(1)) == 0}] }}"
+      when: storage_qnap_backup_enabled | default(false) | bool
+      tags: ["validate", "qnap", "backup"]
+
     - name: "Check SMB protocol configuration"
       ansible.builtin.raw: |
         effective_protocol() {
