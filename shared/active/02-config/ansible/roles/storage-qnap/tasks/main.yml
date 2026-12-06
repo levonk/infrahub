@@ -583,6 +583,8 @@
     enabled_before="$(/sbin/getcfg "UPnP Service" Enable -u -d FALSE 2>/dev/null || true)"
     listeners_before="$(upnp_listeners)"
     pids_before="$(upnp_pids)"
+    daemon_before="stop"
+    grep -q "= upnpcd, start," /etc/daemon_mgr.conf 2>/dev/null && daemon_before="start"
     ds_conf="/etc/config/ds.conf"
     plex_prefs="$(/sbin/getcfg -f /etc/config/qpkg.conf PlexMediaServer Install_Path -d "" 2>/dev/null)/Library/Plex Media Server/Preferences.xml"
 
@@ -610,8 +612,9 @@
     fi
 
     changed=0
-    if [ "${enabled_before}" != "FALSE" ] || [ -n "${listeners_before}" ] || [ -n "${pids_before}" ] || [ "${ds_changed}" -eq 1 ] || [ "${plex_changed}" -eq 1 ]; then
+    if [ "${enabled_before}" != "FALSE" ] || [ "${daemon_before}" = "start" ] || [ -n "${listeners_before}" ] || [ -n "${pids_before}" ] || [ "${ds_changed}" -eq 1 ] || [ "${plex_changed}" -eq 1 ]; then
       /sbin/setcfg "UPnP Service" Enable FALSE
+      /sbin/daemon_mgr upnpcd stop "/sbin/upnpcd -i 300 &" >/dev/null 2>&1 || true
       if [ -x /etc/init.d/upnpd.sh ]; then
         /etc/init.d/upnpd.sh stop >/dev/null 2>&1 || true
       fi
@@ -646,12 +649,17 @@
     listeners_after="$(upnp_listeners)"
     pids_after="$(upnp_pids)"
 
+    daemon_after="stop"
+    grep -q "= upnpcd, start," /etc/daemon_mgr.conf 2>/dev/null && daemon_after="start"
+
     echo "upnp_enable_before=${enabled_before}"
     echo "upnp_enable_after=${enabled_after}"
+    echo "upnp_daemon_before=${daemon_before}"
+    echo "upnp_daemon_after=${daemon_after}"
     echo "upnp_listeners_after=$(printf '%s' "${listeners_after}" | tr '\n' ' ')"
     echo "upnp_processes_after=${pids_after}"
 
-    if [ "${enabled_after}" != "FALSE" ] || [ -n "${listeners_after}" ] || [ -n "${pids_after}" ]; then
+    if [ "${enabled_after}" != "FALSE" ] || [ "${daemon_after}" = "start" ] || [ -n "${listeners_after}" ] || [ -n "${pids_after}" ]; then
       echo "ERROR: UPnP is still enabled, running, or reachable after disablement" >&2
       exit 80
     fi
