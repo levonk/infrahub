@@ -1578,3 +1578,70 @@
   changed_when: "'QSYNC_DISABLE_CHANGED' in qnap_qsync_disable.stdout"
   when: not (storage_qnap_qsync_enabled | bool)
   tags: ["qnap", "qsync", "configure"]
+
+- name: Restrict QTS web interface to HTTPS and disable optional web server
+  ansible.builtin.raw: |
+    changed=0
+    if [ "{{ storage_qnap_web_server_enabled | lower }}" != "true" ]; then
+      qweb_before="$(/sbin/getcfg QWEB Enable -u -d 0 2>/dev/null || true)"
+      if [ "${qweb_before}" != "0" ] || pidof apache >/dev/null 2>&1; then
+        /sbin/setcfg QWEB Enable 0
+        /etc/init.d/Qthttpd.sh stop_apache >/dev/null 2>&1 || true
+        /sbin/daemon_mgr apache stop "QNAP_QPKG=webserver /etc/init.d/Qthttpd.sh start_apache &>/dev/null" >/dev/null 2>&1 || true
+        changed=1
+      fi
+    fi
+
+    if [ "{{ storage_qnap_web_interface_plaintext_enabled | lower }}" != "true" ]; then
+      proxy_before="stop"
+      grep -q "= apache_proxy, start," /etc/daemon_mgr.conf 2>/dev/null && proxy_before="start"
+      if [ "${proxy_before}" = "start" ] || pidof apache_proxy >/dev/null 2>&1; then
+        /etc/init.d/thttpd.sh stop_apache >/dev/null 2>&1 || true
+        /sbin/daemon_mgr apache_proxy stop "/etc/init.d/thttpd.sh start_apache >/dev/null 2>&1" >/dev/null 2>&1 || true
+        for pid in $(pidof apache_proxy 2>/dev/null); do kill "${pid}" 2>/dev/null || true; done
+        changed=1
+      fi
+    fi
+
+    if [ "${changed}" -eq 1 ]; then
+      attempts=0
+      while [ "${attempts}" -lt 8 ]; do
+        listeners="$(netstat -ln 2>/dev/null | grep -E ':(80|8080|8081)[[:space:]]' || true)"
+        [ -z "${listeners}" ] && break
+        attempts=$((attempts + 1))
+        sleep 1
+      done
+    fi
+
+    disabled_listeners="$(netstat -ln 2>/dev/null | grep -E ':(80|8080|8081)[[:space:]]' || true)"
+    https_listener="$(netstat -ln 2>/dev/null | grep -E ':{{ storage_qnap_web_interface_https_port }}[[:space:]]' || true)"
+    proxy_state="stop"
+    grep -q "= apache_proxy, start," /etc/daemon_mgr.conf 2>/dev/null && proxy_state="start"
+    qweb_after="$(/sbin/getcfg QWEB Enable -u -d 0 2>/dev/null || true)"
+
+    echo "qweb_enable_after=${qweb_after}"
+    echo "plaintext_proxy_state=${proxy_state}"
+    echo "disabled_listeners=$(printf '%s' "${disabled_listeners}" | tr '\n' ' ')"
+    echo "https_listener=$(printf '%s' "${https_listener}" | tr '\n' ' ')"
+
+    if [ "{{ storage_qnap_web_server_enabled | lower }}" != "true" ] && [ "${qweb_after}" != "0" ]; then
+      echo "ERROR: QTS Web Server remains enabled" >&2
+      exit 110
+    fi
+    if [ "{{ storage_qnap_web_interface_plaintext_enabled | lower }}" != "true" ] && [ "${proxy_state}" = "start" ]; then
+      echo "ERROR: plaintext QTS web proxy remains enabled" >&2
+      exit 111
+    fi
+    if [ -n "${disabled_listeners}" ]; then
+      echo "ERROR: disabled QTS web ports remain listening" >&2
+      exit 112
+    fi
+    if [ "{{ storage_qnap_web_interface_enabled | lower }}" = "true" ] && [ -z "${https_listener}" ]; then
+      echo "ERROR: HTTPS QTS administration listener is missing" >&2
+      exit 113
+    fi
+
+    if [ "${changed}" -eq 1 ]; then echo "WEB_RESTRICT_CHANGED"; else echo "WEB_RESTRICT_CURRENT"; fi
+  register: qnap_web_restrict
+  changed_when: "'WEB_RESTRICT_CHANGED' in qnap_web_restrict.stdout"
+  tags: ["qnap", "web", "configure"]

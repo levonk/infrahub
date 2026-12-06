@@ -430,6 +430,30 @@
       when: not (storage_qnap_qsync_enabled | default(false) | bool)
       tags: ["validate", "qnap", "qsync"]
 
+    - name: "Check QTS web exposure restriction"
+      ansible.builtin.raw: |
+        disabled="$(netstat -ln 2>/dev/null | grep -E ':(80|8080|8081)[[:space:]]' || true)"
+        https="$(netstat -ln 2>/dev/null | grep -E ':{{ storage_qnap_web_interface_https_port | default(443) }}[[:space:]]' || true)"
+        qweb="$(/sbin/getcfg QWEB Enable -u -d 0 2>/dev/null || true)"
+        proxy_state="stop"
+        grep -q "= apache_proxy, start," /etc/daemon_mgr.conf 2>/dev/null && proxy_state="start"
+        echo "qweb_enable=${qweb}"
+        echo "plaintext_proxy_state=${proxy_state}"
+        echo "disabled_listeners=$(printf '%s' "${disabled}" | tr '\n' ' ')"
+        echo "https_listener=$(printf '%s' "${https}" | tr '\n' ' ')"
+        [ "${qweb}" = "0" ] && [ "${proxy_state}" = "stop" ] && [ -z "${disabled}" ] && [ -n "${https}" ]
+      register: qnap_val_web_restricted
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_web_interface_enabled | default(true) | bool and not (storage_qnap_web_interface_plaintext_enabled | default(false) | bool) and not (storage_qnap_web_server_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "web"]
+
+    - name: "Record QTS web exposure check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'QTS web interface HTTPS-only and optional web server disabled', 'ok': (qnap_val_web_restricted.rc | default(1)) == 0}] }}"
+      when: storage_qnap_web_interface_enabled | default(true) | bool and not (storage_qnap_web_interface_plaintext_enabled | default(false) | bool) and not (storage_qnap_web_server_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "web"]
+
     - name: "Check SMB protocol configuration"
       ansible.builtin.raw: |
         effective_protocol() {
