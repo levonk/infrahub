@@ -295,6 +295,39 @@
       when: not (storage_qnap_virtualhere_enabled | default(false) | bool)
       tags: ["validate", "qnap", "virtualhere"]
 
+    - name: "Check UPnP disabled state"
+      ansible.builtin.raw: |
+        enabled="$(/sbin/getcfg "UPnP Service" Enable -u -d FALSE 2>/dev/null || true)"
+        listeners=""
+        for port in {{ storage_qnap_upnp_ports | default([1900, 1901]) | join(' ') }}; do
+          match="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+          if [ -n "${match}" ]; then
+            listeners="${listeners}${match} "
+          fi
+        done
+        procs=""
+        for proc in upnpcd upnpd; do
+          found="$(pidof "${proc}" 2>/dev/null || true)"
+          if [ -n "${found}" ]; then
+            procs="${procs}${proc}:${found} "
+          fi
+        done
+        echo "enabled=${enabled}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        echo "processes=${procs}"
+        [ "${enabled}" = "FALSE" ] && [ -z "${listeners}" ] && [ -z "${procs}" ]
+      register: qnap_val_upnp_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_upnp_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "upnp"]
+
+    - name: "Record UPnP disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'UPnP service and listeners disabled', 'ok': (qnap_val_upnp_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_upnp_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "upnp"]
+
     - name: "Check Syncthing GUI bind lockdown"
       ansible.builtin.raw: |
         bind="{{ storage_qnap_syncthing_gui_bind_address | default('127.0.0.1') }}"

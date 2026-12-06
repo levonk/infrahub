@@ -550,6 +550,88 @@
   when: not (storage_qnap_virtualhere_enabled | bool)
   tags: ["qnap", "virtualhere", "configure"]
 
+- name: Disable QNAP UPnP discovery and port-forwarding services
+  ansible.builtin.raw: |
+    desired="{{ 'TRUE' if storage_qnap_upnp_enabled | bool else 'FALSE' }}"
+    if [ "${desired}" = "TRUE" ]; then
+      echo "UPNP_ENABLED_UNMANAGED"
+      exit 0
+    fi
+
+    upnp_pids() {
+      result=""
+      for proc in upnpcd upnpd; do
+        found="$(pidof "${proc}" 2>/dev/null || true)"
+        if [ -n "${found}" ]; then
+          result="${result} ${found}"
+        fi
+      done
+      printf '%s' "${result# }"
+    }
+
+    upnp_listeners() {
+      result=""
+      for port in {{ storage_qnap_upnp_ports | join(' ') }}; do
+        match="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+        if [ -n "${match}" ]; then
+          result="${result}${match} "
+        fi
+      done
+      printf '%s' "${result}"
+    }
+
+    enabled_before="$(/sbin/getcfg "UPnP Service" Enable -u -d FALSE 2>/dev/null || true)"
+    listeners_before="$(upnp_listeners)"
+    pids_before="$(upnp_pids)"
+
+    changed=0
+    if [ "${enabled_before}" != "FALSE" ] || [ -n "${listeners_before}" ] || [ -n "${pids_before}" ]; then
+      /sbin/setcfg "UPnP Service" Enable FALSE
+      if [ -x /etc/init.d/upnpd.sh ]; then
+        /etc/init.d/upnpd.sh stop >/dev/null 2>&1 || true
+      fi
+      for pid in ${pids_before}; do
+        kill "${pid}" 2>/dev/null || true
+      done
+      changed=1
+    fi
+
+    if [ "${changed}" -eq 1 ]; then
+      attempts=0
+      while [ "${attempts}" -lt 8 ]; do
+        [ -z "$(upnp_pids)" ] && break
+        attempts=$((attempts + 1))
+        sleep 1
+      done
+      for pid in $(upnp_pids); do
+        kill -9 "${pid}" 2>/dev/null || true
+      done
+    fi
+
+    enabled_after="$(/sbin/getcfg "UPnP Service" Enable -u -d FALSE 2>/dev/null || true)"
+    listeners_after="$(upnp_listeners)"
+    pids_after="$(upnp_pids)"
+
+    echo "upnp_enable_before=${enabled_before}"
+    echo "upnp_enable_after=${enabled_after}"
+    echo "upnp_listeners_after=$(printf '%s' "${listeners_after}" | tr '\n' ' ')"
+    echo "upnp_processes_after=${pids_after}"
+
+    if [ "${enabled_after}" != "FALSE" ] || [ -n "${listeners_after}" ] || [ -n "${pids_after}" ]; then
+      echo "ERROR: UPnP is still enabled, running, or reachable after disablement" >&2
+      exit 80
+    fi
+
+    if [ "${changed}" -eq 1 ]; then
+      echo "UPNP_DISABLE_CHANGED"
+    else
+      echo "UPNP_DISABLE_CURRENT"
+    fi
+  register: qnap_upnp_disable
+  changed_when: "'UPNP_DISABLE_CHANGED' in qnap_upnp_disable.stdout"
+  when: not (storage_qnap_upnp_enabled | bool)
+  tags: ["qnap", "upnp", "configure"]
+
 - name: Lock down Syncthing administrative GUI bind address
   ansible.builtin.raw: |
     if [ "{{ storage_qnap_syncthing_gui_lockdown_enabled | lower }}" != "true" ]; then
