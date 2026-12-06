@@ -454,6 +454,63 @@
       when: storage_qnap_web_interface_enabled | default(true) | bool and not (storage_qnap_web_interface_plaintext_enabled | default(false) | bool) and not (storage_qnap_web_server_enabled | default(false) | bool)
       tags: ["validate", "qnap", "web"]
 
+    - name: "Check DownloadStation disabled state"
+      ansible.builtin.raw: |
+        enabled="$(/sbin/getcfg DownloadStation Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        bt_enabled="$(/sbin/getcfg BTDownload Enable -u -d FALSE 2>/dev/null || true)"
+        daemon_state="stop"
+        grep -q "= dsd, start," /etc/daemon_mgr.conf 2>/dev/null && daemon_state="start"
+        procs="$(pidof dsd 2>/dev/null || true)"
+        listeners=""
+        port=6881
+        while [ "${port}" -le 6889 ]; do
+          match="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+          [ -n "${match}" ] && listeners="${listeners}${match} "
+          port=$((port + 1))
+        done
+        echo "enabled=${enabled}"
+        echo "bt_enabled=${bt_enabled}"
+        echo "daemon_state=${daemon_state}"
+        echo "processes=${procs}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        [ "${enabled}" = "FALSE" ] && [ "${bt_enabled}" = "FALSE" ] && [ "${daemon_state}" = "stop" ] && [ -z "${procs}" ] && [ -z "${listeners}" ]
+      register: qnap_val_downloadstation_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_downloadstation_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "downloadstation"]
+
+    - name: "Record DownloadStation disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'DownloadStation and BitTorrent listeners disabled', 'ok': (qnap_val_downloadstation_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_downloadstation_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "downloadstation"]
+
+    - name: "Check Plex DLNA hardening"
+      ansible.builtin.raw: |
+        prefs="$(/sbin/getcfg -f /etc/config/qpkg.conf PlexMediaServer Install_Path -d "" 2>/dev/null)/Library/Plex Media Server/Preferences.xml"
+        enabled="$(/sbin/getcfg PlexMediaServer Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        dlna_pref="missing"
+        [ -f "${prefs}" ] && grep -q 'DlnaEnabled="0"' "${prefs}" 2>/dev/null && dlna_pref="disabled"
+        dlna_procs="$(pidof 'Plex DLNA Server' 2>/dev/null || true)"
+        dlna_listeners="$(netstat -ln 2>/dev/null | grep -E ':(1900|32469)[[:space:]]' || true)"
+        echo "plex_enabled=${enabled}"
+        echo "dlna_pref=${dlna_pref}"
+        echo "dlna_processes=${dlna_procs}"
+        echo "dlna_listeners=$(printf '%s' "${dlna_listeners}" | tr '\n' ' ')"
+        [ "${enabled}" = "TRUE" ] && [ "${dlna_pref}" = "disabled" ] && [ -z "${dlna_procs}" ] && [ -z "${dlna_listeners}" ]
+      register: qnap_val_plex_hardened
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_plex_enabled | default(true) | bool
+      tags: ["validate", "qnap", "plex"]
+
+    - name: "Record Plex hardening check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Plex enabled with DLNA/UPnP discovery disabled', 'ok': (qnap_val_plex_hardened.rc | default(1)) == 0}] }}"
+      when: storage_qnap_plex_enabled | default(true) | bool
+      tags: ["validate", "qnap", "plex"]
+
     - name: "Check SMB protocol configuration"
       ansible.builtin.raw: |
         effective_protocol() {

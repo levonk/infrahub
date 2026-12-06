@@ -1645,3 +1645,60 @@
   register: qnap_web_restrict
   changed_when: "'WEB_RESTRICT_CHANGED' in qnap_web_restrict.stdout"
   tags: ["qnap", "web", "configure"]
+
+- name: Disable inactive DownloadStation service
+  ansible.builtin.raw: |
+    if [ "{{ storage_qnap_downloadstation_enabled | lower }}" = "true" ]; then
+      echo "DOWNLOADSTATION_ENABLED_UNMANAGED"
+      exit 0
+    fi
+    qpkg_conf="/etc/config/qpkg.conf"
+    shell="$(/sbin/getcfg DownloadStation Shell -f "${qpkg_conf}" 2>/dev/null || true)"
+    enabled_before="$(/sbin/getcfg DownloadStation Enable -u -d FALSE -f "${qpkg_conf}" 2>/dev/null || true)"
+    bt_before="$(/sbin/getcfg BTDownload Enable -u -d FALSE 2>/dev/null || true)"
+    daemon_before="stop"
+    grep -q "= dsd, start," /etc/daemon_mgr.conf 2>/dev/null && daemon_before="start"
+    pids_before="$(pidof dsd 2>/dev/null || true)"
+    changed=0
+    if [ "${enabled_before}" != "FALSE" ] || [ "${bt_before}" != "FALSE" ] || [ "${daemon_before}" = "start" ] || [ -n "${pids_before}" ]; then
+      /sbin/setcfg DownloadStation Enable FALSE -f "${qpkg_conf}"
+      /sbin/setcfg BTDownload Enable FALSE
+      [ -x "${shell}" ] && "${shell}" stop >/dev/null 2>&1 || true
+      /sbin/daemon_mgr dsd stop "/usr/sbin/dsd" >/dev/null 2>&1 || true
+      for pid in ${pids_before}; do kill "${pid}" 2>/dev/null || true; done
+      changed=1
+    fi
+    if [ "${changed}" -eq 1 ]; then
+      attempts=0
+      while [ "${attempts}" -lt 8 ]; do
+        [ -z "$(pidof dsd 2>/dev/null)" ] && break
+        attempts=$((attempts + 1)); sleep 1
+      done
+      for pid in $(pidof dsd 2>/dev/null); do kill -9 "${pid}" 2>/dev/null || true; done
+    fi
+    enabled_after="$(/sbin/getcfg DownloadStation Enable -u -d FALSE -f "${qpkg_conf}" 2>/dev/null || true)"
+    bt_after="$(/sbin/getcfg BTDownload Enable -u -d FALSE 2>/dev/null || true)"
+    daemon_after="stop"
+    grep -q "= dsd, start," /etc/daemon_mgr.conf 2>/dev/null && daemon_after="start"
+    pids_after="$(pidof dsd 2>/dev/null || true)"
+    listeners=""
+    port=6881
+    while [ "${port}" -le 6889 ]; do
+      match="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+      [ -n "${match}" ] && listeners="${listeners}${match} "
+      port=$((port + 1))
+    done
+    echo "downloadstation_enable_after=${enabled_after}"
+    echo "btdownload_enable_after=${bt_after}"
+    echo "daemon_state=${daemon_after}"
+    echo "processes=${pids_after}"
+    echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+    if [ "${enabled_after}" != "FALSE" ] || [ "${bt_after}" != "FALSE" ] || [ "${daemon_after}" = "start" ] || [ -n "${pids_after}" ] || [ -n "${listeners}" ]; then
+      echo "ERROR: DownloadStation remains enabled or reachable" >&2
+      exit 120
+    fi
+    [ "${changed}" -eq 1 ] && echo "DOWNLOADSTATION_DISABLE_CHANGED" || echo "DOWNLOADSTATION_DISABLE_CURRENT"
+  register: qnap_downloadstation_disable
+  changed_when: "'DOWNLOADSTATION_DISABLE_CHANGED' in qnap_downloadstation_disable.stdout"
+  when: not (storage_qnap_downloadstation_enabled | bool)
+  tags: ["qnap", "downloadstation", "configure"]
