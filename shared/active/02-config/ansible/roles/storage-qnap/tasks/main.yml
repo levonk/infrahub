@@ -583,9 +583,34 @@
     enabled_before="$(/sbin/getcfg "UPnP Service" Enable -u -d FALSE 2>/dev/null || true)"
     listeners_before="$(upnp_listeners)"
     pids_before="$(upnp_pids)"
+    ds_conf="/etc/config/ds.conf"
+    plex_prefs="$(/sbin/getcfg -f /etc/config/qpkg.conf PlexMediaServer Install_Path -d "" 2>/dev/null)/Library/Plex Media Server/Preferences.xml"
+
+    ds_changed=0
+    if [ "{{ storage_qnap_upnp_disable_downloadstation_forwarding | lower }}" = "true" ] && [ -f "${ds_conf}" ]; then
+      nat_before="$(/sbin/getcfg -f "${ds_conf}" bt nat -u -d true 2>/dev/null || true)"
+      forward_before="$(/sbin/getcfg -f "${ds_conf}" bt upnp_forward -u -d true 2>/dev/null || true)"
+      if [ "${nat_before}" != "false" ] || [ "${forward_before}" != "false" ]; then
+        /sbin/setcfg -f "${ds_conf}" bt nat false
+        /sbin/setcfg -f "${ds_conf}" bt upnp_forward false
+        ds_changed=1
+      fi
+    fi
+
+    plex_changed=0
+    if [ "{{ storage_qnap_upnp_disable_plex_dlna | lower }}" = "true" ] && [ -f "${plex_prefs}" ]; then
+      if ! grep -q 'DlnaEnabled="0"' "${plex_prefs}" 2>/dev/null; then
+        if grep -q 'DlnaEnabled=' "${plex_prefs}" 2>/dev/null; then
+          sed -i 's/DlnaEnabled="[^"]*"/DlnaEnabled="0"/' "${plex_prefs}" 2>/dev/null || true
+        else
+          sed -i 's/<Preferences /<Preferences DlnaEnabled="0" /' "${plex_prefs}" 2>/dev/null || true
+        fi
+        grep -q 'DlnaEnabled="0"' "${plex_prefs}" 2>/dev/null && plex_changed=1
+      fi
+    fi
 
     changed=0
-    if [ "${enabled_before}" != "FALSE" ] || [ -n "${listeners_before}" ] || [ -n "${pids_before}" ]; then
+    if [ "${enabled_before}" != "FALSE" ] || [ -n "${listeners_before}" ] || [ -n "${pids_before}" ] || [ "${ds_changed}" -eq 1 ] || [ "${plex_changed}" -eq 1 ]; then
       /sbin/setcfg "UPnP Service" Enable FALSE
       if [ -x /etc/init.d/upnpd.sh ]; then
         /etc/init.d/upnpd.sh stop >/dev/null 2>&1 || true
@@ -594,6 +619,15 @@
         kill "${pid}" 2>/dev/null || true
       done
       changed=1
+    fi
+
+    if [ "${ds_changed}" -eq 1 ] && pidof dsd >/dev/null 2>&1; then
+      ds_shell="$(/sbin/getcfg -f /etc/config/qpkg.conf DownloadStation Shell -d "" 2>/dev/null)"
+      [ -x "${ds_shell}" ] && "${ds_shell}" restart >/dev/null 2>&1 || true
+    fi
+    if [ "${plex_changed}" -eq 1 ]; then
+      plex_shell="$(/sbin/getcfg -f /etc/config/qpkg.conf PlexMediaServer Shell -d "" 2>/dev/null)"
+      [ -x "${plex_shell}" ] && "${plex_shell}" restart >/dev/null 2>&1 || true
     fi
 
     if [ "${changed}" -eq 1 ]; then
