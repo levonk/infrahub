@@ -12,7 +12,7 @@ x-logging: &default-logging
 services:
   # Cloudflare DDNS
   cloudflare-ddns:
-    image: oznu/docker-cloudflare-ddns@latest
+    image: oznu/docker-cloudflare-ddns:latest  # project-lint: disable=compose-no-latest-tag — image is archived on Docker Hub; no versioned tags exist. File is reference-only (Ansible deploys the real service).
     container_name: localnet-cloudflare-ddns
     logging: *default-logging
     restart: always
@@ -20,7 +20,7 @@ services:
       - ./cloudflare-ddns/mounts/etc/cloudflare-ddns:/etc/cloudflare-ddns
     network_mode: host
     labels:
-      - "com.centurylinklabs.watchtower.enable=false"
+      com.centurylinklabs.watchtower.enable: "false"
     command: "-c /etc/cloudflare-ddns/cloudflare-ddns.toml"
 
   frps: # https://github.com/fatedier/frp
