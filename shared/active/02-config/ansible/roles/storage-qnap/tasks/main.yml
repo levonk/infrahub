@@ -412,6 +412,140 @@
   when: not (storage_qnap_cloudlink_enabled | bool)
   tags: ["qnap", "cloudlink", "myqnapcloud", "configure"]
 
+- name: Disable QNAP WebDAV service
+  ansible.builtin.raw: |
+    desired="{{ '1' if storage_qnap_webdav_enabled | bool else '0' }}"
+    if [ "${desired}" = "1" ]; then
+      echo "WEBDAV_ENABLED_UNMANAGED"
+      exit 0
+    fi
+
+    webdav_listeners() {
+      result=""
+      for port in {{ storage_qnap_webdav_ports | join(' ') }}; do
+        match="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+        if [ -n "${match}" ]; then
+          result="${result}${match} "
+        fi
+      done
+      printf '%s' "${result}"
+    }
+
+    enabled_before="$(/sbin/getcfg QWEB Enable_WebDAV -d 0 2>/dev/null || true)"
+    listeners_before="$(webdav_listeners)"
+    procs_before="$(ps w 2>/dev/null | grep -E '[a]pache-dav' || true)"
+
+    changed=0
+    if [ "${enabled_before}" != "0" ] || [ -n "${listeners_before}" ] || [ -n "${procs_before}" ]; then
+      /sbin/setcfg QWEB Enable_WebDAV 0
+      if [ -n "${procs_before}" ]; then
+        /usr/local/apache/bin/apache-dav -k stop -f /etc/apache-dav-sys.conf || {
+          echo "ERROR: WebDAV apache stop failed" >&2
+          exit 60
+        }
+      fi
+      changed=1
+    fi
+
+    if [ "${changed}" -eq 1 ]; then
+      attempts=0
+      while [ "${attempts}" -lt 10 ]; do
+        [ -z "$(ps w 2>/dev/null | grep -E '[a]pache-dav' || true)" ] && break
+        attempts=$((attempts + 1))
+        sleep 1
+      done
+    fi
+
+    enabled_after="$(/sbin/getcfg QWEB Enable_WebDAV -d 0 2>/dev/null || true)"
+    listeners_after="$(webdav_listeners)"
+    procs_after="$(ps w 2>/dev/null | grep -E '[a]pache-dav' || true)"
+
+    echo "webdav_enable_before=${enabled_before}"
+    echo "webdav_enable_after=${enabled_after}"
+    echo "webdav_listeners_after=$(printf '%s' "${listeners_after}" | tr '\n' ' ')"
+    echo "webdav_processes_after=$(printf '%s' "${procs_after}" | tr '\n' ' ')"
+
+    if [ "${enabled_after}" != "0" ] || [ -n "${listeners_after}" ] || [ -n "${procs_after}" ]; then
+      echo "ERROR: WebDAV is still enabled, running, or reachable after disablement" >&2
+      exit 61
+    fi
+
+    if [ "${changed}" -eq 1 ]; then
+      echo "WEBDAV_DISABLE_CHANGED"
+    else
+      echo "WEBDAV_DISABLE_CURRENT"
+    fi
+  register: qnap_webdav_disable
+  changed_when: "'WEBDAV_DISABLE_CHANGED' in qnap_webdav_disable.stdout"
+  when: not (storage_qnap_webdav_enabled | bool)
+  tags: ["qnap", "webdav", "configure"]
+
+- name: Disable VirtualHere USB-over-IP service
+  ansible.builtin.raw: |
+    desired="{{ 'TRUE' if storage_qnap_virtualhere_enabled | bool else 'FALSE' }}"
+    if [ "${desired}" = "TRUE" ]; then
+      echo "VIRTUALHERE_ENABLED_UNMANAGED"
+      exit 0
+    fi
+
+    qpkg="VirtualHere"
+    conf="/etc/config/qpkg.conf"
+    port="{{ storage_qnap_virtualhere_port }}"
+    enabled_before="$(/sbin/getcfg "${qpkg}" Enable -u -d FALSE -f "${conf}" 2>/dev/null || true)"
+    listeners_before="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+    procs_before="$(ps w 2>/dev/null | grep -E '[v]husbd' || true)"
+
+    changed=0
+    if [ "${enabled_before}" != "FALSE" ] || [ -n "${listeners_before}" ] || [ -n "${procs_before}" ]; then
+      shell="$(/sbin/getcfg "${qpkg}" Shell -f "${conf}" 2>/dev/null || true)"
+      /sbin/setcfg "${qpkg}" Enable FALSE -f "${conf}"
+      if [ -n "${procs_before}" ]; then
+        if [ -x "${shell}" ]; then
+          "${shell}" stop || {
+            echo "ERROR: VirtualHere stop failed" >&2
+            exit 62
+          }
+        else
+          echo "ERROR: VirtualHere launcher is missing while service processes remain" >&2
+          exit 63
+        fi
+      fi
+      changed=1
+    fi
+
+    if [ "${changed}" -eq 1 ]; then
+      attempts=0
+      while [ "${attempts}" -lt 12 ]; do
+        [ -z "$(ps w 2>/dev/null | grep -E '[v]husbd' || true)" ] && break
+        attempts=$((attempts + 1))
+        sleep 1
+      done
+    fi
+
+    enabled_after="$(/sbin/getcfg "${qpkg}" Enable -u -d FALSE -f "${conf}" 2>/dev/null || true)"
+    listeners_after="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+    procs_after="$(ps w 2>/dev/null | grep -E '[v]husbd' || true)"
+
+    echo "virtualhere_enable_before=${enabled_before}"
+    echo "virtualhere_enable_after=${enabled_after}"
+    echo "virtualhere_listeners_after=$(printf '%s' "${listeners_after}" | tr '\n' ' ')"
+    echo "virtualhere_processes_after=$(printf '%s' "${procs_after}" | tr '\n' ' ')"
+
+    if [ "${enabled_after}" != "FALSE" ] || [ -n "${listeners_after}" ] || [ -n "${procs_after}" ]; then
+      echo "ERROR: VirtualHere is still enabled, running, or reachable after disablement" >&2
+      exit 64
+    fi
+
+    if [ "${changed}" -eq 1 ]; then
+      echo "VIRTUALHERE_DISABLE_CHANGED"
+    else
+      echo "VIRTUALHERE_DISABLE_CURRENT"
+    fi
+  register: qnap_virtualhere_disable
+  changed_when: "'VIRTUALHERE_DISABLE_CHANGED' in qnap_virtualhere_disable.stdout"
+  when: not (storage_qnap_virtualhere_enabled | bool)
+  tags: ["qnap", "virtualhere", "configure"]
+
 - name: Check QNAP architecture and current QPKG state
   ansible.builtin.raw: |
     arch="$(uname -m)"

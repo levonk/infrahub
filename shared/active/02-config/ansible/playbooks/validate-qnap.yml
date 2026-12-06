@@ -246,6 +246,55 @@
       when: not (storage_qnap_cloudlink_enabled | default(false) | bool)
       tags: ["validate", "qnap", "cloudlink", "myqnapcloud"]
 
+    - name: "Check WebDAV disabled state"
+      ansible.builtin.raw: |
+        enabled="$(/sbin/getcfg QWEB Enable_WebDAV -d 0 2>/dev/null || true)"
+        listeners=""
+        for port in {{ storage_qnap_webdav_ports | default([5000, 5001]) | join(' ') }}; do
+          match="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+          if [ -n "${match}" ]; then
+            listeners="${listeners}${match} "
+          fi
+        done
+        procs="$(ps w 2>/dev/null | grep -E '[a]pache-dav' || true)"
+        echo "enabled=${enabled}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        echo "processes=$(printf '%s' "${procs}" | tr '\n' ' ')"
+        [ "${enabled}" = "0" ] && [ -z "${listeners}" ] && [ -z "${procs}" ]
+      register: qnap_val_webdav_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_webdav_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "webdav"]
+
+    - name: "Record WebDAV disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'WebDAV service and listeners disabled', 'ok': (qnap_val_webdav_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_webdav_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "webdav"]
+
+    - name: "Check VirtualHere disabled state"
+      ansible.builtin.raw: |
+        port="{{ storage_qnap_virtualhere_port | default('7575') }}"
+        enabled="$(/sbin/getcfg VirtualHere Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        listeners="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+        procs="$(ps w 2>/dev/null | grep -E '[v]husbd' || true)"
+        echo "enabled=${enabled}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        echo "processes=$(printf '%s' "${procs}" | tr '\n' ' ')"
+        [ "${enabled}" = "FALSE" ] && [ -z "${listeners}" ] && [ -z "${procs}" ]
+      register: qnap_val_virtualhere_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_virtualhere_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "virtualhere"]
+
+    - name: "Record VirtualHere disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'VirtualHere service and listener disabled', 'ok': (qnap_val_virtualhere_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_virtualhere_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "virtualhere"]
+
     - name: "Check SMB protocol configuration"
       ansible.builtin.raw: |
         effective_protocol() {

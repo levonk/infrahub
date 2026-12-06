@@ -12,7 +12,7 @@ default, enforces SMB2/SMB3 protocol bounds and NTLMv2/signing/encryption
 policy, disables NFS when
 `storage_qnap_nfs_enabled` is false, disables the ProxyServer Squid/c-icap
 stack when `storage_qnap_proxyserver_enabled` is false, and disables
-CloudLink/myQNAPcloud tunneling when `storage_qnap_cloudlink_enabled` is false.
+CloudLink/myQNAPcloud tunneling when `storage_qnap_cloudlink_enabled` is false, and disables WebDAV/VirtualHere when their respective enable variables are false.
 
 The role does not create SMB shares or NAS users. Those remain QTS data-plane
 configuration and should be managed explicitly before exposing them.
