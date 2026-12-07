@@ -53,23 +53,43 @@ write_status() {
   fi
 }
 
+hc_ping() {
+  # $1 = suffix (empty, /start, or /fail). Best-effort; never fatal.
+  [ -n "${HEALTHCHECKS_URL}" ] || return 0
+  /sbin/curl -fsS -m 15 -o /dev/null "${HEALTHCHECKS_URL}$1" 2>/dev/null || \
+    echo "WARNING: healthchecks ping failed for suffix '$1'"
+}
+
 notify_result() {
-  if [ "${RUN_STATUS}" = 'success' ] && [ -n "${HEALTHCHECKS_URL}" ]; then
-    /sbin/curl -fsS -m 15 -o /dev/null "${HEALTHCHECKS_URL}" 2>/dev/null || \
-      echo 'WARNING: success dead-man ping failed'
-  fi
-  if [ "${RUN_STATUS}" != 'success' ]; then
+  if [ "${RUN_STATUS}" = 'success' ]; then
+    hc_ping ''
+  else
+    # Immediate failure signal rather than waiting for the dead-man grace window.
+    hc_ping '/fail'
     qnap_host="$(hostname 2>/dev/null || echo qnap)"
     /sbin/log_tool -a "QNAP external backup ${RUN_STATUS}: ${RUN_MESSAGE}" \
       -t 2 -u admin -m "${qnap_host}" -N 'Infrahub Backup' >/dev/null 2>&1 || true
   fi
-  if [ "${RUN_STATUS}" != 'success' ] && [ -n "${NTFY_URL}" ]; then
-    /sbin/curl -fsS -m 15 \
-      -H 'Title: QNAP external backup problem' \
-      -H 'Priority: high' \
-      -d "${RUN_STATUS}: ${RUN_MESSAGE}" \
-      "${NTFY_URL}" >/dev/null 2>&1 || \
-      echo 'WARNING: failure notification failed'
+  if [ -n "${NTFY_URL}" ]; then
+    if [ "${RUN_STATUS}" = 'success' ]; then
+      # Low-priority completion notice: this is the operator's signal that the
+      # disk is unmounted and the smart plug may be powered off.
+      /sbin/curl -fsS -m 15 \
+        -H 'Title: QNAP backup complete - safe to power off' \
+        -H 'Priority: low' \
+        -H 'Tags: white_check_mark' \
+        -d "snapshot ${SNAPSHOT##*/} completed and verified; disk unmounted. It is now safe to power off the external drive." \
+        "${NTFY_URL}" >/dev/null 2>&1 || \
+        echo 'WARNING: success notification failed'
+    else
+      /sbin/curl -fsS -m 15 \
+        -H 'Title: QNAP external backup problem' \
+        -H 'Priority: high' \
+        -H 'Tags: rotating_light' \
+        -d "${RUN_STATUS}: ${RUN_MESSAGE}" \
+        "${NTFY_URL}" >/dev/null 2>&1 || \
+        echo 'WARNING: failure notification failed'
+    fi
   fi
 }
 
@@ -146,6 +166,10 @@ is_mounted() {
 }
 
 acquire_lock
+
+# Dead-man start signal: marks the run as started so the monitoring service
+# can measure duration and detect runs that begin but never finish.
+hc_ping '/start'
 
 PART="$(find_backup_partition)"
 if [ -z "${PART}" ]; then

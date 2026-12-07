@@ -554,11 +554,22 @@
         cron_active="$(crontab -l 2>/dev/null | grep -F 'infrahub-qnap-external-backup' || true)"
         script_ok=no
         [ -x "${script}" ] && sh -n "${script}" 2>/dev/null && script_ok=yes
+        hooks_ok=no
+        if grep -q 'hc_ping' "${script}" && grep -q "hc_ping '/start'" "${script}" && grep -q "hc_ping '/fail'" "${script}"; then
+          hooks_ok=yes
+        fi
+        hc_configured=no
+        ntfy_configured=no
+        grep -q "^HEALTHCHECKS_URL='http" "${script}" && hc_configured=yes
+        grep -q "^NTFY_URL='http" "${script}" && ntfy_configured=yes
         echo "script_ok=${script_ok}"
+        echo "hooks_ok=${hooks_ok}"
+        echo "healthchecks_configured=${hc_configured}"
+        echo "ntfy_configured=${ntfy_configured}"
         echo "cron_active=$(printf '%s' "${cron_active}" | tr '\n' ' ')"
         echo "missing_sources=${missing_sources}"
         echo "retention={{ storage_qnap_backup_snapshot_retention }}"
-        [ "${script_ok}" = "yes" ] && [ -n "${cron_active}" ] && [ -z "${missing_sources}" ]
+        [ "${script_ok}" = "yes" ] && [ "${hooks_ok}" = "yes" ] && [ -n "${cron_active}" ] && [ -z "${missing_sources}" ]
       register: qnap_val_backup_automation
       changed_when: false
       failed_when: false
@@ -568,6 +579,12 @@
     - name: "Record external backup automation check"
       ansible.builtin.set_fact:
         validation_results: "{{ validation_results + [{'check': 'External plain-snapshot backup automation installed and scheduled', 'ok': (qnap_val_backup_automation.rc | default(1)) == 0}] }}"
+      when: storage_qnap_backup_enabled | default(false) | bool
+      tags: ["validate", "qnap", "backup"]
+
+    - name: "Record external backup notification configuration check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'External backup notifications configured (dead-man + push)', 'ok': (qnap_val_backup_automation.rc | default(1)) == 0 and 'healthchecks_configured=yes' in (qnap_val_backup_automation.stdout | default('')) and 'ntfy_configured=yes' in (qnap_val_backup_automation.stdout | default(''))}] }}"
       when: storage_qnap_backup_enabled | default(false) | bool
       tags: ["validate", "qnap", "backup"]
 
