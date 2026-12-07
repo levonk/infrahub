@@ -787,6 +787,106 @@
   when: storage_qnap_syncthing_gui_lockdown_enabled | bool
   tags: ["qnap", "syncthing", "configure"]
 
+- name: Rotate Syncthing GUI API key from vault
+  ansible.builtin.raw: |
+    if [ "{{ storage_qnap_syncthing_api_key_rotate_enabled | lower }}" != "true" ]; then
+      echo "SYNCTHING_APIKEY_ROTATE_DISABLED_UNMANAGED"
+      exit 0
+    fi
+
+    qpkg="SyncThing"
+    qconf="/etc/config/qpkg.conf"
+    install_path="$(/sbin/getcfg "${qpkg}" Install_Path -f "${qconf}" 2>/dev/null || true)"
+    confxml="${install_path}/config.xml"
+    desired='{{ storage_qnap_syncthing_api_key }}'
+    bind="{{ storage_qnap_syncthing_gui_bind_address }}"
+    port="{{ storage_qnap_syncthing_gui_port }}"
+
+    if [ -z "${install_path}" ] || [ ! -f "${confxml}" ]; then
+      echo "ERROR: syncthing config.xml not found" >&2
+      exit 70
+    fi
+    if [ -z "${desired}" ]; then
+      echo "ERROR: storage_qnap_syncthing_api_key is empty; refusing to rotate" >&2
+      exit 71
+    fi
+
+    probe() {
+      key="$1"
+      /sbin/curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
+        -H "X-API-Key: ${key}" "http://${bind}:${port}/rest/system/status" 2>/dev/null || echo "000"
+    }
+
+    current="$(sed -n 's:.*<apikey>\(.*\)</apikey>.*:\1:p' "${confxml}" | head -1)"
+
+    if [ "${current}" = "${desired}" ]; then
+      code="$(probe "${desired}")"
+      if [ "${code}" = "200" ]; then
+        echo "SYNCTHING_APIKEY_ROTATE_CURRENT"
+        exit 0
+      fi
+      echo "ERROR: apikey matches vault but API probe returned ${code}" >&2
+      exit 72
+    fi
+
+    oldkey="${current}"
+    shell="$(/sbin/getcfg "${qpkg}" Shell -f "${qconf}" 2>/dev/null || true)"
+    if [ ! -x "${shell}" ]; then
+      echo "ERROR: SyncThing launcher missing" >&2
+      exit 73
+    fi
+
+    "${shell}" stop >/dev/null 2>&1 || true
+    sleep 2
+
+    sed -i "s|<apikey>[^<]*</apikey>|<apikey>${desired}</apikey>|" "${confxml}" || {
+      echo "ERROR: failed to rewrite apikey in config.xml" >&2
+      "${shell}" start >/dev/null 2>&1 || true
+      exit 74
+    }
+
+    "${shell}" start >/dev/null 2>&1 || {
+      echo "ERROR: failed to start SyncThing after rotation" >&2
+      exit 75
+    }
+
+    attempts=0
+    code="000"
+    while [ "${attempts}" -lt 12 ]; do
+      sleep 5
+      code="$(probe "${desired}")"
+      [ "${code}" = "200" ] && break
+      attempts=$((attempts + 1))
+    done
+
+    if [ "${code}" != "200" ]; then
+      echo "ERROR: new apikey probe failed after restart (http ${code})" >&2
+      exit 76
+    fi
+
+    if [ -n "${oldkey}" ]; then
+      oldcode="$(probe "${oldkey}")"
+      if [ "${oldcode}" = "200" ]; then
+        echo "ERROR: old apikey still accepted after rotation" >&2
+        exit 77
+      fi
+    fi
+
+    filekey="$(sed -n 's:.*<apikey>\(.*\)</apikey>.*:\1:p' "${confxml}" | head -1)"
+    if [ "${filekey}" != "${desired}" ]; then
+      echo "ERROR: config.xml apikey does not match vault after rotation" >&2
+      exit 78
+    fi
+
+    echo "SYNCTHING_APIKEY_ROTATE_CHANGED"
+  register: qnap_syncthing_apikey_rotate
+  changed_when: "'SYNCTHING_APIKEY_ROTATE_CHANGED' in qnap_syncthing_apikey_rotate.stdout"
+  when:
+    - storage_qnap_syncthing_gui_lockdown_enabled | bool
+    - storage_qnap_syncthing_api_key | length > 0
+  no_log: true
+  tags: ["qnap", "syncthing", "configure"]
+
 - name: Check QNAP architecture and current QPKG state
   ansible.builtin.raw: |
     arch="$(uname -m)"
