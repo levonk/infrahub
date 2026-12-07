@@ -72,6 +72,7 @@
         validation_results: "{{ validation_results + [{'check': 'ssid ' + item.ssid, 'ok': item.ssid in openwrt_uci_wireless.stdout}] }}"
       loop: "{{ openwrt_wireless_networks }}"
       when: item.hosts is not defined or inventory_hostname in item.hosts
+      no_log: true
       tags: ["validate", "openwrt"]
 
     - name: "Radios up (iwinfo)"
@@ -242,6 +243,7 @@
         validation_results: "{{ validation_results + [{'check': 'ssid ' + item.ssid + ' beaconing (radio-up)', 'ok': item.ssid in (openwrt_beacons.stdout_lines | default([])), 'fix': 'interface missing/down — reload-degradation pattern; remedy: reboot the node (proven ~105s), then re-run validation. If still absent, suspect stale config lineage — diff /etc/config/wireless against openwrt_wireless_networks'}] }}"
       loop: "{{ openwrt_wireless_networks }}"
       when: item.hosts is not defined or inventory_hostname in item.hosts
+      no_log: true
       tags: ["validate", "openwrt"]
 
     - name: "Mesh peer count"
@@ -289,7 +291,7 @@
     - name: "ntfy curl config present and root-only"
       ansible.builtin.shell: >-
         test -f "{{ openwrt_wireless_watchdog_ntfy_curl_config | default('/root/wireless-watchdog-ntfy.conf') }}" &&
-        [ "$(stat -c %a "{{ openwrt_wireless_watchdog_ntfy_curl_config | default('/root/wireless-watchdog-ntfy.conf') }}" 2>/dev/null)" = "600" ]
+        [ "$(ls -ld "{{ openwrt_wireless_watchdog_ntfy_curl_config | default('/root/wireless-watchdog-ntfy.conf') }}" 2>/dev/null | cut -c1-10)" = "-rw-------" ]
       register: openwrt_watchdog_ntfy_conf
       changed_when: false
       failed_when: false
