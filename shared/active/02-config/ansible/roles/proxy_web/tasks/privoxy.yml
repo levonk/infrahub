@@ -1,18 +1,44 @@
 ---
-# Privoxy (vimagick/privoxy)
+# Privoxy (locally built from Alpine)
 # Layer 3: Content filtering + header sanitization
 # Receives plaintext HTTP from MITM proxy
+#
+# The image is built on the target host because the previously used
+# vimagick/privoxy is amd64-only and unmaintained; on this aarch64 host it
+# crash-looped with "exec format error" from creation. Building from Alpine
+# yields a correct-architecture image tracking the distro's privoxy package.
 
-- name: Pull Privoxy image
+- name: Ensure privoxy build directory exists
+  ansible.builtin.file:
+    path: "{{ proxy_web_privoxy_build_dir }}"
+    state: directory
+    mode: "0755"
+  become: true
+
+- name: Copy privoxy Dockerfile to target
+  ansible.builtin.template:
+    src: privoxy-Dockerfile.j2
+    dest: "{{ proxy_web_privoxy_build_dir }}/Dockerfile"
+    mode: "0644"
+  become: true
+  register: proxy_web_privoxy_dockerfile
+
+- name: Build privoxy image on target
   community.docker.docker_image:
     name: "{{ proxy_web_privoxy_image }}"
-    source: pull
+    tag: "{{ proxy_web_privoxy_image_tag }}"
+    source: build
+    build:
+      dockerfile: Dockerfile
+      path: "{{ proxy_web_privoxy_build_dir }}"
+      pull: true
+      rm: true
     state: present
 
 - name: Deploy Privoxy container
   community.docker.docker_container:
     name: localnet-proxy-privoxy
-    image: "{{ proxy_web_privoxy_image }}"
+    image: "{{ proxy_web_privoxy_image }}:{{ proxy_web_privoxy_image_tag }}"
     state: started
     restart_policy: unless-stopped
     networks:

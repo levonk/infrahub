@@ -1,0 +1,15 @@
+# Privoxy image built locally on the target host.
+# Replaces vimagick/privoxy, which is amd64-only and unmaintained; the OCI
+# host is aarch64, so pulling a foreign-arch image crash-loops with
+# "exec format error". Building from Alpine tracks the distro's maintained
+# privoxy package on the correct architecture.
+FROM alpine:3.21
+
+RUN apk add --no-cache privoxy \
+    && mkdir -p /var/log/privoxy \
+    && chown -R privoxy:privoxy /var/log/privoxy
+
+# Config is bind-mounted at /etc/privoxy by the deploy tasks.
+EXPOSE 8118
+
+ENTRYPOINT ["/usr/sbin/privoxy", "--no-daemon", "/etc/privoxy/config"]
