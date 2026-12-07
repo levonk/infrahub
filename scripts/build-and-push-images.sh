@@ -13,6 +13,14 @@
 #   scripts/build-and-push-images.sh --check headroom  # exit 0 if up-to-date, 1 if stale/missing
 #   FORCE_REBUILD=1 scripts/build-and-push-images.sh headroom  # force rebuild one
 #   PLATFORMS=linux/amd64 scripts/build-and-push-images.sh localnet-p2p-freenet  # override platforms
+#   scripts/build-and-push-images.sh --force --pull --no-cache --with-deps localnet-proxy-tor
+#       # security refresh: pull fresh bases, disable buildx cache, build base images first
+#
+# Flags:
+#   --force       Ignore the context-hash cache and rebuild requested images
+#   --pull        Pass --pull to docker buildx so mutable base tags are refreshed
+#   --no-cache    Pass --no-cache to docker buildx so package-install layers rerun
+#   --with-deps   Build localnet-base-* dependencies before dependent images
 #
 # Per AGENTS.md Invariant #2: build on Mac → push to registry → pull on target.
 # NEVER build on the target host.
@@ -184,18 +192,105 @@ build_and_push() {  # <name> <dockerfile> <context> <platforms-override>
   fi
   # buildx builds all platforms and pushes the multi-arch manifest in one command.
   # --push replaces the separate `docker push` step; no local image is loaded.
+  # Security refreshes can opt into --pull/--no-cache so mutable distro package
+  # contents are actually refreshed instead of reusing an old package-install layer.
+  local buildx_cache_args=()
+  if [ "${NO_CACHE:-0}" = "1" ]; then
+    buildx_cache_args+=(--no-cache)
+  fi
+  if [ "${PULL_IMAGES:-0}" = "1" ]; then
+    buildx_cache_args+=(--pull)
+  fi
+
   docker buildx build \
     --platform "$platforms" \
     --label "$label" \
     -t "$full_tag" \
     --push \
     "${build_context_args[@]+"${build_context_args[@]}"}" \
+    "${buildx_cache_args[@]+"${buildx_cache_args[@]}"}" \
     -f "$df_path" \
     "$ctx_path"
   # Record the context hash of this successful push.
   cache_set "$name" "$ctx_hash"
   echo "DONE:  $name  (pushed $platforms → $full_tag)"
   echo
+}
+
+image_entry() {  # <image-name> → IMAGES entry
+  local target="$1"
+  local entry name dockerfile context platforms_override
+  for entry in "${IMAGES[@]}"; do
+    IFS='|' read -r name dockerfile context platforms_override <<< "$entry"
+    if [ "$name" = "$target" ]; then
+      printf '%s\n' "$entry"
+      return 0
+    fi
+  done
+  return 1
+}
+
+built_list_contains() {  # <image-name>
+  case " ${BUILT_IMAGES:-} " in
+    *" $1 "*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+build_with_deps() {  # <image-name> — build localnet-base-* dependencies first
+  local target="$1"
+  if built_list_contains "$target"; then
+    return 0
+  fi
+
+  case " ${BUILDING_IMAGES:-} " in
+    *" $target "*)
+      echo "ERROR: Circular local image dependency involving '$target'" >&2
+      return 1
+      ;;
+  esac
+  BUILDING_IMAGES="${BUILDING_IMAGES:-} $target"
+
+  local rc=0
+  local entry
+  if ! entry="$(image_entry "$target")"; then
+    echo "ERROR: Unknown image '$target'. Use --list to see available images." >&2
+    rc=1
+  else
+    local name dockerfile context platforms_override
+    IFS='|' read -r name dockerfile context platforms_override <<< "$entry"
+    local df_path="$SERVICES/$context/$dockerfile"
+    local base_images=""
+    if [ -f "$df_path" ]; then
+      base_images=$(grep -iE '^FROM[[:space:]]+localnet-base-[a-z]+' "$df_path" 2>/dev/null \
+        | sed -E 's/^FROM[[:space:]]+([^[:space:]]+).*/\1/i' \
+        | sort -u || true)
+    fi
+
+    if [ -n "$base_images" ]; then
+      local base base_name
+      while IFS= read -r base; do
+        base_name="${base%%:*}"
+        if image_entry "$base_name" >/dev/null 2>&1; then
+          if ! build_with_deps "$base_name"; then
+            rc=1
+            break
+          fi
+        fi
+      done <<< "$base_images"
+    fi
+
+    if [ "$rc" -eq 0 ]; then
+      if build_and_push "$name" "$dockerfile" "$context" "$platforms_override"; then
+        BUILT_IMAGES="${BUILT_IMAGES:-} $target"
+      else
+        rc=1
+      fi
+    fi
+  fi
+
+  BUILDING_IMAGES="${BUILDING_IMAGES/ $target/}"
+  return "$rc"
 }
 
 # --check mode: exit 0 if up-to-date, 1 if stale/missing. No build.
@@ -227,6 +322,30 @@ check_mode() {  # <image-name>
 }
 
 main() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --force)
+        export FORCE_REBUILD=1
+        shift
+        ;;
+      --pull)
+        export PULL_IMAGES=1
+        shift
+        ;;
+      --no-cache)
+        export NO_CACHE=1
+        shift
+        ;;
+      --with-deps)
+        export WITH_DEPS=1
+        shift
+        ;;
+      *)
+        break
+        ;;
+    esac
+  done
+
   if [ "${1:-}" = "--list" ]; then
     list_images
     return 0
@@ -239,26 +358,20 @@ main() {
     return $?
   fi
 
-  if [ "${1:-}" = "--force" ]; then
-    shift
-    export FORCE_REBUILD=1
-  fi
-
   if [ $# -gt 0 ] && [ "${1:-}" != "--all" ]; then
     # Build specific image(s)
     for target in "$@"; do
-      local found=0
-      for entry in "${IMAGES[@]}"; do
-        IFS='|' read -r name dockerfile context platforms_override <<< "$entry"
-        if [ "$name" = "$target" ]; then
-          build_and_push "$name" "$dockerfile" "$context" "$platforms_override"
-          found=1
-          break
+      if [ "${WITH_DEPS:-0}" = "1" ]; then
+        build_with_deps "$target" || return 1
+      else
+        local entry
+        if ! entry="$(image_entry "$target")"; then
+          echo "ERROR: Unknown image '$target'. Use --list to see available images." >&2
+          return 1
         fi
-      done
-      if [ "$found" = "0" ]; then
-        echo "ERROR: Unknown image '$target'. Use --list to see available images." >&2
-        return 1
+        local name dockerfile context platforms_override
+        IFS='|' read -r name dockerfile context platforms_override <<< "$entry"
+        build_and_push "$name" "$dockerfile" "$context" "$platforms_override" || return 1
       fi
     done
     return 0
@@ -270,7 +383,11 @@ main() {
   local failed=0
   for entry in "${IMAGES[@]}"; do
     IFS='|' read -r name dockerfile context platforms_override <<< "$entry"
-    if ! build_and_push "$name" "$dockerfile" "$context" "$platforms_override"; then
+    if [ "${WITH_DEPS:-0}" = "1" ]; then
+      if ! build_with_deps "$name"; then
+        failed=$((failed + 1))
+      fi
+    elif ! build_and_push "$name" "$dockerfile" "$context" "$platforms_override"; then
       failed=$((failed + 1))
     fi
   done
