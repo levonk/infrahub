@@ -39,10 +39,10 @@
       max-file: "{{ infra_log_max_file }}"
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import socket; s=socket.socket(); s.settimeout({{ infra_timeout_short }}); s.connect(('{{ infra_network_bind_localhost }}', {{ proxy_web_mitm_webui_container_port }})); s.close()\""]
-      interval: "{{ infra_timeout_default }}"
-      timeout: "{{ infra_timeout_short }}"
+      interval: "{{ infra_timeout_healthcheck }}"
+      timeout: "{{ infra_timeout_healthcheck_short }}"
       retries: "{{ infra_retry_short }}"
-      start_period: "{{ infra_timeout_default }}"
+      start_period: "{{ infra_timeout_healthcheck }}"
 
 - name: Wait for MITM proxy web UI to be ready
   ansible.builtin.uri:
