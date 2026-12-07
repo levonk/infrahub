@@ -67,13 +67,45 @@
   register: install_result
   failed_when: false
 
+- name: Check whether the VM domain exists
+  ansible.builtin.command:
+    cmd: "virsh dominfo {{ isolation_vm_name }}"
+    become: true
+  register: isolation_vm_dominfo
+  failed_when: false
+  changed_when: false
+
 - name: Set VM to autostart
   ansible.builtin.command:
     cmd: "virsh autostart {{ isolation_vm_name }}"
     become: true
   register: autostart_result
-  failed_when: false
-  when: install_result is succeeded
+  changed_when: false
+  when:
+    - isolation_vm_dominfo is defined
+    - isolation_vm_dominfo.rc == 0
+
+- name: Check VM runtime state
+  ansible.builtin.command:
+    cmd: "virsh domstate {{ isolation_vm_name }}"
+    become: true
+  register: isolation_vm_domstate
+  changed_when: false
+  when:
+    - isolation_vm_dominfo is defined
+    - isolation_vm_dominfo.rc == 0
+
+- name: Ensure VM is running
+  ansible.builtin.command:
+    cmd: "virsh start {{ isolation_vm_name }}"
+    become: true
+  register: isolation_vm_start
+  changed_when: isolation_vm_start.rc == 0
+  failed_when: isolation_vm_start.rc != 0 and 'already active' not in isolation_vm_start.stderr
+  when:
+    - isolation_vm_domstate is defined
+    - isolation_vm_domstate.rc == 0
+    - isolation_vm_domstate.stdout | trim != 'running'
 
 - name: Clean up cloud-init user data files
   ansible.builtin.file:

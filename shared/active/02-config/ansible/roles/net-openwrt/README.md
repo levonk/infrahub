@@ -24,11 +24,16 @@ The countermeasures, and when each can be retired:
 1. **Channel pinning** (UCI wireless config, client-side variables): avoids
    channel-scanning churn. Permanent — no reason to revert.
 2. **Wireless wedge watchdog** (`wireless-watchdog.sh.j2` + cron): detects
-   the wedge signature in logs, captures evidence, reboots cleanly. Keep
-   until the upstream ath10k recovery patch series ("wifi: ath10k: fix
-   recovery and WEDGED failure handling", Dec 2026) lands in an OpenWrt
-   release AND is confirmed effective on this hardware — then it becomes a
-   harmless safety net; removal optional.
+   the wedge signature in logs or persistent mesh-backhaul isolation, captures
+   evidence, sends a best-effort ntfy alert when configured, queues a
+   boot-time recovery alert before rebooting, and reboots cleanly when the
+   relevant action is enabled. The ntfy topic URL is a
+   capability secret: keep it in the client vault and let the role deploy it
+   as a root-only curl config. Keep the watchdog until the upstream ath10k
+   recovery patch series ("wifi: ath10k: fix recovery and WEDGED failure
+   handling", Dec 2026) lands in an OpenWrt release AND is confirmed
+   effective on this hardware — then it becomes a harmless safety net;
+   removal optional.
 3. **ath10k boot-time debug instrumentation** (`ath10k-debug.init.j2`):
    preserves firmware/WMI diagnostics so the next wedge (if any) yields
    upstream-reportable evidence instead of an overwritten log ring. Remove

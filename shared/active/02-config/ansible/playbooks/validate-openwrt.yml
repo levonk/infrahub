@@ -72,6 +72,7 @@
         validation_results: "{{ validation_results + [{'check': 'ssid ' + item.ssid, 'ok': item.ssid in openwrt_uci_wireless.stdout}] }}"
       loop: "{{ openwrt_wireless_networks }}"
       when: item.hosts is not defined or inventory_hostname in item.hosts
+      no_log: true
       tags: ["validate", "openwrt"]
 
     - name: "Radios up (iwinfo)"
@@ -242,6 +243,7 @@
         validation_results: "{{ validation_results + [{'check': 'ssid ' + item.ssid + ' beaconing (radio-up)', 'ok': item.ssid in (openwrt_beacons.stdout_lines | default([])), 'fix': 'interface missing/down — reload-degradation pattern; remedy: reboot the node (proven ~105s), then re-run validation. If still absent, suspect stale config lineage — diff /etc/config/wireless against openwrt_wireless_networks'}] }}"
       loop: "{{ openwrt_wireless_networks }}"
       when: item.hosts is not defined or inventory_hostname in item.hosts
+      no_log: true
       tags: ["validate", "openwrt"]
 
     - name: "Mesh peer count"
@@ -256,6 +258,54 @@
       ansible.builtin.set_fact:
         validation_results: "{{ validation_results + [{'check': 'mesh backhaul peer established', 'ok': (openwrt_mesh_peers.stdout | default('0') | int) >= 1, 'fix': 'no mesh peer — check the other node is powered/reachable; if both up, reboot the AP-mode node first (canary), then the router'}] }}"
       when: openwrt_mesh.id is defined
+      tags: ["validate", "openwrt"]
+
+    - name: "Watchdog script deployed"
+      ansible.builtin.command: test -x /root/bin/wireless-wedge-watchdog.sh
+      register: openwrt_watchdog_script
+      changed_when: false
+      failed_when: false
+      when: openwrt_wireless_watchdog_enabled | bool
+      tags: ["validate", "openwrt"]
+
+    - name: "Record watchdog script check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'wireless watchdog script executable', 'ok': (openwrt_watchdog_script.rc | default(1)) == 0}] }}"
+      when: openwrt_wireless_watchdog_enabled | bool
+      tags: ["validate", "openwrt"]
+
+    - name: "Watchdog boot notification support present"
+      ansible.builtin.command: grep -q send_boot_notification /root/bin/wireless-wedge-watchdog.sh
+      register: openwrt_watchdog_boot_notify
+      changed_when: false
+      failed_when: false
+      when: openwrt_wireless_watchdog_enabled | bool
+      tags: ["validate", "openwrt"]
+
+    - name: "Record watchdog boot notification check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'wireless watchdog boot notification support', 'ok': (openwrt_watchdog_boot_notify.rc | default(1)) == 0}] }}"
+      when: openwrt_wireless_watchdog_enabled | bool
+      tags: ["validate", "openwrt"]
+
+    - name: "ntfy curl config present and root-only"
+      ansible.builtin.shell: >-
+        test -f "{{ openwrt_wireless_watchdog_ntfy_curl_config | default('/root/wireless-watchdog-ntfy.conf') }}" &&
+        [ "$(ls -ld "{{ openwrt_wireless_watchdog_ntfy_curl_config | default('/root/wireless-watchdog-ntfy.conf') }}" 2>/dev/null | cut -c1-10)" = "-rw-------" ]
+      register: openwrt_watchdog_ntfy_conf
+      changed_when: false
+      failed_when: false
+      when:
+        - openwrt_wireless_watchdog_enabled | bool
+        - openwrt_wireless_watchdog_ntfy_enabled | bool
+      tags: ["validate", "openwrt"]
+
+    - name: "Record ntfy curl config check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'watchdog ntfy curl config present mode 0600', 'ok': (openwrt_watchdog_ntfy_conf.rc | default(1)) == 0}] }}"
+      when:
+        - openwrt_wireless_watchdog_enabled | bool
+        - openwrt_wireless_watchdog_ntfy_enabled | bool
       tags: ["validate", "openwrt"]
 
     - name: "Shared SSID list (no hosts restriction = expected on all nodes)"

@@ -1,0 +1,19 @@
+# Managed by Ansible role docker-host-maintenance.
+# Rotates noisy system logs by age and size, with compression.
+
+{% for log_path in docker_host_maintenance_logrotate_paths %}
+{{ log_path }}
+{% endfor %}
+{
+    missingok
+    sharedscripts
+    compress
+    delaycompress
+    maxsize {{ docker_host_maintenance_logrotate_maxsize }}
+    rotate {{ docker_host_maintenance_logrotate_rotate }}
+    dateext
+    create
+    postrotate
+        /usr/bin/systemctl -s HUP kill rsyslog.service >/dev/null 2>&1 || true
+    endscript
+}

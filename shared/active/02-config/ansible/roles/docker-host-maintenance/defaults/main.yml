@@ -1,0 +1,50 @@
+---
+# Defaults for docker-host-maintenance.
+# This role performs destructive cleanup only when explicitly confirmed.
+
+docker_host_maintenance_confirm: false
+
+# Feature gates
+docker_host_maintenance_security_audit: true
+docker_host_maintenance_logrotate_manage: true
+docker_host_maintenance_logrotate_run: true
+docker_host_maintenance_logrotate_compress_existing: true
+docker_host_maintenance_docker_prune: true
+docker_host_maintenance_registry_gc: true
+
+# Host log rotation. maxsize is a safety valve for noisy service regressions;
+# normal rotation remains weekly through the system logrotate configuration.
+docker_host_maintenance_logrotate_paths:
+  - /var/log/cron
+  - /var/log/maillog
+  - /var/log/messages
+  - /var/log/secure
+  - /var/log/spooler
+docker_host_maintenance_logrotate_maxsize: "256M"  # project-lint: disable=magic-unitnum  prevents multi-GB noisy syslog files
+docker_host_maintenance_logrotate_rotate: 8  # project-lint: disable=magic-int  retain about eight rotations
+docker_host_maintenance_logrotate_force: false
+
+# Docker cleanup. Volumes and networks are intentionally never pruned by this
+# role: named volumes may contain application state even when currently unused.
+docker_host_maintenance_prune_stopped_containers: true
+docker_host_maintenance_prune_images: true
+docker_host_maintenance_prune_builder_cache: true
+docker_host_maintenance_stopped_container_age: "24h"  # project-lint: disable=magic-unitnum  grace period for recent stopped containers
+docker_host_maintenance_builder_cache_keep_storage: "1G"  # project-lint: disable=magic-unitnum  preserve useful recent build cache
+
+# Docker API timeout for slow prune and registry garbage-collection operations.
+docker_host_maintenance_docker_api_timeout: 900  # project-lint: disable=magic-int  allow large multi-GB cleanup operations to finish
+
+# Registry garbage collection. The registry is first restarted in read-only
+# maintenance mode, then restored to read-write mode in an always block.
+docker_host_maintenance_registry_container: "local-registry"
+docker_host_maintenance_registry_image: "docker.io/registry:3.1.1"  # project-lint: disable=magic-dotted  pinned registry image version
+docker_host_maintenance_registry_volume: "{{ infra_storage_registry_volume | default('registry-data') }}"
+docker_host_maintenance_registry_config: "/etc/distribution/config.yml"
+docker_host_maintenance_registry_probe_repository: "maintenance-probe"
+docker_host_maintenance_registry_probe_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+docker_host_maintenance_registry_delete_untagged: true
+docker_host_maintenance_registry_readonly: true
+docker_host_maintenance_registry_delete_args: "{{ ['--delete-untagged'] if docker_host_maintenance_registry_delete_untagged | bool else [] }}"
+docker_host_maintenance_registry_gc_dryrun_argv: "{{ ['registry', 'garbage-collect'] + docker_host_maintenance_registry_delete_args + ['--dry-run', docker_host_maintenance_registry_config] }}"
+docker_host_maintenance_registry_gc_run_argv: "{{ ['registry', 'garbage-collect'] + docker_host_maintenance_registry_delete_args + ['--quiet', docker_host_maintenance_registry_config] }}"

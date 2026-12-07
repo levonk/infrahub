@@ -1,14 +1,19 @@
 ---
-workflow: "Update Host Packages Across All Infrahub Clients (macOS, Linux, Windows)"
+workflow: "Host Package Update Lane (macOS, Linux, Windows)"
 slug: "infrahub-host-update-all"
-description: "Audit and update OS-level packages on every managed host — nixpkgs/nix-darwin and Homebrew on macOS, distro packages on Linux, winget on Windows — honoring a >=2-day release-age policy where the ecosystem exposes dates, with git checkpoint tags, per-OS deploy, and health verification. Container images are covered separately by infrahub-update-all; this workflow covers everything else on the hosts."
-use: "When the user asks to update host packages, update nixpkgs/Homebrew/distro/winget packages across the fleet, refresh flake inputs or devbox locks, or perform periodic host maintenance. Run infrahub-update-all first or alongside for container images."
+description: "Implementation lane for auditing and updating OS-level host packages — nixpkgs/nix-darwin and Homebrew on macOS, distro packages on Linux, winget on Windows — honoring a >=2-day release-age policy where the ecosystem exposes dates. This lane does not touch Docker containers and does not own fleet orchestration or the canonical merge gate."
+use: "Use only when infrahub-fleet-update delegates host package work, or for narrowly scoped host-package-only maintenance. For fleet-wide updates or anything involving Docker images/containers, start with infrahub-fleet-update.md instead."
 date:
   created: "2026-11-18"
+  updated: "2026-12-06"
+  last-used: "2026-12-06"
 see-also:
+  - file: "infrahub-fleet-update.md"
+    relationship: "orchestrator"
+    description: "Primary fleet-update workflow. Owns cross-inventory scope, upstream/local container image lanes, canonical merge gate, deployment order, and final verification."
   - file: "infrahub-update-all.md"
-    relationship: "sibling"
-    description: "Container image audit/update workflow. Run BOTH for a full fleet refresh — this workflow skips Docker images entirely."
+    relationship: "sibling-lane"
+    description: "Upstream container image lane. This host lane skips Docker images entirely."
   - skill: "ansible"
     relationship: "implementation"
     description: "Playbook and ad-hoc command patterns for Linux/Windows host updates."
@@ -23,12 +28,18 @@ see-also:
     description: "shared/active/08-docs/runbooks/nix-darwin-local-validation.md — darwin-rebuild verification and rollback."
 ---
 
-# Workflow: Update Host Packages Across All Infrahub Clients
+# Workflow: Host Package Update Lane
 
-Update OS-level packages on every managed host: nixpkgs + Homebrew on macOS,
-distro packages on Linux, winget on Windows. Companion to
-`infrahub-update-all.md`, which covers container images — **this workflow
-does not touch Docker containers**.
+Update OS-level packages on managed hosts: nixpkgs + Homebrew on macOS, distro
+packages on Linux, and winget on Windows. **This lane does not touch Docker
+containers or images.**
+
+> **Orchestrator rule:** This document is an implementation lane, not the
+> fleet-wide entrypoint. Use [`infrahub-fleet-update.md`](infrahub-fleet-update.md)
+> for inventory scope, upstream/local container image lanes, the canonical
+> commit/PR/master merge gate, deployment ordering, and final verification.
+> Where this lane describes independent fleet operation or direct commit/tag
+> steps, the orchestrator's sequencing supersedes those instructions.
 
 ## Prerequisites
 
@@ -233,7 +244,15 @@ Per host × package-manager, categorize:
 
 Present the report; get confirmation before Phase 3.
 
-## Phase 3: Apply Updates per OS
+## Phase 3: Prepare and Apply Updates per OS
+
+> **Sequencing override:** This phase contains both repo edits and host
+> mutations. Under `infrahub-fleet-update.md`, perform repo edits and
+> non-deploying validation only, then complete the orchestrator's Canonical
+> Merge Gate before executing any host mutation shown below. Even for a
+> narrowly scoped host-only run, commit/PR/merge repo changes and refresh local
+> `master` plus submodules before applying updates. Treat the commands below as
+> deployment examples to run only after that gate.
 
 ### 3a. macOS — nixpkgs / nix-darwin
 
@@ -313,17 +332,22 @@ Per OS:
 - **All**: re-run the Phase 2 audit commands — "up to date" or
   "held back (<2d / unverifiable)" for everything remaining.
 
-## Phase 5: Commit and Tag
+## Phase 5: Canonical Git State and Post-Update Tags
 
-1. Stage lockfile/config changes: `flake.lock`, `devbox.json`,
-   `devbox.lock`, any flake.nix input edits. Submodule (`levonk`) first,
-   then parent repo gitlink bump — per `infrahub-git.md`.
-2. Run the secret scan on `git diff --cached` (same pattern as
-   `infrahub-update-all.md`).
-3. Commit with messages describing WHY (age-approved revs, held-back items).
-4. Push submodule, then parent.
-5. Create post-update tags (`host-update-post`) in both repos.
-6. Re-run `git status` — tree must be clean.
+Most git promotion must already have happened **before** applying host updates:
+lockfile/config changes are committed, PR'd, merged, and synchronized through
+the Canonical Merge Gate in `infrahub-fleet-update.md`. If uncommitted repo
+changes remain at this point, the deployment sequence was violated — stop and
+reconcile them instead of treating post-deployment commit as normal.
+
+After verification:
+
+1. Confirm the parent and client submodules are clean and at merged `master`
+   plus the parent-recorded gitlinks.
+2. Create post-update tags (`host-update-post` or the orchestrator's
+   `fleet-update-post`) in both repos.
+3. Push tags if that is the repository's normal practice.
+4. Re-run `git status` — trees must remain clean.
 
 ## Phase 6: Report and Handoff
 

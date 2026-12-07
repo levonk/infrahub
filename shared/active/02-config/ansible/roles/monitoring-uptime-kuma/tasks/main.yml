@@ -74,9 +74,9 @@
     image: "{{ monitoring_uptime_kuma_image_name }}:{{ monitoring_uptime_kuma_image_tag }}"
     state: started
     restart_policy: unless-stopped
-    networks: "{{ monitoring_uptime_kuma_attached_networks }}"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    networks: "{{ monitoring_uptime_kuma_attached_networks | map('regex_replace', '^(.*)$', '{\"name\": \"\\1\"}') | map('from_json') | list }}"
+    etc_hosts:
+      host.docker.internal: "host-gateway"
     published_ports:
       - "{{ monitoring_uptime_kuma_host_port }}:{{ monitoring_uptime_kuma_container_port }}/tcp"
     volumes:
@@ -89,7 +89,7 @@
       max-size: "{{ infra_log_max_size }}"
       max-file: "{{ infra_log_max_file }}"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:{{ monitoring_uptime_kuma_container_port }}/api/health || exit 1"]
+      test: ["CMD", "node", "-e", "fetch('http://localhost:{{ monitoring_uptime_kuma_container_port }}/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: "{{ monitoring_uptime_kuma_healthcheck_interval }}"
       timeout: "{{ monitoring_uptime_kuma_healthcheck_timeout }}"
       retries: "{{ monitoring_uptime_kuma_healthcheck_retries }}"

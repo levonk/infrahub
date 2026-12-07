@@ -69,7 +69,7 @@ services:
     restart: unless-stopped
     networks:
       langfuse:
-        ipv4_address: ${LANGFUSE_POSTGRES_CONTAINER_IP:-172.37.0.20}
+        ipv4_address: ${LANGFUSE_POSTGRES_CONTAINER_IP:-172.37.255.20}
     environment:
       POSTGRES_USER: ${LANGFUSE_POSTGRES_USER:-langfuse}
       POSTGRES_PASSWORD: ${LANGFUSE_POSTGRES_PASSWORD:?Set LANGFUSE_POSTGRES_PASSWORD in .env (use vault for client deploys)}
@@ -94,7 +94,7 @@ services:
     user: "101:101"
     networks:
       langfuse:
-        ipv4_address: ${LANGFUSE_CLICKHOUSE_CONTAINER_IP:-172.37.0.30}
+        ipv4_address: ${LANGFUSE_CLICKHOUSE_CONTAINER_IP:-172.37.255.30}
     environment:
       CLICKHOUSE_DB: default
       CLICKHOUSE_USER: ${LANGFUSE_CLICKHOUSE_USER:-clickhouse}
@@ -118,7 +118,7 @@ services:
     restart: unless-stopped
     networks:
       langfuse:
-        ipv4_address: ${LANGFUSE_REDIS_CONTAINER_IP:-172.37.0.40}
+        ipv4_address: ${LANGFUSE_REDIS_CONTAINER_IP:-172.37.255.40}
     command: >
       --requirepass ${LANGFUSE_REDIS_AUTH:?Set LANGFUSE_REDIS_AUTH in .env (use vault for client deploys)}
       --maxmemory-policy noeviction
@@ -141,7 +141,7 @@ services:
     command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
     networks:
       langfuse:
-        ipv4_address: ${LANGFUSE_MINIO_CONTAINER_IP:-172.37.0.50}
+        ipv4_address: ${LANGFUSE_MINIO_CONTAINER_IP:-172.37.255.50}
     environment:
       MINIO_ROOT_USER: ${LANGFUSE_MINIO_ROOT_USER:?Set LANGFUSE_MINIO_ROOT_USER in .env (use vault for client deploys)}
       MINIO_ROOT_PASSWORD: ${LANGFUSE_MINIO_ROOT_PASSWORD:?Set LANGFUSE_MINIO_ROOT_PASSWORD in .env (use vault for client deploys)}
@@ -166,7 +166,7 @@ services:
     restart: unless-stopped
     networks:
       langfuse:
-        ipv4_address: ${LANGFUSE_WORKER_CONTAINER_IP:-172.37.0.11}
+        ipv4_address: ${LANGFUSE_WORKER_CONTAINER_IP:-172.37.255.11}
     depends_on:
       langfuse-postgres:
         condition: service_healthy
@@ -228,14 +228,14 @@ services:
     restart: unless-stopped
     networks:
       langfuse:
-        ipv4_address: ${LANGFUSE_WEB_CONTAINER_IP:-172.37.0.10}
+        ipv4_address: ${LANGFUSE_WEB_CONTAINER_IP:-172.37.255.10}
       ai-dashboard:
-        ipv4_address: ${LANGFUSE_WEB_AIDASHBOARD_IP:-172.35.0.40}
+        ipv4_address: ${LANGFUSE_WEB_AIDASHBOARD_IP:-172.35.255.40}
       traefik-network:
-        ipv4_address: ${LANGFUSE_WEB_TRAEFIK_IP:-172.31.0.40}
+        ipv4_address: ${LANGFUSE_WEB_TRAEFIK_IP:-172.31.255.40}
       # LiteLLM (aigate) reaches langfuse-web via this network for trace forwarding
       proxy-chain-network:
-        ipv4_address: ${LANGFUSE_WEB_PROXY_CHAIN_IP:-172.29.0.19}
+        ipv4_address: ${LANGFUSE_WEB_PROXY_CHAIN_IP:-172.29.255.19}
     depends_on:
       langfuse-postgres:
         condition: service_healthy
