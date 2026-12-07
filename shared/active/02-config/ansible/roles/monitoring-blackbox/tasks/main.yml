@@ -60,6 +60,15 @@
             | list) }}
   tags: ["deploy", "monitoring", "blackbox"]
 
+- name: Build networks structure for docker_container (dict entries required)
+  ansible.builtin.set_fact:
+    monitoring_blackbox_networks_struct: >-
+      {{ monitoring_blackbox_attached_networks
+         | map('regex_replace', '^(.*)$', '{"name": "\1"}')
+         | map('from_json')
+         | list }}
+  tags: ["deploy", "monitoring", "blackbox"]
+
 # ============================================================================
 # Image pull
 # ============================================================================
@@ -83,8 +92,7 @@
       - "--config.file=/etc/blackbox_exporter/blackbox.yml"
     capabilities:
       - NET_RAW
-    networks: >-
-      [{% for n in monitoring_blackbox_attached_networks %}{"name": "{{ n }}"}{{ ", " if not loop.last }}{% endfor %}]
+    networks: "{{ monitoring_blackbox_networks_struct }}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     published_ports:
