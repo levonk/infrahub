@@ -174,11 +174,26 @@ storage_qnap_backup_healthchecks_ping_url: ""
 storage_qnap_backup_ntfy_url: ""
 ```
 
-A Healthchecks-style success ping is required for true dead-man detection:
-the absence of an expected success signal must itself alert. Without such a
-ping, a dead NAS, broken cron service, or completely missed schedule can
-remain silent. Store any authenticated/private notification URL in the client
-vault, not plaintext inventory or `shared/`.
+A Healthchecks-style dead-man monitor is required: the absence of an expected
+success signal must itself alert. Without it, a dead NAS, broken cron service,
+or completely missed schedule can remain silent. The script emits three ping
+types when `storage_qnap_backup_healthchecks_ping_url` is configured:
+
+- `/start` when a run begins (enables duration measurement and hung-run detection)
+- the bare URL on success
+- `/fail` on failure (immediate alert instead of waiting for the grace window)
+
+When `storage_qnap_backup_ntfy_url` is configured, the script also pushes:
+
+- a high-priority failure notification on failure
+- a low-priority completion notification on success — this is the operator's
+  signal that the disk is unmounted and the smart plug may be powered off
+
+Both URLs are capability URLs (possession allows use), so the real values must
+live in the client vault (`vault_qnap_backup_healthchecks_ping_url`,
+`vault_qnap_backup_ntfy_url`), never in plaintext inventory or `shared/`.
+Validation fails while the endpoints are unconfigured, because monitoring is a
+mandatory part of the backup deliverable.
 
 ### Deployment and validation
 
