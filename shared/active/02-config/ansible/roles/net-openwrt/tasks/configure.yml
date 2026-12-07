@@ -1,3 +1,4 @@
+---
 # Deploy rendered UCI configs and apply service state.
 
 # =========================================================================
@@ -37,6 +38,19 @@
   loop: "{{ openwrt_wireless_networks | default([]) }}"
   when:
     - bss_load_period_val != '' or chan_util_period_val != ''
+  tags: always
+
+- name: Validate watchdog ntfy configuration
+  ansible.builtin.assert:
+    that:
+      - not (openwrt_wireless_watchdog_ntfy_enabled | bool) or (openwrt_wireless_watchdog_ntfy_url | length > 0)
+      - not (openwrt_wireless_watchdog_ntfy_enabled | bool) or (openwrt_wireless_watchdog_ntfy_url is match('^https?://'))
+    fail_msg: >-
+      openwrt_wireless_watchdog_ntfy_enabled is true but
+      openwrt_wireless_watchdog_ntfy_url is empty or not an http(s) URL.
+      Store the ntfy topic URL in the client vault and reference it from the
+      client inventory; do not write the capability URL in plaintext.
+  when: openwrt_wireless_watchdog_enabled | bool
   tags: always
 
 - name: Render /etc/config/system
@@ -139,6 +153,23 @@
     state: directory
     mode: "0755"
   when: openwrt_wireless_watchdog_enabled | bool
+
+- name: Deploy watchdog ntfy curl configuration
+  ansible.builtin.copy:
+    content: |
+      url = "{{ openwrt_wireless_watchdog_ntfy_url }}"
+    dest: "{{ openwrt_wireless_watchdog_ntfy_curl_config }}"
+    mode: "0600"
+  no_log: true
+  when:
+    - openwrt_wireless_watchdog_enabled | bool
+    - openwrt_wireless_watchdog_ntfy_enabled | bool
+
+- name: Remove watchdog ntfy curl configuration when disabled
+  ansible.builtin.file:
+    path: "{{ openwrt_wireless_watchdog_ntfy_curl_config }}"
+    state: absent
+  when: not (openwrt_wireless_watchdog_enabled | bool) or not (openwrt_wireless_watchdog_ntfy_enabled | bool)
 
 - name: Deploy wireless wedge watchdog script
   ansible.builtin.template:

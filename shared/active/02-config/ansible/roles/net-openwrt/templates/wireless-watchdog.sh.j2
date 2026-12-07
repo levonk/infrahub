@@ -26,8 +26,48 @@ exec 9>"$LOCK" 2>/dev/null
 flock -n 9 2>/dev/null || exit 0
 
 uptime_s=$(cut -d. -f1 /proc/uptime)
-[ "$uptime_s" -lt "$MIN_UPTIME" ] && exit 0
 
+NTFY_ENABLED={{ 'yes' if openwrt_wireless_watchdog_ntfy_enabled | bool else 'no' }}
+NTFY_CURL_CONFIG="{{ openwrt_wireless_watchdog_ntfy_curl_config }}"
+BOOT_NOTIFY_FILE="$EVIDENCE_DIR/pending-boot-notification"
+HOSTNAME=$(cat /proc/sys/kernel/hostname 2>/dev/null || echo openwrt)
+
+notify_ntfy() {
+	[ "$NTFY_ENABLED" = "yes" ] || return 2
+	[ -s "$NTFY_CURL_CONFIG" ] || {
+		logger -t wireless-wedge-watchdog "ntfy enabled but curl config missing: $NTFY_CURL_CONFIG"
+		return 1
+	}
+	msg="$1"
+	if curl -fsS -m 8 \
+		-H "Title: OpenWrt ${HOSTNAME}" \
+		-H "Priority: high" \
+		--data-binary "$msg" \
+		-K "$NTFY_CURL_CONFIG" >/dev/null 2>&1; then
+		return 0
+	fi
+	logger -t wireless-wedge-watchdog "ntfy notification failed: $msg"
+	return 1
+}
+
+queue_boot_notification() {
+	mkdir -p "$EVIDENCE_DIR"
+	printf '%s\n' "$1" > "$BOOT_NOTIFY_FILE"
+	sync
+}
+
+send_boot_notification() {
+	[ -s "$BOOT_NOTIFY_FILE" ] || return 0
+	msg=$(cat "$BOOT_NOTIFY_FILE" 2>/dev/null)
+	[ -n "$msg" ] || msg="$HOSTNAME recovered after a watchdog reboot"
+	if notify_ntfy "$msg"; then
+		rm -f "$BOOT_NOTIFY_FILE"
+		sync
+	fi
+}
+
+send_boot_notification
+[ "$uptime_s" -lt "$MIN_UPTIME" ] && exit 0
 
 # --- signal 0: mesh backhaul isolation (2026-12-03 velop02 incident) -------
 # A node whose mesh interface has zero peers for MESH_ISO_MINUTES straight is
@@ -49,10 +89,7 @@ if [ -n "$mesh_if" ]; then
 		iso_count=$(cat "$MESH_ISO_STATE" 2>/dev/null || echo 0)
 		iso_count=$((iso_count + 1))
 		echo "$iso_count" > "$MESH_ISO_STATE"
-		if [ "$iso_count" -eq "$MESH_ISO_MINUTES" ] && [ "$MESH_ISO_REBOOT" != "yes" ]; then
-			logger -t wireless-wedge-watchdog "mesh isolation detected (${MESH_ISO_MINUTES}m peerless) but reboot disabled on this node"
-		fi
-		if [ "$iso_count" -ge "$MESH_ISO_MINUTES" ] && [ "$MESH_ISO_REBOOT" = "yes" ]; then
+		if [ "$iso_count" -eq "$MESH_ISO_MINUTES" ]; then
 			ts=$(date +%Y%m%d-%H%M%S)
 			dir="$EVIDENCE_DIR/mesh-iso-$ts"
 			mkdir -p "$dir"
@@ -63,8 +100,17 @@ if [ -n "$mesh_if" ]; then
 			iw dev > "$dir/iw-dev.txt" 2>&1
 			logread > "$dir/logread.txt" 2>&1
 			dmesg > "$dir/dmesg.txt" 2>&1
-			logger -t wireless-wedge-watchdog "mesh isolated ${iso_count}m; clean reboot (evidence: $dir)"
+			if [ "$MESH_ISO_REBOOT" = "yes" ]; then
+				action="clean reboot"
+				queue_boot_notification "$HOSTNAME recovered from mesh-isolation watchdog reboot; evidence: $dir"
+			else
+				action="auto-reboot disabled"
+			fi
+			logger -t wireless-wedge-watchdog "mesh isolated ${iso_count}m; $action (evidence: $dir)"
 			sync
+			notify_ntfy "$HOSTNAME mesh isolated ${iso_count}m; $action; evidence: $dir"
+		fi
+		if [ "$iso_count" -ge "$MESH_ISO_MINUTES" ] && [ "$MESH_ISO_REBOOT" = "yes" ]; then
 			sleep 2
 			/sbin/reboot
 		fi
@@ -110,6 +156,8 @@ for obj in $(ubus list 2>/dev/null | grep '^hostapd\.'); do
 done > "$dir/hostapd-status.txt" 2>&1
 echo "watchdog-triggered clean reboot after ath10k wedge detection (evidence: $dir)" \
 	| logger -t wireless-wedge-watchdog
+queue_boot_notification "$HOSTNAME recovered from ath10k wedge watchdog reboot; evidence: $dir"
 sync
+notify_ntfy "$HOSTNAME ath10k wedge detected; clean reboot; evidence: $dir"
 sleep 2
 /sbin/reboot
