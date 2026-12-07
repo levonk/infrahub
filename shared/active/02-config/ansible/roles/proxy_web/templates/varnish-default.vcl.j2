@@ -15,24 +15,25 @@ backend default {
     .host = "{{ proxy_web_gost_ip }}";
     .port = "{{ proxy_web_gost_http_container_port }}";
     .connect_timeout = {{ infra_timeout_healthcheck_short }};
-    .first_byte_timeout = {{ infra_timeout_default }};
-    .between_bytes_timeout = {{ infra_timeout_short }};
+    .first_byte_timeout = {{ infra_timeout_healthcheck }};
+    .between_bytes_timeout = {{ infra_timeout_healthcheck_short }};
 }
 
 # Grace period for stale-while-revalidate and stale-if-error
 sub vcl_backend_response {
     # Serve stale for up to 10 seconds while revalidating
-    set beresp.grace = {{ infra_timeout_short }};
+    set beresp.grace = {{ infra_timeout_healthcheck_short }};
 
     # Default TTL: 1 hour for cacheable responses
-    if (beresp.ttl <= 0s  # project-lint: disable=magic-unitnum  VCL TTL comparison, not a config value) {
+    # project-lint: disable=magic-unitnum  VCL TTL comparison, not a config value
+    if (beresp.ttl <= 0s) {
         set beresp.ttl = {{ infra_timeout_hour }};
     }
 
     # Don't cache responses with Authorization or Set-Cookie headers
     if (beresp.http.Authorization || beresp.http.Set-Cookie) {
         set beresp.uncacheable = true;
-        set beresp.ttl = {{ infra_timeout_extended }};
+        set beresp.ttl = {{ infra_timeout_extended }}s;
         return (deliver);
     }
 
@@ -64,12 +65,14 @@ sub vcl_recv {
 
 sub vcl_hit {
     # Object is fresh — deliver
-    if (obj.ttl >= 0s  # project-lint: disable=magic-unitnum  VCL TTL comparison, not a config value) {
+    # project-lint: disable=magic-unitnum  VCL TTL comparison, not a config value
+    if (obj.ttl >= 0s) {
         return (deliver);
     }
 
     # Object is stale but within grace — deliver and background fetch
-    if (obj.ttl + obj.grace > 0s  # project-lint: disable=magic-unitnum  VCL TTL comparison, not a config value) {
+    # project-lint: disable=magic-unitnum  VCL TTL comparison, not a config value
+    if (obj.ttl + obj.grace > 0s) {
         return (deliver);
     }
 
