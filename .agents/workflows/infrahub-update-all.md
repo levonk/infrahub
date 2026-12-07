@@ -1,13 +1,16 @@
 ---
-workflow: "Update All Services Across All Infrahub Clients"
+workflow: "Upstream Container Image Lane"
 slug: "infrahub-update-all"
-description: "Audit all running Docker containers across all active infrahub clients, compare against latest available image releases (>=2 days old, nothing younger), update pinned Ansible variables, pull latest images, run playbooks to recreate containers, and verify health. Covers the full audit-to-verification lifecycle including pre-existing issue detection and handoff generation."
-use: "When the user asks to update all services, audit running containers, check for outdated images, or perform a fleet-wide version refresh across infrahub clients. Also use after adding new services to ensure the fleet is current, or as a periodic maintenance task."
+description: "Implementation lane for auditing and updating upstream Docker images: compare running containers against registry releases (>=2 days old where available), update pinned Ansible variables, pull images, recreate containers, and verify health. This lane does not own host packages, locally built image refreshes, fleet inventory scope, or the canonical merge gate."
+use: "Use only when infrahub-fleet-update delegates upstream container image work, or for narrowly scoped upstream-image-only maintenance. For fleet-wide updates, periodic maintenance, or any locally built image issue, start with infrahub-fleet-update.md instead."
 date:
   created: "2026-07-20"
-  updated: "2026-07-23"
-  last-used: "2026-07-23"
+  updated: "2026-12-06"
+  last-used: "2026-12-06"
 see-also:
+  - file: "infrahub-fleet-update.md"
+    relationship: "orchestrator"
+    description: "Primary fleet-update workflow. Owns cross-inventory scope, local image builds, canonical merge gate, deployment order, and final verification."
   - skill: "ansible"
     relationship: "implementation"
     description: "Best practices for Ansible automation in infrahub — community.docker modules, variable validation, vault integration. Used in Phase 3 (deploy) for all playbook executions."
@@ -22,14 +25,22 @@ see-also:
     description: "Git repository management workflow for infrahub and all client submodules. Run after this workflow to commit the pinned version changes."
   - file: "infrahub-add-new-service-orchestrator.md"
     relationship: "sibling"
-    description: "Workflow for adding new services. Run this update workflow after adding new services to ensure the fleet is current."
+    description: "Workflow for adding new services. Run the fleet update orchestrator after adding new services to ensure the fleet is current."
 ---
 
-# Workflow: Update All Services Across All Infrahub Clients
+# Workflow: Upstream Container Image Lane
 
-Audit all running Docker containers across all active infrahub clients, compare
-against the latest available image releases, update pinned Ansible variables,
-deploy via playbooks, and verify health.
+Audit upstream Docker images, compare them against the latest available image
+releases, update pinned Ansible variables, deploy via playbooks, and verify
+health.
+
+> **Orchestrator rule:** This document is an implementation lane, not the
+> fleet-wide entrypoint. Use [`infrahub-fleet-update.md`](infrahub-fleet-update.md)
+> for inventory scope, host-package updates, locally built images, the
+> canonical commit/PR/master merge gate, deployment ordering, and final
+> verification. Where this lane still says "all services" or shows narrower
+> inventory examples, the orchestrator's scope and sequencing supersede those
+> instructions.
 
 ## Prerequisites
 
@@ -218,20 +229,32 @@ image details from the target server(s).
 
 ### 1a. Identify Active Clients
 
-Scan the infrahub inventory to find all active clients and their target hosts:
+Scan every infrahub inventory that contains Docker hosts in scope. Do not use
+the OCI inventory as the sole container inventory when Windows or localnet
+Docker hosts are also in scope:
 
 ```bash
 cd ~/p/gh/levonk/infrahub
-# List inventory hosts
+
 devbox run -- ansible-inventory \
   -i levonk/active/02-config/ansible/inventories/oci.yml \
   --list-hosts 2>/dev/null
+
+devbox run -- ansible-inventory \
+  -i levonk/active/02-config/ansible/inventories/windows-docker.yml \
+  --list-hosts 2>/dev/null
+
+devbox run -- ansible-inventory \
+  -i levonk/active/02-config/ansible/inventories/localnet.yml \
+  --list-hosts 2>/dev/null || true
 ```
 
 ### 1b. Enumerate Containers Per Host
 
-For each host, SSH in and list all running containers with their images and
-creation dates:
+For each Linux host, SSH in and list all running containers with their images
+and creation dates. For Windows Docker Desktop hosts, use the Docker connection
+pattern from the owning Windows role/playbook rather than assuming direct SSH
+as `opc`:
 
 ```bash
 ssh -i ~/.ssh/lzkmbp2016-micro-oracle \
@@ -251,11 +274,12 @@ Classify each running image into one of:
 |----------|---------|---------------|
 | **Pinned upstream** | `traefik:v3.0`, `authelia/authelia:4.38` | Update Ansible variable, run playbook |
 | **Floating upstream** | `postgres:16-alpine`, `qmcgaw/gluetun:latest` | Pull latest, run playbook or recreate |
-| **Local build** | `100.90.22.85:5000/localnet-agentmemory:latest` | Rebuild from source, push to registry |
-| **Local registry** | `100.90.22.85:5000/headroom:latest` | Rebuild from source, push to registry |
+| **Local build** | `<local-registry>/localnet-agentmemory:latest` | Delegate to `infrahub-local-image-builds.md` |
+| **Local registry** | `<local-registry>/headroom:latest` | Delegate to `infrahub-local-image-builds.md` |
 
-**Skip local builds** in this workflow — they require the build pipeline, not
-image pulls. Note them in the audit report for follow-up.
+**Do not handle local builds as ordinary upstream image pulls.** They require
+the local build pipeline. Under the fleet orchestrator they are part of the
+same run through `infrahub-local-image-builds.md`, not skipped follow-up items.
 
 ## Phase 2: Compare Against Latest Available
 
@@ -339,6 +363,15 @@ Present the report to the user and ask for confirmation before proceeding to
 Phase 3.
 
 ## Phase 3: Update Pinned Variables and Deploy
+
+> **Sequencing override:** Sections 3a–3b are source edits and may happen on a
+> topic branch before merge. Sections 3c–3e are deployment actions. Under
+> `infrahub-fleet-update.md`, do not execute deployment actions until the
+> Canonical Merge Gate has completed and local `master` plus submodules have
+> been refreshed. Even for a narrowly scoped upstream-image-only run, source
+> changes must be committed, PR'd, merged, and synchronized before deployment.
+> The phase title is historical; read it as "prepare source changes, then
+> deploy after the merge gate."
 
 For each service that needs an update, update the Ansible configuration and
 deploy.
@@ -453,7 +486,7 @@ devbox run -- ansible-playbook \
 **Command pattern for playbooks that load their own infrastructure vars**:
 
 ```bash
-cd ~/p/gh/gh/levonk/infrahub
+cd ~/p/gh/levonk/infrahub
 devbox run -- ansible-playbook \
   -i levonk/active/02-config/ansible/inventories/oci.yml \
   shared/active/02-config/ansible/playbooks/<playbook>.yml \
@@ -600,23 +633,35 @@ whether to roll back to the pre-update state:
    Then re-verify (Phase 4a-4c) and abort the workflow. Generate a handoff
    (Phase 6) documenting what failed.
 
-**Do NOT proceed to Phase 5 (commit) if verification failed and rollback was
-performed.** The post-update tag should only be created on a verified-good
-state.
+**Do NOT proceed to Phase 5 post-update tagging if verification failed and
+rollback was performed.** The post-update tag should only be created on a
+verified-good state.
 
-## Phase 5: Commit Changes and Create Post-Update Tag
+## Phase 5: Canonical Git State and Post-Update Tag
 
-Commit the pinned version variable changes to git and create the post-update
-rollback tag. This workflow modifies files in both the `infrahub` parent repo
-and the `levonk` submodule.
+Pinned variable and playbook source changes must already have been committed,
+PR'd, merged, and synchronized before deployment through the Canonical Merge
+Gate in `infrahub-fleet-update.md`. If those changes are still uncommitted at
+this point, the deployment sequence was violated — stop and reconcile them
+instead of treating post-deployment commit as normal.
 
-### 5a. Run the Git Workflow
+This phase now only confirms canonical git state and creates post-update
+rollback tags after verification.
 
-Use the [`infrahub-git`](infrahub-git.md) workflow, which runs the
-`git-repository-management` skill on the infrahub project and all client
-submodules. The skill's `git-commit-batch.sh` auto-creates
-`tags/auto/YYYY/MM/...-{slug}-pre` and `-post` tags as part of the commit
-batch.
+### 5a. Confirm the Git Workflow State
+
+Confirm canonical state in the parent and every affected client submodule:
+
+```bash
+git status --short --branch
+git rev-parse HEAD origin/master
+git submodule status --recursive
+```
+
+`HEAD` and `origin/master` must match, the parent must be clean, and submodule
+status lines must not have leading `+` or `-` markers. If any source change is
+still unmerged, return to the orchestrator's Canonical Merge Gate before doing
+any further deployment work.
 
 ### 5b. Files Typically Modified
 
@@ -631,9 +676,8 @@ submodule reference update).
 
 ### 5c. Create Post-Update Tag
 
-After the `infrahub-git` workflow has committed all changes, create an explicit
-post-update tag in both repos (in addition to the auto-tags the git skill
-already created):
+After verification succeeds and canonical git state is confirmed, create an
+explicit post-update tag in both repos:
 
 ```bash
 cd ~/p/gh/levonk/infrahub

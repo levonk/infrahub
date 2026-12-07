@@ -1,6 +1,23 @@
-Three workflows — two for the service pipeline, one for sandboxed CLI tools:
+Workflow index — one fleet-update orchestrator, service-add workflows, and
+sandboxed CLI tooling.
 
-## When to use which
+## Fleet updates
+
+| You want to… | Start with |
+|---|---|
+| Update anything fleet-wide: host packages, upstream images, locally built images, local registry contents, or deployment configuration | `infrahub-fleet-update.md` |
+| Implement only the host-package lane under the fleet orchestrator | `infrahub-host-update-all.md` |
+| Implement only the upstream-container-image lane under the fleet orchestrator | `infrahub-update-all.md` |
+| Audit or refresh locally built images under the fleet orchestrator | `infrahub-local-image-builds.md` |
+
+**Rule of thumb**: `infrahub-fleet-update.md` is the only operator-facing
+fleet-update entrypoint. The other update documents are implementation lanes.
+They intentionally separate host package mechanics, upstream registry
+mechanics, and local build mechanics, but the orchestrator owns inventory
+scope, dependency ordering, the canonical commit/PR/master merge gate,
+publishing, deployment, and final verification.
+
+## Service creation and CLI tools
 
 | You want to… | Start with |
 |---|---|
