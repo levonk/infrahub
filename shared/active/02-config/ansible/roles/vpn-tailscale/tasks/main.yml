@@ -230,6 +230,16 @@
     - vpn_tailscale_tor_enabled | bool
   become: true
 
+- name: "Pull Tor exit node image"
+  community.docker.docker_image:
+    name: "{{ proxy_tor_image | default('localnet-proxy-tor:latest') }}"
+    source: pull
+    force_source: true
+    state: present
+  when:
+    - vpn_tailscale_tor_enabled | bool
+  become: true
+
 - name: "Remove existing tor-exit container (legacy name migration)"
   community.docker.docker_container:
     name: "tor-exit"

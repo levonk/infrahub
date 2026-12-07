@@ -174,7 +174,7 @@
     group: "{{ docker_engine_daemon_config_group }}"
     mode: "{{ infra_mode_dir }}"
   become: true
-  when: not docker_engine_skip_installation | default(false) | bool
+  when: docker_engine_manage_daemon_config | default(true) | bool
 
 - name: Deploy daemon.json
   ansible.builtin.template:
@@ -184,9 +184,9 @@
     group: "{{ docker_engine_daemon_config_group }}"
     mode: "{{ docker_engine_daemon_config_mode }}"
   become: true
-  when: not docker_engine_skip_installation | default(false) | bool
+  when: docker_engine_manage_daemon_config | default(true) | bool
   notify:
-    - restart docker
+    - Restart docker service
 
 # ---------------------------------------------------------------------------
 # Add admin user to docker group

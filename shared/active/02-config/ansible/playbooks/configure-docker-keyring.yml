@@ -19,6 +19,25 @@
   vars:
     docker_engine_skip_installation: true
 
+  pre_tasks:
+    - name: "Load shared infrastructure defaults (needed for daemon.json modes/paths)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - modes.yml
+        - timing.yml
+      tags: ["always"]
+
+    - name: "Load client infrastructure overrides (levonk)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+        - networks.yml
+        - domains.yml
+        - storage.yml
+      tags: ["always"]
+
   roles:
     - role: docker-engine
       tags: ["docker", "keyring"]
