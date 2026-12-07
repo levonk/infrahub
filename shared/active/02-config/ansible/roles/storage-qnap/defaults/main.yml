@@ -1,0 +1,151 @@
+---
+# QNAP NAS deployment defaults. Remote execution uses raw shell because QTS
+# does not provide a dependable Python interpreter for Ansible modules.
+
+storage_qnap_tailscale_package_release: "1.104.7-1"
+storage_qnap_tailscale_arch: "x86_64"
+storage_qnap_tailscale_package_sha256: "5b34aca1a5799a904b2e72ae8f83baabf4f06643db764db6077229c5793e2e85"
+storage_qnap_tailscale_package_base_url: "https://pkgs.tailscale.com/stable"
+storage_qnap_tailscale_package_name: "Tailscale_{{ storage_qnap_tailscale_package_release }}_{{ storage_qnap_tailscale_arch }}.qpkg"
+storage_qnap_tailscale_package_url: "{{ storage_qnap_tailscale_package_base_url }}/{{ storage_qnap_tailscale_package_name }}"
+storage_qnap_tailscale_install_enabled: true
+storage_qnap_tailscale_upgrade_enabled: true
+storage_qnap_tailscale_socket: "/tmp/tailscale/tailscaled.sock"
+storage_qnap_tailscale_port: "{{ infra_port_vpn_tailscale | default('41641') }}"
+
+storage_qnap_tailscale_hostname: "{{ inventory_hostname }}"
+storage_qnap_tailscale_auth_key: ""
+storage_qnap_tailscale_accept_dns: false
+storage_qnap_tailscale_accept_routes: false
+storage_qnap_tailscale_enable_ssh: false
+storage_qnap_tailscale_run_exit_node: false
+storage_qnap_tailscale_require_tagged_node: true
+storage_qnap_tailscale_required_tag: ""
+storage_qnap_tailscale_force_reauth: false
+storage_qnap_tailscale_verify_timeout_seconds: 30
+
+storage_qnap_admin_ssh_public_keys: []
+
+# SSH hardening keeps key-based admin access while disabling password and
+# keyboard-interactive authentication. OpenSSH 10 on current QTS already
+# supports post-quantum hybrid key exchange; the explicit ordering prefers it.
+storage_qnap_ssh_hardening_enabled: true
+storage_qnap_ssh_allow_users: "admin"
+storage_qnap_ssh_permit_root_login: "prohibit-password"
+storage_qnap_ssh_password_authentication: "no"
+storage_qnap_ssh_kbd_interactive_authentication: "no"
+storage_qnap_ssh_kex_algorithms: "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org"
+storage_qnap_ssh_hostkey_algorithms: "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519"
+storage_qnap_ssh_pubkey_accepted_algorithms: "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519"
+
+# SMB is the approved file-sharing protocol for this role. NFS is disabled by
+# default because QTS NFS exports use unauthenticated RPC security and can
+# otherwise be exposed broadly on LAN and tailnet interfaces.
+storage_qnap_nfs_enabled: false
+
+# QNAP ProxyServer is a Squid forward proxy plus a c-icap content-adaptation
+# helper. It is disabled unless explicitly required because an exposed forward
+# proxy is a high-impact network-policy bypass.
+storage_qnap_proxyserver_enabled: false
+
+# CloudLink/myQNAPcloud provides vendor-hosted remote access tunneling. It is
+# disabled because Tailscale is the approved remote access path for this role.
+storage_qnap_cloudlink_enabled: false
+
+# QTS WebDAV listens on TCP 5000/5001 and VirtualHere exposes USB-over-IP on
+# TCP 7575. Neither is required for SMB or Tailscale access, so both are
+# disabled unless explicitly required.
+storage_qnap_webdav_enabled: false
+storage_qnap_webdav_ports:
+  - 5000
+  - 5001
+storage_qnap_virtualhere_enabled: false
+storage_qnap_virtualhere_port: 7575
+
+# Syncthing remains available as a service, but its administrative GUI is an
+# administrative interface and must not listen on every interface. The QPKG
+# launcher normally forces 0.0.0.0 even though its XML config requests loopback.
+storage_qnap_syncthing_gui_lockdown_enabled: true
+storage_qnap_syncthing_gui_bind_address: "127.0.0.1"
+storage_qnap_syncthing_gui_port: 8384
+
+# UPnP provides network service discovery and can also support automatic router
+# port-forwarding workflows. It is not required for SMB over LAN/Tailscale.
+storage_qnap_upnp_enabled: false
+storage_qnap_upnp_ports:
+  - 1900
+# Application-specific UPnP discovery/NAT traversal is disabled independently
+# so media/download applications may remain installed without exposing UPnP.
+storage_qnap_upnp_disable_downloadstation_forwarding: true
+storage_qnap_upnp_disable_plex_dlna: true
+
+storage_qnap_smb_enabled: true
+storage_qnap_smb_port: "{{ infra_port_storage_smb_tcp | default('445') }}"
+storage_qnap_smb_min_protocol: "SMB2_02"
+storage_qnap_smb_max_protocol: "SMB3"
+storage_qnap_smb_ntlm_auth: "ntlmv2-only"
+storage_qnap_smb_server_signing: "required"
+storage_qnap_smb_server_encrypt: "desired"
+
+# NetBIOS is legacy discovery/name-service behavior. Modern SMB uses TCP 445
+# with DNS, explicit IPs, or Tailscale MagicDNS and does not require nmbd/139.
+storage_qnap_netbios_enabled: false
+storage_qnap_netbios_ports:
+  - 137
+  - 138
+  - 139
+
+# Qsync is QNAP's endpoint file-synchronization service. It is separate from
+# SMB file sharing and is not required for Tailscale-mediated access.
+storage_qnap_qsync_enabled: false
+storage_qnap_qsync_db_port: 23310
+
+# Keep the HTTPS QTS administration proxy, disable plaintext HTTP administration,
+# and disable the optional QTS Web Server service (ports 80/8081).
+storage_qnap_web_interface_enabled: true
+storage_qnap_web_interface_plaintext_enabled: false
+storage_qnap_web_server_enabled: false
+storage_qnap_web_interface_https_port: 443
+storage_qnap_web_disabled_ports:
+  - 80
+  - 8080
+  - 8081
+
+# DownloadStation showed no active peer connections and only old 2024 torrents;
+# disable it. Plex remains enabled because it is a plausible active media
+# workload, but its DLNA/UPnP discovery is disabled and validated.
+storage_qnap_downloadstation_enabled: false
+storage_qnap_plex_enabled: true
+
+# Qmiix Agent is QNAP's cloud/local workflow automation integration. It can
+# automate file/device actions and exposes local Python/gunicorn services.
+storage_qnap_qmiixagent_enabled: false
+storage_qnap_qmiixagent_ports:
+  - 9040
+  - 9041
+  - 9042
+
+# External USB plain-file snapshot backup. These snapshots use rsync hardlinks,
+# not a compressed or database-backed backup repository.
+storage_qnap_backup_enabled: false
+storage_qnap_backup_partition_uuid: ""
+storage_qnap_backup_mount_point: "/share/external/QNAP_BACKUP"
+storage_qnap_backup_state_dir: "/share/CACHEDEV1_DATA/.backup/qnap-external"
+storage_qnap_backup_snapshot_retention: 30
+storage_qnap_backup_schedule: "15 2 * * *"
+storage_qnap_backup_sources:
+  - { name: "homes", path: "/share/homes" }
+  - { name: "Public", path: "/share/Public" }
+  - { name: "Media", path: "/share/Media" }
+  - { name: "Multimedia", path: "/share/Multimedia" }
+  - { name: "Downloads", path: "/share/Downloads" }
+  - { name: "Web", path: "/share/Web" }
+storage_qnap_backup_exclude_patterns:
+  - "/.@__thumb/"
+  - "/.@__recycle/"
+  - "/.recycle/"
+  - "/.Trash/"
+  - "/.streams/"
+  - ".DS_Store"
+storage_qnap_backup_healthchecks_ping_url: ""
+storage_qnap_backup_ntfy_url: ""

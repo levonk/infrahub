@@ -1,0 +1,80 @@
+---
+# Deploy QNAP NAS Configuration Playbook
+# Location: shared/active/02-config/ansible/playbooks/deploy-qnap.yml
+#
+# Configures QNAP QTS appliances in the qnap_hosts inventory group. QTS is
+# not a normal Linux managed node (no dependable Python/systemd/package
+# manager), so the storage-qnap role uses raw shell operations throughout.
+#
+# What this enforces:
+#   - operator SSH public key in /root/.ssh/authorized_keys for admin
+#   - SSH key-only authentication, prohibit-password root login, and post-quantum-preferred KEX
+#   - official Tailscale QPKG installed/upgraded with SHA256 verification
+#   - Tailscale QPKG enabled at boot and running
+#   - non-interactive Tailscale auth using a tagged/pre-approved vault auth key
+#   - Tailscale hostname and conservative DNS/route preferences
+#   - SMB protocol bounds: minimum SMB2_02, maximum SMB3 (includes 3.1/3.1.1)
+#   - SMB authentication policy: NTLMv2-only, required signing, desired encryption
+#   - NFS disabled when storage_qnap_nfs_enabled is false
+#   - ProxyServer/Squid/c-icap disabled when storage_qnap_proxyserver_enabled is false
+#   - CloudLink/myQNAPcloud disabled when storage_qnap_cloudlink_enabled is false
+#   - WebDAV disabled when storage_qnap_webdav_enabled is false
+#   - VirtualHere disabled when storage_qnap_virtualhere_enabled is false
+#   - Syncthing GUI bound to a non-wildcard address when lockdown is enabled
+#   - UPnP discovery/port-forwarding disabled when storage_qnap_upnp_enabled is false
+#   - NetBIOS/nmbd and SMB TCP 139 disabled when storage_qnap_netbios_enabled is false
+#   - Qsync endpoint synchronization disabled when storage_qnap_qsync_enabled is false
+#
+# Usage:
+#   ansible-playbook \
+#     -i levonk/active/02-config/ansible/inventories/localnet.yml \
+#     shared/active/02-config/ansible/playbooks/deploy-qnap.yml \
+#     --vault-password-file ~/.ansible/vault_password \
+#     --limit qnap01
+
+- name: "Configure QNAP NAS devices"
+  hosts: qnap_hosts
+  gather_facts: false
+  become: false
+
+  vars:
+    storage_qnap_smb_port: "{{ infra_port_storage_smb_tcp }}"
+
+  pre_tasks:
+    - name: "Load shared infrastructure variable schemas"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+        - networks.yml
+        - domains.yml
+        - modes.yml
+        - timing.yml
+      tags: ["always"]
+
+    - name: "Load client infrastructure overrides (levonk)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+        - networks.yml
+        - domains.yml
+        - storage.yml
+      tags: ["always"]
+
+    - name: "Report target"
+      ansible.builtin.debug:
+        msg: |
+          ========================================
+          Deploy QNAP NAS configuration
+          ========================================
+          Host: {{ inventory_hostname }}
+          Ansible Host: {{ ansible_host }}
+          Tailscale hostname: {{ storage_qnap_tailscale_hostname }}
+          SMB protocols: {{ storage_qnap_smb_min_protocol }}..{{ storage_qnap_smb_max_protocol }}
+          ========================================
+      tags: ["always", "info"]
+
+  roles:
+    - role: storage-qnap
+      tags: ["qnap", "storage", "tailscale", "smb"]

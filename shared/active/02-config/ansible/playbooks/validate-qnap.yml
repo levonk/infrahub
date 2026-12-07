@@ -1,0 +1,649 @@
+---
+# Validate QNAP NAS Deployment Playbook
+# Location: shared/active/02-config/ansible/playbooks/validate-qnap.yml
+#
+# Read-only post-deployment checks for QNAP QTS appliances. Uses raw shell
+# because QTS does not provide a dependable Python interpreter.
+#
+# Usage:
+#   ansible-playbook \
+#     -i levonk/active/02-config/ansible/inventories/localnet.yml \
+#     shared/active/02-config/ansible/playbooks/validate-qnap.yml \
+#     --vault-password-file ~/.ansible/vault_password \
+#     --limit qnap01
+
+- name: "Validate QNAP NAS devices"
+  hosts: qnap_hosts
+  gather_facts: false
+  become: false
+
+  vars:
+    validation_results: []
+    storage_qnap_smb_port: "{{ infra_port_storage_smb_tcp }}"
+
+  pre_tasks:
+    - name: "Load shared infrastructure variable schemas"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+      tags: ["always"]
+
+    - name: "Load client infrastructure overrides (levonk)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+      tags: ["always"]
+
+  tasks:
+    - name: "Check Tailscale QPKG installation state"
+      ansible.builtin.raw: |
+        version="$(/sbin/getcfg Tailscale Version -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        enable="$(/sbin/getcfg Tailscale Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        root="$(/sbin/getcfg Tailscale Install_Path -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        echo "version=${version}"
+        echo "enable=${enable}"
+        echo "install_path=${root}"
+        [ -n "${version}" ] && [ "${enable}" = "TRUE" ] && [ -x "${root}/tailscale" ]
+      register: qnap_val_qpkg
+      changed_when: false
+      failed_when: false
+      tags: ["validate", "qnap", "tailscale"]
+
+    - name: "Record QPKG check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Tailscale QPKG installed+enabled', 'ok': (qnap_val_qpkg.rc | default(1)) == 0}] }}"
+      tags: ["validate", "qnap", "tailscale"]
+
+    - name: "Check tailscaled process"
+      ansible.builtin.raw: |
+        if [ -e /tmp/tailscale/tailscaled.pid ]; then
+          pid="$(cat /tmp/tailscale/tailscaled.pid 2>/dev/null || true)"
+          [ -n "${pid}" ] && [ -d "/proc/${pid}" ]
+        else
+          pgrep tailscaled >/dev/null 2>&1 || ps 2>/dev/null | grep '[t]ailscaled' >/dev/null 2>&1
+        fi
+      register: qnap_val_process
+      changed_when: false
+      failed_when: false
+      tags: ["validate", "qnap", "tailscale"]
+
+    - name: "Record process check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'tailscaled process running', 'ok': (qnap_val_process.rc | default(1)) == 0}] }}"
+      tags: ["validate", "qnap", "tailscale"]
+
+    - name: "Read Tailscale backend state"
+      ansible.builtin.raw: |
+        root="$(/sbin/getcfg Tailscale Install_Path -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        ts="${root}/tailscale"
+        sock="{{ storage_qnap_tailscale_socket | default('/tmp/tailscale/tailscaled.sock') }}"
+        json="$(${ts} --socket=${sock} status --json 2>/dev/null || true)"
+        if printf '%s' "${json}" | grep -Eq '"BackendState"[[:space:]]*:[[:space:]]*"Running"'; then
+          echo "backend=Running"
+          backend_rc=0
+        else
+          echo "backend=not-running"
+          backend_rc=1
+        fi
+        self_json="$(printf '%s' "${json}" | sed -n '/"Self"[[:space:]]*:/,/"Health"[[:space:]]*:/p')"
+        required_tag="{{ storage_qnap_tailscale_required_tag | default('') }}"
+        if [ -n "${required_tag}" ]; then
+          printf '%s' "${self_json}" | grep -Fq "\"${required_tag}\"" && tagged=yes || tagged=no
+        else
+          printf '%s' "${self_json}" | grep -Eq '"Tags"[[:space:]]*:[[:space:]]*\[[[:space:]]*"tag:' && tagged=yes || tagged=no
+        fi
+        if [ "${tagged}" = "yes" ]; then
+          echo "tagged=yes"
+        else
+          echo "tagged=no"
+        fi
+        echo "tailscale_ipv4=$(${ts} --socket=${sock} ip -4 2>/dev/null | head -n 1)"
+        echo "status_begin"
+        ${ts} --socket=${sock} status 2>&1 || true
+        echo "status_end"
+        exit "${backend_rc}"
+      register: qnap_val_tailscale
+      changed_when: false
+      failed_when: false
+      tags: ["validate", "qnap", "tailscale"]
+
+    - name: "Record Tailscale backend check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Tailscale backend Running', 'ok': (qnap_val_tailscale.rc | default(1)) == 0}] }}"
+      tags: ["validate", "qnap", "tailscale"]
+
+    - name: "Record tagged-node check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Tailscale node is tagged (non-expiring identity)', 'ok': 'tagged=yes' in qnap_val_tailscale.stdout}] }}"
+      when: storage_qnap_tailscale_require_tagged_node | bool
+      tags: ["validate", "qnap", "tailscale"]
+
+    - name: "Check SSH authorized key state"
+      ansible.builtin.raw: |
+        test -f /root/.ssh/authorized_keys && test "$(stat -c '%a' /root/.ssh/authorized_keys 2>/dev/null || echo 600)" = "600"
+      register: qnap_val_ssh_keys
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_admin_ssh_public_keys | length > 0
+      tags: ["validate", "qnap", "ssh"]
+
+    - name: "Record SSH key check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'admin authorized_keys present with mode 600', 'ok': (qnap_val_ssh_keys.rc | default(1)) == 0}] }}"
+      when: storage_qnap_admin_ssh_public_keys | length > 0
+      tags: ["validate", "qnap", "ssh"]
+
+    - name: "Check SSH authentication and cryptographic hardening"
+      ansible.builtin.raw: |
+        conf="/etc/config/ssh/sshd_config"
+        sshd_value() {
+          /usr/sbin/sshd -T -f "${conf}" 2>/dev/null | awk -v key="$1" 'tolower($1)==key { print $2; exit }'
+        }
+        permit="$(sshd_value permitrootlogin)"
+        password="$(sshd_value passwordauthentication)"
+        kbd="$(sshd_value kbdinteractiveauthentication)"
+        kex="$(sshd_value kexalgorithms)"
+        hostkey="$(sshd_value hostkeyalgorithms)"
+        pubkey="$(sshd_value pubkeyacceptedalgorithms)"
+        echo "permitrootlogin=${permit}"
+        echo "passwordauthentication=${password}"
+        echo "kbdinteractiveauthentication=${kbd}"
+        echo "kexalgorithms=${kex}"
+        echo "hostkeyalgorithms=${hostkey}"
+        echo "pubkeyacceptedalgorithms=${pubkey}"
+        [ "${permit}" = "{{ storage_qnap_ssh_permit_root_login }}" ] && \
+          [ "${password}" = "{{ storage_qnap_ssh_password_authentication }}" ] && \
+          [ "${kbd}" = "{{ storage_qnap_ssh_kbd_interactive_authentication }}" ] && \
+          [ "${kex}" = "{{ storage_qnap_ssh_kex_algorithms }}" ] && \
+          [ "${hostkey}" = "{{ storage_qnap_ssh_hostkey_algorithms }}" ] && \
+          [ "${pubkey}" = "{{ storage_qnap_ssh_pubkey_accepted_algorithms }}" ]
+      register: qnap_val_ssh_hardening
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_ssh_hardening_enabled | default(false) | bool
+      tags: ["validate", "qnap", "ssh"]
+
+    - name: "Record SSH hardening check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'SSH key-only authentication and post-quantum-preferred cryptography enforced', 'ok': (qnap_val_ssh_hardening.rc | default(1)) == 0}] }}"
+      when: storage_qnap_ssh_hardening_enabled | default(false) | bool
+      tags: ["validate", "qnap", "ssh"]
+
+    - name: "Check NFS disabled state"
+      ansible.builtin.raw: |
+        enabled="$(/sbin/getcfg NFS Enable_NFS -u -d FALSE 2>/dev/null || true)"
+        listeners="$(netstat -ln 2>/dev/null | grep -E ':(111|2049)[[:space:]]' || true)"
+        exports="$(exportfs 2>/dev/null | sed -n '/^\//p' || true)"
+        procs=""
+        for proc in rpc.mountd rpc.statd rpc.rquotad rpc.idmapd nfsd_logd; do
+          pids="$(pidof "${proc}" 2>/dev/null || true)"
+          if [ -n "${pids}" ]; then
+            procs="${procs}${proc}:${pids} "
+          fi
+        done
+        echo "enabled=${enabled}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        echo "exports=$(printf '%s' "${exports}" | tr '\n' ' ')"
+        echo "processes=${procs}"
+        [ "${enabled}" = "FALSE" ] && [ -z "${listeners}" ] && [ -z "${exports}" ] && [ -z "${procs}" ]
+      register: qnap_val_nfs_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_nfs_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "nfs"]
+
+    - name: "Record NFS disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'NFS service, exports, and RPC listeners disabled', 'ok': (qnap_val_nfs_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_nfs_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "nfs"]
+
+    - name: "Check ProxyServer disabled state"
+      ansible.builtin.raw: |
+        enabled="$(/sbin/getcfg ProxyServer Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        listeners="$(netstat -ln 2>/dev/null | grep -E ':(3128|1344)[[:space:]]' || true)"
+        procs=""
+        for proc in squid c-icap; do
+          pids="$(pidof "${proc}" 2>/dev/null || true)"
+          if [ -n "${pids}" ]; then
+            procs="${procs}${proc}:${pids} "
+          fi
+        done
+        echo "enabled=${enabled}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        echo "processes=${procs}"
+        [ "${enabled}" = "FALSE" ] && [ -z "${listeners}" ] && [ -z "${procs}" ]
+      register: qnap_val_proxyserver_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_proxyserver_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "proxy", "squid"]
+
+    - name: "Record ProxyServer disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'ProxyServer Squid and c-icap disabled', 'ok': (qnap_val_proxyserver_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_proxyserver_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "proxy", "squid"]
+
+    - name: "Check CloudLink disabled state"
+      ansible.builtin.raw: |
+        enabled="$(/sbin/getcfg CloudLink Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        procs="$(ps w 2>/dev/null | grep -E '[C]loudLink/bin/(tunnelagent|p2pagent)|[t]unnel_agent_daemon\.sh' || true)"
+        echo "enabled=${enabled}"
+        echo "processes=$(printf '%s' "${procs}" | tr '\n' ' ')"
+        [ "${enabled}" = "FALSE" ] && [ -z "${procs}" ]
+      register: qnap_val_cloudlink_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_cloudlink_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "cloudlink", "myqnapcloud"]
+
+    - name: "Record CloudLink disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'CloudLink/myQNAPcloud tunneling disabled', 'ok': (qnap_val_cloudlink_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_cloudlink_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "cloudlink", "myqnapcloud"]
+
+    - name: "Check WebDAV disabled state"
+      ansible.builtin.raw: |
+        enabled="$(/sbin/getcfg QWEB Enable_WebDAV -d 0 2>/dev/null || true)"
+        listeners=""
+        for port in {{ storage_qnap_webdav_ports | default([5000, 5001]) | join(' ') }}; do
+          match="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+          if [ -n "${match}" ]; then
+            listeners="${listeners}${match} "
+          fi
+        done
+        procs="$(pidof apache-dav 2>/dev/null || true)"
+        echo "enabled=${enabled}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        echo "processes=$(printf '%s' "${procs}" | tr '\n' ' ')"
+        [ "${enabled}" = "0" ] && [ -z "${listeners}" ] && [ -z "${procs}" ]
+      register: qnap_val_webdav_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_webdav_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "webdav"]
+
+    - name: "Record WebDAV disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'WebDAV service and listeners disabled', 'ok': (qnap_val_webdav_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_webdav_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "webdav"]
+
+    - name: "Check VirtualHere disabled state"
+      ansible.builtin.raw: |
+        port="{{ storage_qnap_virtualhere_port | default('7575') }}"
+        enabled="$(/sbin/getcfg VirtualHere Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        listeners="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+        procs="$(ps w 2>/dev/null | grep -E '[v]husbd' || true)"
+        echo "enabled=${enabled}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        echo "processes=$(printf '%s' "${procs}" | tr '\n' ' ')"
+        [ "${enabled}" = "FALSE" ] && [ -z "${listeners}" ] && [ -z "${procs}" ]
+      register: qnap_val_virtualhere_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_virtualhere_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "virtualhere"]
+
+    - name: "Record VirtualHere disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'VirtualHere service and listener disabled', 'ok': (qnap_val_virtualhere_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_virtualhere_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "virtualhere"]
+
+    - name: "Check UPnP disabled state"
+      ansible.builtin.raw: |
+        enabled="$(/sbin/getcfg "UPnP Service" Enable -u -d FALSE 2>/dev/null || true)"
+        listeners=""
+        for port in {{ storage_qnap_upnp_ports | default([1900]) | join(' ') }}; do
+          match="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+          if [ -n "${match}" ]; then
+            listeners="${listeners}${match} "
+          fi
+        done
+        daemon_state="stop"
+        grep -q "= upnpcd, start," /etc/daemon_mgr.conf 2>/dev/null && daemon_state="start"
+        procs=""
+        for proc in upnpcd upnpd; do
+          found="$(pidof "${proc}" 2>/dev/null || true)"
+          if [ -n "${found}" ]; then
+            procs="${procs}${proc}:${found} "
+          fi
+        done
+        echo "enabled=${enabled}"
+        echo "daemon_state=${daemon_state}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        echo "processes=${procs}"
+        [ "${enabled}" = "FALSE" ] && [ "${daemon_state}" = "stop" ] && [ -z "${listeners}" ] && [ -z "${procs}" ]
+      register: qnap_val_upnp_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_upnp_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "upnp"]
+
+    - name: "Record UPnP disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'UPnP service and listeners disabled', 'ok': (qnap_val_upnp_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_upnp_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "upnp"]
+
+    - name: "Check Syncthing GUI bind lockdown"
+      ansible.builtin.raw: |
+        bind="{{ storage_qnap_syncthing_gui_bind_address | default('127.0.0.1') }}"
+        port="{{ storage_qnap_syncthing_gui_port | default('8384') }}"
+        desired_arg="-gui-address=${bind}:${port}"
+        wildcard_arg="-gui-address=0.0.0.0:${port}"
+        desiredproc=0
+        wildcardproc=0
+        running=0
+        for pid in $(pidof syncthing 2>/dev/null || true); do
+          running=1
+          cmdline="$(tr '\0' ' ' <"/proc/${pid}/cmdline" 2>/dev/null || true)"
+          case "${cmdline}" in
+            *"${wildcard_arg}"*) wildcardproc=1 ;;
+          esac
+          case "${cmdline}" in
+            *"${desired_arg}"*) desiredproc=1 ;;
+          esac
+        done
+        listeners="$(netstat -ltn 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+        desired_lines="$(printf '%s\n' "${listeners}" | grep -F "${bind}:${port}" || true)"
+        other_lines="$(printf '%s\n' "${listeners}" | grep -vF "${bind}:${port}" || true)"
+        echo "running=${running}"
+        echo "desired_process=${desiredproc}"
+        echo "wildcard_process=${wildcardproc}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        [ "${running}" -eq 1 ] && [ "${desiredproc}" -eq 1 ] && [ "${wildcardproc}" -eq 0 ] && [ -n "${desired_lines}" ] && [ -z "${other_lines}" ]
+      register: qnap_val_syncthing_gui_lockdown
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_syncthing_gui_lockdown_enabled | default(false) | bool
+      tags: ["validate", "qnap", "syncthing"]
+
+    - name: "Record Syncthing GUI lockdown check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Syncthing GUI bound to loopback only', 'ok': (qnap_val_syncthing_gui_lockdown.rc | default(1)) == 0}] }}"
+      when: storage_qnap_syncthing_gui_lockdown_enabled | default(false) | bool
+      tags: ["validate", "qnap", "syncthing"]
+
+    - name: "Check NetBIOS disabled state"
+      ansible.builtin.raw: |
+        ports="$(/usr/bin/testparm -v -s /etc/config/smb.conf 2>/dev/null | sed -n 's/^[[:space:]]*smb ports = //p' | head -n 1)"
+        daemon_state="stop"
+        grep -q "= nmbd, start," /etc/daemon_mgr.conf 2>/dev/null && daemon_state="start"
+        listeners=""
+        for port in {{ storage_qnap_netbios_ports | default([137, 138, 139]) | join(' ') }}; do
+          match="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+          [ -n "${match}" ] && listeners="${listeners}${match} "
+        done
+        procs="$(pidof nmbd 2>/dev/null || true)"
+        echo "smb_ports=${ports}"
+        echo "daemon_state=${daemon_state}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        echo "processes=${procs}"
+        [ "${ports}" = "445" ] && [ "${daemon_state}" = "stop" ] && [ -z "${listeners}" ] && [ -z "${procs}" ]
+      register: qnap_val_netbios_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_netbios_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "netbios"]
+
+    - name: "Record NetBIOS disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'NetBIOS and SMB TCP 139 disabled', 'ok': (qnap_val_netbios_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_netbios_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "netbios"]
+
+    - name: "Check Qsync disabled state"
+      ansible.builtin.raw: |
+        enabled="$(/sbin/getcfg QsyncServer Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        daemon_state=""
+        for proc in qsyncsrv_dbm qsyncsrv_man qsyncsrv_metad; do
+          grep -q "= ${proc}, start," /etc/daemon_mgr.conf 2>/dev/null && daemon_state="${daemon_state}${proc} "
+        done
+        procs=""
+        for proc in qsyncsrv_dbm qsyncsrv_man qsyncsrv_metad qsyncsrvd qsyncsrv_monitor; do
+          found="$(pidof "${proc}" 2>/dev/null || true)"
+          [ -n "${found}" ] && procs="${procs}${proc}:${found} "
+        done
+        qbox="$(ps w 2>/dev/null | grep 'mariadb/bin/mysqld' | grep qbox | grep -v grep || true)"
+        db_listener="$(netstat -ln 2>/dev/null | grep -E ":{{ storage_qnap_qsync_db_port | default(23310) }}[[:space:]]" || true)"
+        echo "enabled=${enabled}"
+        echo "daemon_state=${daemon_state}"
+        echo "processes=${procs}"
+        echo "qbox_db=$(printf '%s' "${qbox}" | tr '\n' ' ')"
+        echo "db_listener=${db_listener}"
+        [ "${enabled}" = "FALSE" ] && [ -z "${daemon_state}" ] && [ -z "${procs}" ] && [ -z "${qbox}" ] && [ -z "${db_listener}" ]
+      register: qnap_val_qsync_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_qsync_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "qsync"]
+
+    - name: "Record Qsync disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Qsync service and database disabled', 'ok': (qnap_val_qsync_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_qsync_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "qsync"]
+
+    - name: "Check QTS web exposure restriction"
+      ansible.builtin.raw: |
+        disabled="$(netstat -ln 2>/dev/null | grep -E ':(80|8080|8081)[[:space:]]' || true)"
+        https="$(netstat -ln 2>/dev/null | grep -E ':{{ storage_qnap_web_interface_https_port | default(443) }}[[:space:]]' || true)"
+        qweb="$(/sbin/getcfg QWEB Enable -u -d 0 2>/dev/null || true)"
+        proxy_state="stop"
+        grep -q "= apache_proxy, start," /etc/daemon_mgr.conf 2>/dev/null && proxy_state="start"
+        echo "qweb_enable=${qweb}"
+        echo "plaintext_proxy_state=${proxy_state}"
+        echo "disabled_listeners=$(printf '%s' "${disabled}" | tr '\n' ' ')"
+        echo "https_listener=$(printf '%s' "${https}" | tr '\n' ' ')"
+        [ "${qweb}" = "0" ] && [ "${proxy_state}" = "stop" ] && [ -z "${disabled}" ] && [ -n "${https}" ]
+      register: qnap_val_web_restricted
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_web_interface_enabled | default(true) | bool and not (storage_qnap_web_interface_plaintext_enabled | default(false) | bool) and not (storage_qnap_web_server_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "web"]
+
+    - name: "Record QTS web exposure check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'QTS web interface HTTPS-only and optional web server disabled', 'ok': (qnap_val_web_restricted.rc | default(1)) == 0}] }}"
+      when: storage_qnap_web_interface_enabled | default(true) | bool and not (storage_qnap_web_interface_plaintext_enabled | default(false) | bool) and not (storage_qnap_web_server_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "web"]
+
+    - name: "Check DownloadStation disabled state"
+      ansible.builtin.raw: |
+        enabled="$(/sbin/getcfg DownloadStation Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        bt_enabled="$(/sbin/getcfg BTDownload Enable -u -d FALSE 2>/dev/null || true)"
+        daemon_state="stop"
+        grep -q "= dsd, start," /etc/daemon_mgr.conf 2>/dev/null && daemon_state="start"
+        procs="$(pidof dsd 2>/dev/null || true)"
+        listeners=""
+        port=6881
+        while [ "${port}" -le 6889 ]; do
+          match="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+          [ -n "${match}" ] && listeners="${listeners}${match} "
+          port=$((port + 1))
+        done
+        echo "enabled=${enabled}"
+        echo "bt_enabled=${bt_enabled}"
+        echo "daemon_state=${daemon_state}"
+        echo "processes=${procs}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        [ "${enabled}" = "FALSE" ] && [ "${bt_enabled}" = "FALSE" ] && [ "${daemon_state}" = "stop" ] && [ -z "${procs}" ] && [ -z "${listeners}" ]
+      register: qnap_val_downloadstation_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_downloadstation_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "downloadstation"]
+
+    - name: "Record DownloadStation disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'DownloadStation and BitTorrent listeners disabled', 'ok': (qnap_val_downloadstation_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_downloadstation_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "downloadstation"]
+
+    - name: "Check Plex DLNA hardening"
+      ansible.builtin.raw: |
+        prefs="$(/sbin/getcfg -f /etc/config/qpkg.conf PlexMediaServer Install_Path -d "" 2>/dev/null)/Library/Plex Media Server/Preferences.xml"
+        enabled="$(/sbin/getcfg PlexMediaServer Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        dlna_pref="missing"
+        [ -f "${prefs}" ] && grep -q 'DlnaEnabled="0"' "${prefs}" 2>/dev/null && dlna_pref="disabled"
+        dlna_procs="$(pidof 'Plex DLNA Server' 2>/dev/null || true)"
+        dlna_listeners="$(netstat -ln 2>/dev/null | grep -E ':(1900|32469)[[:space:]]' || true)"
+        echo "plex_enabled=${enabled}"
+        echo "dlna_pref=${dlna_pref}"
+        echo "dlna_processes=${dlna_procs}"
+        echo "dlna_listeners=$(printf '%s' "${dlna_listeners}" | tr '\n' ' ')"
+        [ "${enabled}" = "TRUE" ] && [ "${dlna_pref}" = "disabled" ] && [ -z "${dlna_procs}" ] && [ -z "${dlna_listeners}" ]
+      register: qnap_val_plex_hardened
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_plex_enabled | default(true) | bool
+      tags: ["validate", "qnap", "plex"]
+
+    - name: "Record Plex hardening check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Plex enabled with DLNA/UPnP discovery disabled', 'ok': (qnap_val_plex_hardened.rc | default(1)) == 0}] }}"
+      when: storage_qnap_plex_enabled | default(true) | bool
+      tags: ["validate", "qnap", "plex"]
+
+    - name: "Check Qmiix Agent disabled state"
+      ansible.builtin.raw: |
+        enabled="$(/sbin/getcfg qmiixagent Enable -u -d FALSE -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        qpat="qmiix""agent"
+        procs=""
+        for proc_dir in /proc/[0-9]*; do
+          pid="${proc_dir#/proc/}"
+          cmdline="$(tr '\0' ' ' <"${proc_dir}/cmdline" 2>/dev/null || true)"
+          case "${cmdline}" in
+            *"/${qpat}/"*) procs="${procs}${pid} " ;;
+          esac
+        done
+        listeners=""
+        for port in {{ storage_qnap_qmiixagent_ports | default([9040, 9041, 9042]) | join(' ') }}; do
+          match="$(netstat -ln 2>/dev/null | grep -E ":${port}[[:space:]]" || true)"
+          [ -n "${match}" ] && listeners="${listeners}${match} "
+        done
+        echo "enabled=${enabled}"
+        echo "processes=${procs}"
+        echo "listeners=$(printf '%s' "${listeners}" | tr '\n' ' ')"
+        [ "${enabled}" = "FALSE" ] && [ -z "${procs}" ] && [ -z "${listeners}" ]
+      register: qnap_val_qmiixagent_disabled
+      changed_when: false
+      failed_when: false
+      when: not (storage_qnap_qmiixagent_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "qmiixagent"]
+
+    - name: "Record Qmiix Agent disabled check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Qmiix Agent processes and listeners disabled', 'ok': (qnap_val_qmiixagent_disabled.rc | default(1)) == 0}] }}"
+      when: not (storage_qnap_qmiixagent_enabled | default(false) | bool)
+      tags: ["validate", "qnap", "qmiixagent"]
+
+    - name: "Check external backup automation installation"
+      ansible.builtin.raw: |
+        script="{{ storage_qnap_backup_state_dir }}/bin/run-qnap-backup.sh"
+        missing_sources=""
+        {% for item in storage_qnap_backup_sources %}
+        [ -d "{{ item.path }}" ] || missing_sources="${missing_sources}{{ item.path }} "
+        {% endfor %}
+        cron_active="$(crontab -l 2>/dev/null | grep -F 'infrahub-qnap-external-backup' || true)"
+        script_ok=no
+        [ -x "${script}" ] && sh -n "${script}" 2>/dev/null && script_ok=yes
+        echo "script_ok=${script_ok}"
+        echo "cron_active=$(printf '%s' "${cron_active}" | tr '\n' ' ')"
+        echo "missing_sources=${missing_sources}"
+        echo "retention={{ storage_qnap_backup_snapshot_retention }}"
+        [ "${script_ok}" = "yes" ] && [ -n "${cron_active}" ] && [ -z "${missing_sources}" ]
+      register: qnap_val_backup_automation
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_backup_enabled | default(false) | bool
+      tags: ["validate", "qnap", "backup"]
+
+    - name: "Record external backup automation check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'External plain-snapshot backup automation installed and scheduled', 'ok': (qnap_val_backup_automation.rc | default(1)) == 0}] }}"
+      when: storage_qnap_backup_enabled | default(false) | bool
+      tags: ["validate", "qnap", "backup"]
+
+    - name: "Check SMB protocol configuration"
+      ansible.builtin.raw: |
+        effective_protocol() {
+          testparm -v -s /etc/config/smb.conf 2>/dev/null | sed -n "s/^[[:space:]]*$1 = //p" | head -n 1
+        }
+        mincur="$(effective_protocol 'server min protocol')"
+        maxcur="$(effective_protocol 'server max protocol')"
+        ntlm="$(effective_protocol 'ntlm auth')"
+        signing="$(effective_protocol 'server signing')"
+        encrypt="$(effective_protocol 'server smb encrypt')"
+        echo "min_protocol=${mincur}"
+        echo "max_protocol=${maxcur}"
+        echo "ntlm_auth=${ntlm}"
+        echo "server_signing=${signing}"
+        echo "server_smb_encrypt=${encrypt}"
+        [ "${mincur}" = "{{ storage_qnap_smb_min_protocol }}" ] && \
+          [ "${maxcur}" = "{{ storage_qnap_smb_max_protocol }}" ] && \
+          [ "${ntlm}" = "{{ storage_qnap_smb_ntlm_auth }}" ] && \
+          [ "${signing}" = "{{ storage_qnap_smb_server_signing }}" ] && \
+          [ "${encrypt}" = "{{ storage_qnap_smb_server_encrypt }}" ]
+      register: qnap_val_smb_config
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_smb_enabled | bool
+      tags: ["validate", "qnap", "smb"]
+
+    - name: "Record SMB config check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'SMB protocol and authentication policy enforced', 'ok': (qnap_val_smb_config.rc | default(1)) == 0}] }}"
+      when: storage_qnap_smb_enabled | bool
+      tags: ["validate", "qnap", "smb"]
+
+    - name: "Check SMB listener"
+      ansible.builtin.raw: |
+        smbport="{{ storage_qnap_smb_port | default('445') }}"
+        netstat -ltn 2>/dev/null | grep -E "(^|[[:space:]])(0\.0\.0\.0|\[::\]|::):${smbport}[[:space:]]" >/dev/null 2>&1 ||
+        netstat -ltn 2>/dev/null | grep -E "[[:space:]][^[:space:]]*:${smbport}[[:space:]]" >/dev/null 2>&1
+      register: qnap_val_smb_listener
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_smb_enabled | bool
+      tags: ["validate", "qnap", "smb"]
+
+    - name: "Record SMB listener check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'SMB service listening on configured TCP port', 'ok': (qnap_val_smb_listener.rc | default(1)) == 0}] }}"
+      when: storage_qnap_smb_enabled | bool
+      tags: ["validate", "qnap", "smb"]
+
+    - name: "Validation summary"
+      ansible.builtin.debug:
+        msg: |
+          ========================================
+          QNAP validation — {{ inventory_hostname }}
+          ========================================
+          {% for r in validation_results %}
+          {{ 'PASS' if r.ok else 'FAIL' }}  {{ r.check }}
+          {% endfor %}
+
+          QPKG: {{ qnap_val_qpkg.stdout | default('unavailable') }}
+          Tailscale: {{ qnap_val_tailscale.stdout | default('unavailable') }}
+          SMB config: {{ qnap_val_smb_config.stdout | default('unavailable') }}
+          ========================================
+      tags: ["validate", "qnap"]
+
+    - name: "Collect failed validation checks"
+      ansible.builtin.set_fact:
+        failed_validation_results: "{{ validation_results | selectattr('ok', 'equalto', false) | list }}"
+      tags: ["validate", "qnap"]
+
+    - name: "Fail when any QNAP validation check failed"
+      ansible.builtin.assert:
+        that:
+          - failed_validation_results | length == 0
+        fail_msg: "QNAP validation failed: {{ failed_validation_results | map(attribute='check') | join(', ') }}"
+      tags: ["validate", "qnap"]

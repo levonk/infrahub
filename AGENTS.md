@@ -1350,3 +1350,4 @@ Profiles are expressed as group membership in the client's inventory, not as pla
 - **ansible-lint**: [`internal-docs/troubleshooting/ansible-lint.md`](internal-docs/troubleshooting/ansible-lint.md) — role naming convention, yamllint config crashes, pre-existing violations, skip_list rules
 - **Windows development**: [`internal-docs/windows-development.md`](internal-docs/windows-development.md) — Windows module gaps (no `win_blockinfile`), cross-platform role patterns, OS family branching
 - **Ansible subdirectory guide**: [`shared/active/02-config/ansible/AGENTS.md`](shared/active/02-config/ansible/AGENTS.md) — playbook-to-inventory mapping, role naming, container module parameters, DNS architecture
+- **QNAP external backup runbook**: [`shared/active/02-config/ansible/roles/storage-qnap/README.md`](shared/active/02-config/ansible/roles/storage-qnap/README.md) — Ansible-managed plain-file snapshot backup rules, power safety, monitoring, and restore guidance

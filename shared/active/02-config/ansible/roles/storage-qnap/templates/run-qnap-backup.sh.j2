@@ -1,0 +1,278 @@
+#!/bin/sh
+
+# QNAP external-disk plain-file snapshot backup.
+# Every completed snapshot is an ordinary browsable filesystem tree. Unchanged
+# files are hard-linked against the prior snapshot; no backup database or
+# proprietary archive format is required for restore.
+
+EXPECTED_UUID='{{ storage_qnap_backup_partition_uuid }}'
+PREFERRED_MOUNT='{{ storage_qnap_backup_mount_point }}'
+STATE_DIR='{{ storage_qnap_backup_state_dir }}'
+RETENTION='{{ storage_qnap_backup_snapshot_retention }}'
+SOURCES='{% for item in storage_qnap_backup_sources %}{{ item.name }}:{{ item.path }}{{ " " if not loop.last }}{% endfor %}'
+EXCLUDES='{{ storage_qnap_backup_exclude_patterns | join(" ") }}'
+HEALTHCHECKS_URL='{{ storage_qnap_backup_healthchecks_ping_url | default("") }}'
+NTFY_URL='{{ storage_qnap_backup_ntfy_url | default("") }}'
+
+LOG_FILE="${STATE_DIR}/backup.log"
+STATUS_FILE="${STATE_DIR}/last-status.env"
+LOCK_DIR="${STATE_DIR}/run.lock"
+PART=''
+MOUNTPOINT=''
+SNAPSHOT=''
+RUN_STATUS='failure'
+RUN_MESSAGE='backup did not complete'
+RUN_RC=99
+
+mkdir -p "${STATE_DIR}"
+if [ -f "${LOG_FILE}" ]; then
+  cp "${LOG_FILE}" "${STATE_DIR}/backup.previous.log" 2>/dev/null || true
+fi
+: > "${LOG_FILE}"
+exec >>"${LOG_FILE}" 2>&1
+
+echo "=== qnap external backup started: $(date -u '+%Y-%m-%dT%H:%M:%SZ') ==="
+
+write_status() {
+  now_epoch="$(date +%s)"
+  now_utc="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  {
+    echo "status=${RUN_STATUS}"
+    echo "ended_epoch=${now_epoch}"
+    echo "ended_utc=${now_utc}"
+    echo "snapshot=${SNAPSHOT}"
+    echo "message=${RUN_MESSAGE}"
+    echo "mountpoint=${MOUNTPOINT}"
+    echo "power_safe=yes"
+  } > "${STATUS_FILE}.tmp"
+  mv "${STATUS_FILE}.tmp" "${STATUS_FILE}"
+  if [ "${RUN_STATUS}" = 'success' ]; then
+    echo "${now_epoch}" > "${STATE_DIR}/last-success"
+  else
+    echo "${now_epoch}" > "${STATE_DIR}/last-failure"
+  fi
+}
+
+notify_result() {
+  if [ "${RUN_STATUS}" = 'success' ] && [ -n "${HEALTHCHECKS_URL}" ]; then
+    /sbin/curl -fsS -m 15 -o /dev/null "${HEALTHCHECKS_URL}" 2>/dev/null || \
+      echo 'WARNING: success dead-man ping failed'
+  fi
+  if [ "${RUN_STATUS}" != 'success' ]; then
+    qnap_host="$(hostname 2>/dev/null || echo qnap)"
+    /sbin/log_tool -a "QNAP external backup ${RUN_STATUS}: ${RUN_MESSAGE}" \
+      -t 2 -u admin -m "${qnap_host}" -N 'Infrahub Backup' >/dev/null 2>&1 || true
+  fi
+  if [ "${RUN_STATUS}" != 'success' ] && [ -n "${NTFY_URL}" ]; then
+    /sbin/curl -fsS -m 15 \
+      -H 'Title: QNAP external backup problem' \
+      -H 'Priority: high' \
+      -d "${RUN_STATUS}: ${RUN_MESSAGE}" \
+      "${NTFY_URL}" >/dev/null 2>&1 || \
+      echo 'WARNING: failure notification failed'
+  fi
+}
+
+finish() {
+  rc="$1"
+  status="$2"
+  message="$3"
+  RUN_RC="${rc}"
+  RUN_STATUS="${status}"
+  RUN_MESSAGE="${message}"
+  echo "finishing: rc=${rc} status=${status} message=${message}"
+  sync
+  if [ -n "${MOUNTPOINT}" ]; then
+    if umount "${MOUNTPOINT}" 2>/dev/null; then
+      echo "unmounted ${MOUNTPOINT}; external power may now be switched off"
+    else
+      echo "WARNING: failed to unmount ${MOUNTPOINT}; do not power off the disk"
+      RUN_STATUS='failure'
+      RUN_MESSAGE="backup completed but unmount failed; disk is not safe to power off"
+      [ "${RUN_RC}" -eq 0 ] && RUN_RC=30
+    fi
+  fi
+  write_status
+  notify_result
+  rm -rf "${LOCK_DIR}"
+  echo "=== qnap external backup finished: $(date -u '+%Y-%m-%dT%H:%M:%SZ') rc=${RUN_RC} ==="
+  exit "${RUN_RC}"
+}
+
+on_signal() {
+  finish 130 failure 'backup interrupted by signal'
+}
+
+trap on_signal INT TERM HUP
+
+acquire_lock() {
+  if mkdir "${LOCK_DIR}" 2>/dev/null; then
+    echo "$$" > "${LOCK_DIR}/pid"
+    return 0
+  fi
+  oldpid="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
+  if [ -n "${oldpid}" ] && [ -d "/proc/${oldpid}" ]; then
+    echo "another backup process is active: pid=${oldpid}"
+    exit 75
+  fi
+  echo "removing stale backup lock"
+  rm -rf "${LOCK_DIR}"
+  if mkdir "${LOCK_DIR}" 2>/dev/null; then
+    echo "$$" > "${LOCK_DIR}/pid"
+    return 0
+  fi
+  echo 'unable to acquire backup lock'
+  exit 75
+}
+
+find_backup_partition() {
+  for part in /dev/sd?[0-9]*; do
+    [ -b "${part}" ] || continue
+    uuid="$(/sbin/tune2fs -l "${part}" 2>/dev/null | awk '/^Filesystem UUID:/ {print $3; exit}')"
+    if [ "${uuid}" = "${EXPECTED_UUID}" ]; then
+      echo "${part}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+mountpoint_for_partition() {
+  awk -v dev="$1" '$1 == dev {print $2; exit}' /proc/mounts
+}
+
+is_mounted() {
+  awk -v mp="$1" '$2 == mp {found=1} END {exit(found ? 0 : 1)}' /proc/mounts
+}
+
+acquire_lock
+
+PART="$(find_backup_partition)"
+if [ -z "${PART}" ]; then
+  finish 20 unavailable 'backup disk is powered off, absent, or its ext4 UUID was not found'
+fi
+echo "backup partition: ${PART}"
+
+MOUNTPOINT="$(mountpoint_for_partition "${PART}")"
+if [ -n "${MOUNTPOINT}" ]; then
+  echo "using existing mount: ${MOUNTPOINT}"
+else
+  mkdir -p "${PREFERRED_MOUNT}"
+  if ! mount -t ext4 -o rw,noatime "${PART}" "${PREFERRED_MOUNT}"; then
+    finish 21 failure "unable to mount ${PART} on ${PREFERRED_MOUNT}"
+  fi
+  MOUNTPOINT="${PREFERRED_MOUNT}"
+  echo "mounted ${PART} on ${MOUNTPOINT}"
+fi
+
+if ! is_mounted "${MOUNTPOINT}"; then
+  finish 22 failure 'backup filesystem mount validation failed'
+fi
+
+avail_kib="$(df -k "${MOUNTPOINT}" 2>/dev/null | awk 'NR == 2 {print $4}')"
+case "${avail_kib}" in
+  ''|*[!0-9]*) avail_kib=0 ;;
+esac
+if [ "${avail_kib}" -lt 10485760 ]; then
+  finish 23 failure 'backup filesystem has less than 10GiB available'
+fi
+
+SNAP_ROOT="${MOUNTPOINT}/snapshots"
+mkdir -p "${SNAP_ROOT}"
+RUN_ID="$(date '+%Y%m%d-%H%M%S')"
+TMP_SNAPSHOT="${SNAP_ROOT}/.inprogress-${RUN_ID}"
+FINAL_SNAPSHOT="${SNAP_ROOT}/${RUN_ID}"
+mkdir -p "${TMP_SNAPSHOT}" || finish 24 failure 'unable to create temporary snapshot directory'
+
+LATEST_NAME="$(readlink "${SNAP_ROOT}/latest" 2>/dev/null || true)"
+LATEST_SNAPSHOT=''
+if [ -n "${LATEST_NAME}" ] && [ -d "${SNAP_ROOT}/${LATEST_NAME}" ]; then
+  LATEST_SNAPSHOT="${SNAP_ROOT}/${LATEST_NAME}"
+  echo "incremental reference snapshot: ${LATEST_SNAPSHOT}"
+else
+  echo 'no prior snapshot; performing initial full copy'
+fi
+
+for spec in ${SOURCES}; do
+  name="${spec%%:*}"
+  src="${spec#*:}"
+  dest="${TMP_SNAPSHOT}/${name}"
+  if [ ! -d "${src}" ]; then
+    finish 25 failure "required source share is missing: ${src}"
+  fi
+  if [ -z "$(ls -A "${src}" 2>/dev/null | head -n 1)" ]; then
+    finish 26 failure "required source share is empty or unreadable: ${src}"
+  fi
+  mkdir -p "${dest}" || finish 27 failure "unable to create snapshot source directory: ${dest}"
+
+  echo "--- backing up ${name}: ${src} ---"
+  # Rebuild positional arguments for this rsync invocation. POSIX sh has no arrays.
+  # shellcheck disable=SC2086
+  set -- -aHAXS --partial --stats
+  for ex in ${EXCLUDES}; do
+    set -- "$@" --exclude "${ex}"
+  done
+  if [ -n "${LATEST_SNAPSHOT}" ] && [ -d "${LATEST_SNAPSHOT}/${name}" ]; then
+    set -- "$@" --link-dest="${LATEST_SNAPSHOT}/${name}"
+  fi
+  rsync "$@" "${src}/" "${dest}/"
+  rsync_rc=$?
+  case "${rsync_rc}" in
+    0|24)
+      [ "${rsync_rc}" -eq 24 ] && echo "WARNING: some source files vanished during ${name}; continuing"
+      ;;
+    *)
+      finish 40 failure "rsync failed for ${name} with exit code ${rsync_rc}"
+      ;;
+  esac
+done
+
+if ! mv "${TMP_SNAPSHOT}" "${FINAL_SNAPSHOT}"; then
+  finish 41 failure 'unable to promote completed snapshot atomically'
+fi
+SNAPSHOT="${FINAL_SNAPSHOT}"
+ln -sfn "${RUN_ID}" "${SNAP_ROOT}/latest"
+echo "snapshot promoted: ${SNAPSHOT}"
+
+# Metadata-level verification: a dry-run mirror of every source against the
+# completed snapshot should produce no file-level differences. Full content
+# checks are intentionally not run daily because they would reread terabytes.
+for spec in ${SOURCES}; do
+  name="${spec%%:*}"
+  src="${spec#*:}"
+  verify_out="${STATE_DIR}/verify.${name}.$$"
+  # shellcheck disable=SC2086
+  set -- -aHAXS -n --delete --out-format='%n'
+  for ex in ${EXCLUDES}; do
+    set -- "$@" --exclude "${ex}"
+  done
+  rsync "$@" "${src}/" "${FINAL_SNAPSHOT}/${name}/" >"${verify_out}" 2>&1
+  verify_rc=$?
+  if [ "${verify_rc}" -ne 0 ] && [ "${verify_rc}" -ne 24 ]; then
+    sed -n '1,30p' "${verify_out}"
+    rm -f "${verify_out}"
+    finish 42 failure "verification rsync failed for ${name} with exit code ${verify_rc}"
+  fi
+  if [ -s "${verify_out}" ]; then
+    echo "verification differences for ${name}:"
+    sed -n '1,30p' "${verify_out}"
+    rm -f "${verify_out}"
+    finish 43 failure "post-backup metadata verification found differences for ${name}"
+  fi
+  rm -f "${verify_out}"
+  echo "verification passed for ${name}"
+done
+
+# Retention: retain the newest N complete snapshots. Hard-linked shared content
+# remains allocated until every snapshot referencing it is removed.
+snapshot_count=0
+for snap in $(cd "${SNAP_ROOT}" && ls -1 2>/dev/null | grep '^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]$' | sort -r); do
+  snapshot_count=$((snapshot_count + 1))
+  if [ "${snapshot_count}" -gt "${RETENTION}" ]; then
+    echo "pruning snapshot beyond retention: ${snap}"
+    rm -rf "${SNAP_ROOT}/${snap}"
+  fi
+done
+
+df -h "${MOUNTPOINT}"
+finish 0 success "snapshot ${RUN_ID} completed and verified"
