@@ -7,7 +7,7 @@
 # without an MDM-delivered PPPC profile — a human must flip the toggles
 # once. This is the "one wizard pass":
 #
-#   1. RustDesk.app via Homebrew cask (if missing)
+#   1. RustDesk.app as a pinned, checksummed upstream DMG
 #   2. RustDesk2.toml for root (LaunchDaemon) and the console GUI user
 #      (LaunchAgent reads the session user's config)
 #   3. LaunchDaemon + LaunchAgent plists matching the ones RustDesk's
@@ -30,6 +30,7 @@
   ansible.builtin.command: stat -f%Su /dev/console
   register: rustdesk_macos_console_user
   changed_when: false
+  check_mode: false
   failed_when: false
   tags: ["rustdesk", "check"]
 
@@ -45,6 +46,7 @@
   ansible.builtin.command: "id -u {{ rustdesk_macos_gui_user_resolved }}"
   register: rustdesk_macos_gui_uid_result
   changed_when: false
+  check_mode: false
   failed_when: false
   when: rustdesk_macos_gui_user_resolved | length > 0
   tags: ["rustdesk", "check"]
@@ -58,35 +60,117 @@
   tags: ["rustdesk", "check"]
 
 # ============================================================================
-# RustDesk.app — installed by the nix-darwin homebrew module (cask
-# "rustdesk"); install it here as a fallback so the role is self-contained.
+# RustDesk.app — pinned upstream DMG. Homebrew must not manage this app while
+# 1.5.4 is the latest cask: brew's activation-time upgrade would re-install
+# the clipboard-corrupting build. If a brew cask installation is present,
+# remove only the package-managed app first, then install the pinned release.
 # ============================================================================
-- name: Check if RustDesk.app is installed
+- name: Check RustDesk app bundle metadata
   ansible.builtin.stat:
-    path: "{{ rustdesk_client_macos_app_bin }}"
-  register: rustdesk_macos_app
+    path: "{{ rustdesk_client_macos_app_path }}/Contents/Info.plist"
+  register: rustdesk_macos_app_plist
   tags: ["rustdesk", "install"]
 
-- name: Check Homebrew availability
-  ansible.builtin.command: "{{ macos_brew_dir | default('/opt/homebrew/bin' if ansible_facts['architecture'] == 'arm64' else '/usr/local/bin') }}/brew --version"
-  register: rustdesk_macos_brew
+- name: Read installed RustDesk version
+  ansible.builtin.command: >-
+    /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString'
+    {{ rustdesk_client_macos_app_path }}/Contents/Info.plist
+  register: rustdesk_macos_installed_version_result
   changed_when: false
+  check_mode: false
   failed_when: false
-  when: not rustdesk_macos_app.stat.exists
+  when: rustdesk_macos_app_plist.stat.exists
   tags: ["rustdesk", "install"]
 
-- name: Install RustDesk via Homebrew cask
-  community.general.homebrew_cask:
-    name: rustdesk
-    state: present
-    path: "{{ macos_brew_dir | default('/opt/homebrew/bin' if ansible_facts['architecture'] == 'arm64' else '/usr/local/bin') }}"
-    install_options: "appdir=/Applications"
-  when:
-    - not rustdesk_macos_app.stat.exists
-    - rustdesk_macos_brew.rc == 0
+- name: Set installed RustDesk version fact
+  ansible.builtin.set_fact:
+    rustdesk_macos_installed_version: "{{ rustdesk_macos_installed_version_result.stdout | default('') | trim }}"
   tags: ["rustdesk", "install"]
 
-- name: Fail if RustDesk.app is still missing
+- name: Check whether Homebrew owns the RustDesk cask
+  ansible.builtin.command: "{{ rustdesk_client_macos_brew_bin }} list --cask rustdesk"
+  register: rustdesk_macos_brew_cask
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  tags: ["rustdesk", "install"]
+
+- name: Determine whether pinned installation is required
+  ansible.builtin.set_fact:
+    rustdesk_macos_pin_install_required: >-
+      {{
+        (not rustdesk_macos_app_plist.stat.exists)
+        or (rustdesk_macos_installed_version != rustdesk_client_macos_version)
+        or (rustdesk_macos_brew_cask.rc == 0)
+      }}
+  tags: ["rustdesk", "install"]
+
+- name: Stop RustDesk launchd jobs before replacing the app
+  ansible.builtin.shell: |
+    launchctl bootout system/{{ rustdesk_client_macos_daemon_label }} 2>/dev/null || true
+    if [ -n "{{ rustdesk_macos_gui_uid | default('') }}" ]; then
+      launchctl bootout gui/{{ rustdesk_macos_gui_uid | default('') }}/{{ rustdesk_client_macos_agent_label }} 2>/dev/null || true
+    fi
+    pkill -f '[R]ustDesk\.app/Contents/MacOS' 2>/dev/null || true
+  become: true
+  when: rustdesk_macos_pin_install_required | bool
+  tags: ["rustdesk", "install"]
+
+- name: Download pinned RustDesk DMG
+  ansible.builtin.get_url:
+    url: "{{ rustdesk_client_macos_dmg_url }}"
+    dest: "{{ rustdesk_client_macos_dmg_dest }}"
+    checksum: "sha256:{{ rustdesk_client_macos_dmg_sha256[rustdesk_client_macos_release_arch] }}"
+    mode: "{{ infra_mode_file | default('0644') }}"
+  when: rustdesk_macos_pin_install_required | bool
+  tags: ["rustdesk", "install"]
+
+- name: Mount pinned RustDesk DMG
+  ansible.builtin.shell: |
+    hdiutil detach {{ rustdesk_client_macos_dmg_mount }} -force >/dev/null 2>&1 || true
+    mkdir -p {{ rustdesk_client_macos_dmg_mount }}
+    hdiutil attach -nobrowse -readonly -mountpoint {{ rustdesk_client_macos_dmg_mount }} {{ rustdesk_client_macos_dmg_dest }}
+  register: rustdesk_macos_dmg_mount_result
+  changed_when: true
+  when: rustdesk_macos_pin_install_required | bool
+  tags: ["rustdesk", "install"]
+
+- name: Install pinned RustDesk app bundle
+  when: rustdesk_macos_pin_install_required | bool
+  tags: ["rustdesk", "install"]
+  block:
+    - name: Remove existing RustDesk app bundle
+      ansible.builtin.file:
+        path: "{{ rustdesk_client_macos_app_path }}"
+        state: absent
+      become: true
+
+    - name: Copy pinned RustDesk app bundle into Applications
+      ansible.builtin.command: >-
+        ditto {{ rustdesk_client_macos_dmg_mount }}/RustDesk.app
+        {{ rustdesk_client_macos_app_path }}
+      become: true
+
+    # Do not use `brew uninstall` here: Caskroom ownership often belongs to
+    # the GUI user who originally installed the cask, not the headless Ansible
+    # user, and brew then fails while trying to move the app backup. The cask
+    # is retired fleet-wide, so remove only its registration metadata after
+    # the replacement app is in place. Preferences and launchd jobs are not
+    # part of this directory.
+    - name: Remove Homebrew cask registration for RustDesk
+      ansible.builtin.file:
+        path: "{{ rustdesk_client_macos_caskroom }}"
+        state: absent
+      become: true
+      when: rustdesk_macos_brew_cask.rc == 0
+  always:
+    - name: Detach pinned RustDesk DMG
+      ansible.builtin.command: "hdiutil detach {{ rustdesk_client_macos_dmg_mount }} -force"
+      register: rustdesk_macos_dmg_detach_result
+      changed_when: false
+      failed_when: false
+
+- name: Check pinned RustDesk.app is installed
   ansible.builtin.stat:
     path: "{{ rustdesk_client_macos_app_bin }}"
   register: rustdesk_macos_app_final
@@ -97,9 +181,8 @@
     that:
       - rustdesk_macos_app_final.stat.exists
     fail_msg: >-
-      RustDesk.app not found at {{ rustdesk_client_macos_app_path }} and
-      Homebrew is not available to install it. Run configure-macos-host.yml
-      (installs brew + casks) or install manually: brew install --cask rustdesk
+      RustDesk.app not found at {{ rustdesk_client_macos_app_path }} after the
+      pinned DMG installation. Check the download, checksum, and hdiutil output.
   tags: ["rustdesk", "install"]
 
 # Newer RustDesk builds ship a dedicated Contents/MacOS/service binary for
@@ -109,14 +192,6 @@
   ansible.builtin.stat:
     path: "{{ rustdesk_client_macos_service_bin }}"
   register: rustdesk_macos_service_bin
-  tags: ["rustdesk", "install"]
-
-- name: Resolve daemon program command
-  ansible.builtin.set_fact:
-    rustdesk_macos_daemon_command: >-
-      {{ rustdesk_client_macos_service_bin
-         if rustdesk_macos_service_bin.stat.exists
-         else rustdesk_client_macos_app_bin ~ ' --service' }}
   tags: ["rustdesk", "install"]
 
 # ============================================================================
@@ -136,15 +211,32 @@
   become: true
   tags: ["rustdesk", "config"]
 
-- name: Render RustDesk client configuration (root daemon)
-  ansible.builtin.template:
-    src: RustDesk2.toml.j2
-    dest: "/var/root/{{ rustdesk_client_macos_config_dir }}/{{ rustdesk_client_config_file }}"
+- name: Ensure RustDesk options section exists (root daemon)
+  ansible.builtin.lineinfile:
+    path: "/var/root/{{ rustdesk_client_macos_config_dir }}/{{ rustdesk_client_config_file }}"
+    line: "[options]"
+    insertafter: EOF
+    create: true
     mode: "{{ infra_mode_file_restricted | default('0600') }}"
     owner: root
     group: wheel
   become: true
   notify: rustdesk restart
+  tags: ["rustdesk", "config"]
+
+- name: Manage RustDesk client options without replacing runtime state (root daemon)
+  ansible.builtin.lineinfile:
+    path: "/var/root/{{ rustdesk_client_macos_config_dir }}/{{ rustdesk_client_config_file }}"
+    regexp: "^{{ item.key }}\\s*="
+    line: "{{ item.key }} = '{{ item.value }}'"
+    insertafter: "^\\[options\\]$"
+    mode: "{{ infra_mode_file_restricted | default('0600') }}"
+    owner: root
+    group: wheel
+  become: true
+  loop: "{{ rustdesk_client_macos_options | dict2items }}"
+  notify: rustdesk restart
+  no_log: true
   tags: ["rustdesk", "config"]
 
 - name: Ensure RustDesk config directory exists (GUI user)
@@ -158,16 +250,34 @@
   when: rustdesk_macos_gui_user_resolved | length > 0
   tags: ["rustdesk", "config"]
 
-- name: Render RustDesk client configuration (GUI user)
-  ansible.builtin.template:
-    src: RustDesk2.toml.j2
-    dest: "/Users/{{ rustdesk_macos_gui_user_resolved }}/{{ rustdesk_client_macos_config_dir }}/{{ rustdesk_client_config_file }}"
+- name: Ensure RustDesk options section exists (GUI user)
+  ansible.builtin.lineinfile:
+    path: "/Users/{{ rustdesk_macos_gui_user_resolved }}/{{ rustdesk_client_macos_config_dir }}/{{ rustdesk_client_config_file }}"
+    line: "[options]"
+    insertafter: EOF
+    create: true
     mode: "{{ infra_mode_file_restricted | default('0600') }}"
     owner: "{{ rustdesk_macos_gui_user_resolved }}"
     group: staff
   become: true
   when: rustdesk_macos_gui_user_resolved | length > 0
   notify: rustdesk restart
+  tags: ["rustdesk", "config"]
+
+- name: Manage RustDesk client options without replacing runtime state (GUI user)
+  ansible.builtin.lineinfile:
+    path: "/Users/{{ rustdesk_macos_gui_user_resolved }}/{{ rustdesk_client_macos_config_dir }}/{{ rustdesk_client_config_file }}"
+    regexp: "^{{ item.key }}\\s*="
+    line: "{{ item.key }} = '{{ item.value }}'"
+    insertafter: "^\\[options\\]$"
+    mode: "{{ infra_mode_file_restricted | default('0600') }}"
+    owner: "{{ rustdesk_macos_gui_user_resolved }}"
+    group: staff
+  become: true
+  when: rustdesk_macos_gui_user_resolved | length > 0
+  loop: "{{ rustdesk_client_macos_options | dict2items }}"
+  notify: rustdesk restart
+  no_log: true
   tags: ["rustdesk", "config"]
 
 # ============================================================================
@@ -208,6 +318,7 @@
   ansible.builtin.command: "launchctl print system/{{ rustdesk_client_macos_daemon_label }}"
   register: rustdesk_macos_daemon_loaded
   changed_when: false
+  check_mode: false
   failed_when: false
   become: true
   tags: ["rustdesk", "service"]
@@ -222,6 +333,7 @@
   ansible.builtin.command: "launchctl print gui/{{ rustdesk_macos_gui_uid }}/{{ rustdesk_client_macos_agent_label }}"
   register: rustdesk_macos_agent_loaded
   changed_when: false
+  check_mode: false
   failed_when: false
   become: true
   when: rustdesk_macos_gui_uid is defined
@@ -275,6 +387,7 @@
     executable: /bin/bash
   register: rustdesk_macos_tcc
   changed_when: false
+  check_mode: false
   become: true
   tags: ["rustdesk", "tcc"]
 
@@ -383,6 +496,8 @@
       TCC grants: all detected as allowed — no panes were opened.
         Granted: {{ rustdesk_macos_tcc_granted_names | join(', ') }}
       {%- endif %}
+      {% elif not rustdesk_client_macos_open_privacy_panes | bool %}
+      TCC grants: privacy-pane handoff disabled for this run.
       {% elif rustdesk_client_macos_permissions_granted | bool %}
       TCC grants: marked granted in inventory (pane handoff skipped).
       {% else %}

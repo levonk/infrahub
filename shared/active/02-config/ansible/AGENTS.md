@@ -109,6 +109,7 @@ See [`internal-docs/troubleshooting/ansible-lint.md`](../../../internal-docs/tro
 | `cloud-server-bootstrap.yml` | `levonk/.../inventories/oci.yml` | `cloud_servers`, `isolation_vms` | Oracle Linux (EL) | OCI cloud server, QEMU isolation VMs |
 | `harden-windows-host.yml` | `levonk/.../inventories/windows-docker.yml` | `windows_docker_hosts` | Windows | dtop202311 (Windows Docker Desktop) |
 | `bootstrap-macos-host.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | macOS hosts |
+| `deploy-rustdesk-client-macos.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | focused pinned RustDesk client install/config/service deployment |
 | `localnet-tailscale.yml` | `levonk/.../inventories/localnet.yml` | `vpn_tailscale_clients` | Linux | localnet hosts |
 | `bootstrap-ai-inference-host.yml` | `levonk/.../inventories/localnet.yml --limit kckinai` | `vpn_tailscale_clients` | Linux | kckinai (NVIDIA inference host) |
 | `install-orca-linux-desktop.yml` | `levonk/.../inventories/localnet.yml` | `interactive_linux_hosts` | Linux | interactive Linux workstations (currently kckinai) |
