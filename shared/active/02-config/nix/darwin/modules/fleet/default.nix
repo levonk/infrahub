@@ -110,8 +110,8 @@ in
 
     # Fleet apps — all from nixpkgs (FR-5: prefer Nix packages over casks)
     # orbstack moved from a Homebrew cask to a Nix package. rustdesk tried
-    # the same move but nixpkgs marks darwin as badPlatforms, so it remains
-    # a cask in the homebrew module.
+    # the same move but nixpkgs marks darwin as badPlatforms, so the
+    # rustdesk-client Ansible role installs a pinned upstream DMG instead.
     #
     # Deduplication rule (ADR-202607070001 supplement): any package listed
     # here must NOT also appear in homebrew.brews or homebrew.casks.
@@ -133,9 +133,10 @@ in
     # "Discord is damaged and can't be opened."
     # Security: bitwarden-desktop (password manager).
     # Editor: vscode-insiders (pre-release VS Code, see override above).
-    # Remote desktop: rustdesk is a Homebrew cask — nixpkgs marks darwin
-    # as badPlatforms (the Flutter/Rust source build doesn't support
-    # macOS). Client prefs (ID/relay server endpoints) are set per-client,
+    # Remote desktop: rustdesk is neither a Nix package nor a Homebrew cask —
+    # nixpkgs marks darwin as badPlatforms, and brew cannot pin cask versions.
+    # The rustdesk-client Ansible role installs a checksummed upstream DMG.
+    # Client prefs (ID/relay server endpoints) are set per-client,
     # e.g. levonk's modules/rustdesk-client.nix.
     #
     # Container / agent-sandbox tooling (all CLI):

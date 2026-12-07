@@ -1,0 +1,77 @@
+---
+# Deploy the pinned RustDesk client on macOS hosts.
+# This focused playbook avoids running the full nix-darwin host convergence
+# when only the RustDesk client needs remediation.
+
+- name: "Deploy pinned RustDesk client — macOS"
+  hosts: macos_hosts
+  gather_facts: true
+  become: false
+  vars:
+    # Version-pinned replacement must not pop privacy panes during an
+    # unattended remediation. Existing TCC grants survive same-identity app
+    # replacement; if a grant is missing, run configure-macos-host.yml for
+    # the interactive handoff instead.
+    rustdesk_client_macos_open_privacy_panes: false
+    # This remediation is scoped to the crashing-app downgrade/pin. Correcting
+    # the separate rendezvous-server drift requires explicit approval and is
+    # intentionally left for the follow-up configuration deployment.
+    rustdesk_client_macos_manage_server_options: false
+    # Role defaults are scoped to the role, so duplicate the few static values
+    # needed by this playbook's post-deployment verification tasks.
+    rustdesk_client_macos_version: "1.5.3"
+    rustdesk_client_macos_app_path: "/Applications/RustDesk.app"
+    rustdesk_client_macos_daemon_label: "com.carriez.RustDesk_service"
+    rustdesk_client_macos_config_dir: "Library/Preferences/com.carriez.RustDesk"
+    rustdesk_client_config_file: "RustDesk2.toml"
+
+  tasks:
+    - name: "RustDesk client — pinned install, config, launchd service"
+      ansible.builtin.include_role:
+        name: rustdesk-client
+        apply:
+          tags: ["rustdesk"]
+      tags: ["rustdesk"]
+
+  post_tasks:
+    - name: "Read installed RustDesk version"
+      ansible.builtin.command: >-
+        /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString'
+        {{ rustdesk_client_macos_app_path }}/Contents/Info.plist
+      register: rustdesk_deployed_version
+      changed_when: false
+      check_mode: false
+      when: not ansible_check_mode
+      tags: ["rustdesk", "verify"]
+
+    - name: "Verify pinned RustDesk version"
+      ansible.builtin.assert:
+        that:
+          - rustdesk_deployed_version.stdout | trim == rustdesk_client_macos_version
+        fail_msg: >-
+          Expected RustDesk {{ rustdesk_client_macos_version }}, found
+          {{ rustdesk_deployed_version.stdout | trim }}.
+        success_msg: >-
+          RustDesk {{ rustdesk_client_macos_version }} is installed.
+      when: not ansible_check_mode
+      tags: ["rustdesk", "verify"]
+
+    - name: "Verify RustDesk LaunchDaemon is loaded"
+      ansible.builtin.command: "launchctl print system/{{ rustdesk_client_macos_daemon_label }}"
+      become: true
+      changed_when: false
+      check_mode: false
+      when: not ansible_check_mode
+      tags: ["rustdesk", "verify"]
+
+    - name: "Verify in-app auto-update is disabled"
+      ansible.builtin.shell: >-
+        grep -F "allow-auto-update = 'N'"
+        /var/root/{{ rustdesk_client_macos_config_dir }}/{{ rustdesk_client_config_file }}
+      args:
+        executable: /bin/bash
+      become: true
+      changed_when: false
+      check_mode: false
+      when: not ansible_check_mode
+      tags: ["rustdesk", "verify"]
