@@ -83,7 +83,8 @@
       - "--config.file=/etc/blackbox_exporter/blackbox.yml"
     capabilities:
       - NET_RAW
-    networks: "{{ monitoring_blackbox_attached_networks }}"
+    networks: >-
+      [{% for n in monitoring_blackbox_attached_networks %}{"name": "{{ n }}"}{{ ", " if not loop.last }}{% endfor %}]
     extra_hosts:
       - "host.docker.internal:host-gateway"
     published_ports:
