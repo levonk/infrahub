@@ -27,9 +27,7 @@
   community.docker.docker_volume:
     name: "{{ item }}"
     state: present
-  loop:
-    - "{{ ai_buzz_postgres_volume_name }}"
-    - "{{ ai_buzz_minio_volume_name }}"
+  loop: "{{ [ai_buzz_postgres_volume_name] + ([ai_buzz_minio_volume_name] if ai_buzz_s3_backend == 'minio' else []) }}"
   tags: ["volumes", "setup"]
 
 # ============================================================================
@@ -160,6 +158,7 @@
       - no-new-privileges:true
   notify: restart buzz-minio
   no_log: true
+  when: ai_buzz_s3_backend == 'minio'
   tags: ["deploy", "storage"]
 
 - name: Wait for Buzz MinIO to be healthy
@@ -169,6 +168,7 @@
   until: buzz_minio_info.container.State.Health.Status == "healthy"
   retries: "{{ infra_retry_extended }}"
   delay: "{{ infra_delay_short }}"
+  when: ai_buzz_s3_backend == 'minio'
   tags: ["deploy", "storage"]
 
 # ============================================================================
@@ -184,7 +184,7 @@
     networks:
       - name: "{{ ai_buzz_network_name }}"
     env:
-      MC_HOST_buzz: "http://{{ ai_buzz_s3_access_key }}:{{ ai_buzz_s3_secret_key }}@{{ ai_buzz_minio_container_name }}:{{ infra_port_ai_buzz_minio_api_container | default(infra_port_storage_rustfs_s3_host) }}"
+      MC_HOST_buzz: "http://{{ ai_buzz_s3_access_key }}:{{ ai_buzz_s3_secret_key }}@{{ ai_buzz_s3_endpoint_hostport }}"
     command:
       - "mb"
       - "buzz/{{ ai_buzz_minio_bucket }}"
@@ -227,7 +227,7 @@
       # Redis
       REDIS_URL: "redis://{{ ai_buzz_redis_container_name }}:{{ infra_port_ai_buzz_redis_container | default('6379') }}"  # project-lint: disable=magic-int  Jinja default port value, should use infra_port variable
       # S3 / MinIO
-      BUZZ_S3_ENDPOINT: "http://{{ ai_buzz_minio_container_name }}:{{ infra_port_ai_buzz_minio_api_container | default(infra_port_storage_rustfs_s3_host) }}"
+      BUZZ_S3_ENDPOINT: "http://{{ ai_buzz_s3_endpoint_hostport }}"
       BUZZ_S3_ACCESS_KEY: "{{ ai_buzz_s3_access_key }}"
       BUZZ_S3_SECRET_KEY: "{{ ai_buzz_s3_secret_key }}"
       # Relay binding and public URL
