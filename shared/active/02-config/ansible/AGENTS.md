@@ -81,6 +81,10 @@ bundle `ansible-best-practices` (`~/p/gh/levonk/skills-src/src/current/knowledge
 - Missing interfaces after a *clean* boot means the config was never rendered — check lineage, not radio state.
 - Client join failures producing zero hostapd log entries on ALL APs = wedged client supplicant (fix client-side), not an AP fault. Check every AP — the client may be nearer the other node.
 
+### OpenWrt segmented bridges
+- Wireless-only bridges need `bridge_empty`; otherwise boot-time wireless/netifd ordering can strand the interface in `DEVICE_CLAIM_FAILED` while clients associate but cannot DHCP (2026-12-08 velop01 IoT outage). Validate `ubus call network.interface.<name> status`, not just UCI or hostapd state.
+- Scoped recovery for a down segment is `ifdown <name>; ip link set dev br-<name> up; ifup <name>`. Do not use network-wide reloads or `wifi` reloads for this failure class.
+
 ### Firewall (fw4)
 - Never verify firewall rules by rule presence — assert behavioral outcome (TCP connect). UCI zones are netifd-only; includes fail silently by type/flag/syntax; there are ~5 independent silent failure layers between intent and traffic flow.
 

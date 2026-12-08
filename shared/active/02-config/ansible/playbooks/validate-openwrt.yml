@@ -260,6 +260,23 @@
       when: openwrt_mesh.id is defined
       tags: ["validate", "openwrt"]
 
+    - name: "Segment interface status"
+      ansible.builtin.command: ubus call network.interface.{{ item.name }} status
+      register: openwrt_segment_status
+      changed_when: false
+      failed_when: false
+      loop: "{{ openwrt_extra_interfaces | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+      tags: ["validate", "openwrt"]
+
+    - name: "Record segment interface checks"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'segment interface ' + item.item.name + ' up on ' + (item.item.device | default('br-' + item.item.name)), 'ok': ((item.stdout | default('{}') | from_json).up | default(false)) and (((item.stdout | default('{}') | from_json).l3_device | default('')) == (item.item.device | default('br-' + item.item.name))), 'fix': 'segmented interface down — wireless-only bridge boot race; verify bridge_empty is configured, then use scoped ifdown/ifup recovery or redeploy OpenWrt'}] }}"
+      loop: "{{ openwrt_segment_status.results | default([]) }}"
+      when: item.item is defined
+      tags: ["validate", "openwrt"]
+
     - name: "Watchdog script deployed"
       ansible.builtin.command: test -x /root/bin/wireless-wedge-watchdog.sh
       register: openwrt_watchdog_script
@@ -285,6 +302,20 @@
     - name: "Record watchdog boot notification check"
       ansible.builtin.set_fact:
         validation_results: "{{ validation_results + [{'check': 'wireless watchdog boot notification support', 'ok': (openwrt_watchdog_boot_notify.rc | default(1)) == 0}] }}"
+      when: openwrt_wireless_watchdog_enabled | bool
+      tags: ["validate", "openwrt"]
+
+    - name: "Watchdog segmented-interface recovery support present"
+      ansible.builtin.command: grep -q check_segment_interface /root/bin/wireless-wedge-watchdog.sh
+      register: openwrt_watchdog_segment_recovery
+      changed_when: false
+      failed_when: false
+      when: openwrt_wireless_watchdog_enabled | bool
+      tags: ["validate", "openwrt"]
+
+    - name: "Record watchdog segmented-interface recovery check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'wireless watchdog segmented-interface recovery support', 'ok': (openwrt_watchdog_segment_recovery.rc | default(1)) == 0}] }}"
       when: openwrt_wireless_watchdog_enabled | bool
       tags: ["validate", "openwrt"]
 
