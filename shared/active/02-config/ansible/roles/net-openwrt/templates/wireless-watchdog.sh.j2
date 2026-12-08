@@ -19,7 +19,10 @@ EVIDENCE_DIR="{{ openwrt_wireless_watchdog_evidence_dir }}"
 MESH_ISO_MINUTES="{{ openwrt_wireless_watchdog_mesh_isolation_minutes }}"
 MESH_ISO_REBOOT="{{ 'yes' if openwrt_wireless_watchdog_mesh_isolation_reboot else 'no' }}"
 MESH_ISO_STATE=/tmp/mesh-isolation-count
+SEG_MIN_UPTIME="{{ openwrt_wireless_watchdog_segment_min_uptime }}"
+SEG_RECOVERY_MINUTES="{{ openwrt_wireless_watchdog_segment_recovery_minutes }}"
 LOCK=/tmp/wireless-wedge-watchdog.lock
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
 
 # serialize against overlapping cron invocations
 exec 9>"$LOCK" 2>/dev/null
@@ -66,7 +69,102 @@ send_boot_notification() {
 	fi
 }
 
+segment_status_value() {
+	ubus call "network.interface.$1" status 2>/dev/null | jsonfilter -e "@.$2" 2>/dev/null
+}
+
+capture_segment_evidence() {
+	seg="$1"
+	dev="$2"
+	ts=$(date +%Y%m%d-%H%M%S)
+	dir="$EVIDENCE_DIR/segment-$seg-$ts"
+	mkdir -p "$dir"
+	{
+		echo "segmented interface down: name=$seg device=$dev"
+		date
+	} > "$dir/trigger.txt" 2>&1
+	ubus call "network.interface.$seg" status > "$dir/interface-status.txt" 2>&1
+	ubus call network.device status "{\"name\":\"$dev\"}" > "$dir/device-status.txt" 2>&1
+	ip addr show "$dev" > "$dir/ip-addr.txt" 2>&1
+	ip link show "$dev" > "$dir/ip-link.txt" 2>&1
+	for p in "/sys/class/net/$dev/brif"/*; do
+		[ -e "$p" ] || continue
+		echo "${p##*/}: operstate=$(cat "/sys/class/net/${p##*/}/operstate" 2>&1)"
+	done > "$dir/bridge-ports.txt" 2>&1
+	iw dev > "$dir/iw-dev.txt" 2>&1
+	logread > "$dir/logread.txt" 2>&1
+	dmesg > "$dir/dmesg.txt" 2>&1
+	printf '%s\n' "$dir"
+}
+
+# Recover only the failed segment interface/bridge. Do not use wifi reload,
+# network reload, or reboot here: those needlessly drop healthy segments, and
+# wifi reload is a proven degradation vector on these radios.
+recover_segment_interface() {
+	seg="$1"
+	dev="$2"
+	ifdown "$seg" >/dev/null 2>&1 || true
+	if [ -d "/sys/class/net/$dev" ]; then
+		ip link set dev "$dev" up >/dev/null 2>&1
+	fi
+	ifup "$seg" >/dev/null 2>&1 || true
+	sleep 2
+	[ "$(segment_status_value "$seg" up)" = "true" ] && [ "$(segment_status_value "$seg" l3_device)" = "$dev" ]
+}
+
+check_segment_interface() {
+	seg="$1"
+	dev="$2"
+	state="/tmp/wireless-wedge-watchdog-segment-$seg-count"
+	notified="/tmp/wireless-wedge-watchdog-segment-$seg-notified"
+	up=$(segment_status_value "$seg" up)
+	l3_dev=$(segment_status_value "$seg" l3_device)
+	if [ "$up" = "true" ] && [ "$l3_dev" = "$dev" ]; then
+		rm -f "$state" "$notified"
+		return 0
+	fi
+	pending=$(segment_status_value "$seg" pending)
+	[ "$pending" = "true" ] && return 0
+	count=$(cat "$state" 2>/dev/null || echo 0)
+	count=$((count + 1))
+	echo "$count" > "$state"
+	[ "$count" -lt "$SEG_RECOVERY_MINUTES" ] && return 0
+	[ $((count % SEG_RECOVERY_MINUTES)) -ne 0 ] && return 0
+	if [ ! -f "$notified" ]; then
+		dir=$(capture_segment_evidence "$seg" "$dev")
+		logger -t wireless-wedge-watchdog "segment $seg down ${count}m; attempting scoped recovery (evidence: $dir)"
+		sync
+		notify_ntfy "$HOSTNAME segment $seg down ${count}m; attempting scoped recovery; evidence: $dir"
+		touch "$notified"
+	else
+		logger -t wireless-wedge-watchdog "segment $seg still down; retrying scoped recovery"
+	fi
+	if recover_segment_interface "$seg" "$dev"; then
+		logger -t wireless-wedge-watchdog "segment $seg recovered after scoped interface recovery"
+		notify_ntfy "$HOSTNAME segment $seg recovered after scoped interface recovery"
+		rm -f "$state" "$notified"
+	else
+		logger -t wireless-wedge-watchdog "segment $seg scoped recovery failed"
+	fi
+}
+
 send_boot_notification
+case "$SEG_MIN_UPTIME" in ''|*[!0-9]*) SEG_MIN_UPTIME=180 ;; esac
+case "$SEG_RECOVERY_MINUTES" in ''|*[!0-9]*) SEG_RECOVERY_MINUTES=2 ;; esac
+[ "$SEG_RECOVERY_MINUTES" -lt 1 ] && SEG_RECOVERY_MINUTES=1
+
+# --- signal 0a: segmented interface boot-race failure -----------------------
+# Wireless-only bridges can lose netifd's boot race and strand a segment in
+# DEVICE_CLAIM_FAILED while clients still associate but cannot DHCP (2026-12-08
+# velop01 IoT outage). Recovery is scoped to the already-down segment only and
+# therefore uses a shorter boot grace than the radio-wide wedge detector.
+if [ "$uptime_s" -ge "$SEG_MIN_UPTIME" ]; then
+	:
+{% for iface in openwrt_extra_interfaces | default([]) %}
+	check_segment_interface "{{ iface.name }}" "{{ iface.device | default('br-' ~ iface.name) }}"
+{% endfor %}
+fi
+
 [ "$uptime_s" -lt "$MIN_UPTIME" ] && exit 0
 
 # --- signal 0: mesh backhaul isolation (2026-12-03 velop02 incident) -------

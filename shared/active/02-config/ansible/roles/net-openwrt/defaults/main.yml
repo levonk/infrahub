@@ -93,7 +93,10 @@ openwrt_bridge_vlans: []
 # Additional bridge interfaces (e.g. per-SSID VLAN segments).
 # Each: {name, device (default br-<name>; use br-lan.<vid> for a VLAN),
 #        proto (default static; "none" for pure bridge), ipaddr, netmask,
-#        dhcp: bool, zone: "lan"}
+#        dhcp: bool, zone: "lan", bridge_empty: bool}
+# bridge_empty defaults true in network.j2: wireless-only bridges otherwise race
+# wireless interface creation at boot and can strand the segment in netifd
+# DEVICE_CLAIM_FAILED (2026-12-08 velop01 IoT outage).
 openwrt_extra_interfaces: []
 
 # ---------------------------------------------------------------------------
@@ -220,6 +223,17 @@ openwrt_wireless_watchdog_cron: "* * * * *"
 # own clients are unaffected (default false).
 openwrt_wireless_watchdog_mesh_isolation_minutes: 10
 openwrt_wireless_watchdog_mesh_isolation_reboot: false
+
+# Segmented-interface recovery detection (2026-12-08 velop01 incident: the
+# wireless-only br-iot bridge lost netifd's boot race and stayed in
+# DEVICE_CLAIM_FAILED while clients associated but could not DHCP). Counts
+# consecutive minutes down; at each threshold multiple, captures evidence and
+# attempts scoped recovery of only that interface/bridge — never wifi reloads,
+# network-wide reloads, or reboots. The segment-specific boot grace is shorter
+# than the wedge grace because this recovery cannot disrupt healthy radios or
+# other network segments.
+openwrt_wireless_watchdog_segment_min_uptime: 180
+openwrt_wireless_watchdog_segment_recovery_minutes: 2
 
 openwrt_wireless_watchdog_ntfy_enabled: false
 openwrt_wireless_watchdog_ntfy_url: ""

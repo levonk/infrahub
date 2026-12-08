@@ -38,15 +38,42 @@
         openwrt_extra_interfaces: "{{ openwrt_extra_interfaces | default([]) }}"
         openwrt_dns_rebind_domains: "{{ openwrt_dns_rebind_domains | default([]) }}"
         openwrt_dhcp_static_leases: "{{ openwrt_dhcp_static_leases | default([]) }}"
+        openwrt_lan_device: "{{ openwrt_lan_device | default('br-lan') }}"
+        openwrt_lan_pvid: "{{ openwrt_lan_pvid | default(1) }}"
+        openwrt_lan_proto: "{{ openwrt_lan_proto | default('static') }}"
+        openwrt_bridge_vlans: "{{ openwrt_bridge_vlans | default([]) }}"
+        openwrt_wan_interfaces: "{{ openwrt_wan_interfaces | default([]) }}"
         openwrt_wireless_watchdog_min_uptime: "{{ openwrt_wireless_watchdog_min_uptime | default(600) }}"
         openwrt_wireless_watchdog_log_threshold: "{{ openwrt_wireless_watchdog_log_threshold | default(5) }}"
         openwrt_wireless_watchdog_evidence_dir: "{{ openwrt_wireless_watchdog_evidence_dir | default('/root/wedge-evidence') }}"
         openwrt_wireless_watchdog_mesh_isolation_minutes: "{{ openwrt_wireless_watchdog_mesh_isolation_minutes | default(10) }}"
         openwrt_wireless_watchdog_mesh_isolation_reboot: "{{ openwrt_wireless_watchdog_mesh_isolation_reboot | default(false) }}"
+        openwrt_wireless_watchdog_segment_min_uptime: "{{ openwrt_wireless_watchdog_segment_min_uptime | default(180) }}"
+        openwrt_wireless_watchdog_segment_recovery_minutes: "{{ openwrt_wireless_watchdog_segment_recovery_minutes | default(2) }}"
         openwrt_wireless_watchdog_ntfy_enabled: "{{ openwrt_wireless_watchdog_ntfy_enabled | default(false) }}"
         openwrt_wireless_watchdog_ntfy_curl_config: "{{ openwrt_wireless_watchdog_ntfy_curl_config | default('/root/wireless-watchdog-ntfy.conf') }}"
 
   tasks:
+    - name: "Render network config locally"
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/net-openwrt/templates/network.j2"
+        dest: "/tmp/openwrt-render-{{ inventory_hostname }}-network.conf"
+        mode: "0600"
+
+    - name: "Structural expectations — segment bridges render with bridge_empty"
+      ansible.builtin.assert:
+        that:
+          - "('br-' + item.name) in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-network.conf')"
+          - "'bridge_empty' in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-network.conf')"
+        fail_msg: >-
+          RENDER REGRESSION on {{ inventory_hostname }}: segment bridge 'br-{{ item.name }}'
+          missing or bridge_empty disabled. Wireless-only bridges require bridge_empty
+          to avoid netifd DEVICE_CLAIM_FAILED boot races.
+      loop: "{{ openwrt_extra_interfaces | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: item.ports is defined and (item.bridge_empty | default(true))
+
     - name: "Render wireless config locally"
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../roles/net-openwrt/templates/wireless.j2"
@@ -93,6 +120,23 @@
       when:
         - openwrt_wireless_watchdog_enabled | bool
         - openwrt_wireless_watchdog_ntfy_enabled | bool
+
+    - name: "Structural expectations — segmented interface recovery present"
+      ansible.builtin.assert:
+        that:
+          - "'recover_segment_interface()' in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-wireless-watchdog.sh')"
+          - "'capture_segment_evidence()' in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-wireless-watchdog.sh')"
+          - "'check_segment_interface \"' + item.name + '\"' in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-wireless-watchdog.sh')"
+        fail_msg: "watchdog segmented-interface recovery missing for {{ item.name }} on {{ inventory_hostname }}"
+      loop: "{{ openwrt_extra_interfaces | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: openwrt_wireless_watchdog_enabled | bool
+
+    - name: "Rendered watchdog shell syntax valid"
+      ansible.builtin.command: sh -n /tmp/openwrt-render-{{ inventory_hostname }}-wireless-watchdog.sh
+      changed_when: false
+      when: openwrt_wireless_watchdog_enabled | bool
 
     - name: "Render dhcp config locally"
       ansible.builtin.template:
