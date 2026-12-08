@@ -102,12 +102,24 @@ if [ -n "$CONTAINER_RUNTIME" ]; then
 else
     for rt in docker podman container; do
         if command -v "$rt" >/dev/null 2>&1; then
+            case "$rt" in
+                container) container system status >/dev/null 2>&1 || continue ;;
+                *) "$rt" info >/dev/null 2>&1 || continue ;;
+            esac
             CONTAINER_RUNTIME="$rt"
             break
         fi
     done
     if [ -z "$CONTAINER_RUNTIME" ]; then
-        echo "ERROR: no container runtime found (tried: docker, podman, container)" >&2
+        for rt in container podman; do
+            if command -v "$rt" >/dev/null 2>&1; then
+                CONTAINER_RUNTIME="$rt"
+                break
+            fi
+        done
+    fi
+    if [ -z "$CONTAINER_RUNTIME" ]; then
+        echo "ERROR: no usable container runtime found (tried: docker, podman, container)" >&2
         echo "       install one, or set CONTAINER_RUNTIME to a runtime binary" >&2
         exit 1
     fi
@@ -126,6 +138,20 @@ fi
 if [ "$ACTION" = "create" ] && [ -f "$VAULT_FILE" ]; then
     echo "ERROR: vault file already exists: $VAULT_FILE (use 'edit')" >&2
     exit 1
+fi
+
+if [ "${CONTAINER_RUNTIME##*/}" = "podman" ] && ! "$CONTAINER_RUNTIME" info >/dev/null 2>&1; then
+    PODMAN_STATE="$("$CONTAINER_RUNTIME" machine inspect --format '{{.State}}' 2>/dev/null || true)"
+    if [ "$PODMAN_STATE" != "stopped" ]; then
+        echo "ERROR: Podman is unavailable and no stopped default machine was found. Check 'podman machine list' and 'podman system connection list'." >&2
+        exit 1
+    fi
+    echo "Starting existing Podman machine..." >&2
+    "$CONTAINER_RUNTIME" machine start >&2
+    if ! "$CONTAINER_RUNTIME" info >/dev/null 2>&1; then
+        echo "ERROR: Podman is still unavailable after starting its machine. Check 'podman system connection list'." >&2
+        exit 1
+    fi
 fi
 
 VAULT_DIR="$(dirname "$VAULT_FILE")"
