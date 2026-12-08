@@ -98,6 +98,18 @@
   failed_when: false
   when: "'tailscale' in openwrt_packages"
 
+- name: Create upstream tailscale staging directory (controller-side)
+  ansible.builtin.file:
+    path: "/tmp/ts-{{ openwrt_tailscale_version }}-{{ openwrt_tailscale_arch }}"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+  run_once: true
+  when: >-
+    'tailscale' in openwrt_packages
+    and openwrt_tailscale_version | length > 0
+    and ((openwrt_ts_running.stdout | default('0')) is version(openwrt_tailscale_version, '<') or (openwrt_ts_tmpcli.rc | default(1) | int) != 0)
+
 - name: Fetch upstream tailscale static build (controller-side)
   ansible.builtin.unarchive:
     src: "https://pkgs.tailscale.com/stable/tailscale_{{ openwrt_tailscale_version }}_{{ openwrt_tailscale_arch }}.tgz"
