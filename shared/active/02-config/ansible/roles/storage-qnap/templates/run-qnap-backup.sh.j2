@@ -13,6 +13,7 @@ SOURCES='{% for item in storage_qnap_backup_sources %}{{ item.name }}:{{ item.pa
 EXCLUDES='{{ storage_qnap_backup_exclude_patterns | join(" ") }}'
 HEALTHCHECKS_URL='{{ storage_qnap_backup_healthchecks_ping_url | default("") }}'
 NTFY_URL='{{ storage_qnap_backup_ntfy_url | default("") }}'
+VERIFY_THRESHOLD='{{ storage_qnap_backup_verify_diff_threshold | default(100) }}'
 
 LOG_FILE="${STATE_DIR}/backup.log"
 STATUS_FILE="${STATE_DIR}/last-status.env"
@@ -23,6 +24,8 @@ SNAPSHOT=''
 RUN_STATUS='failure'
 RUN_MESSAGE='backup did not complete'
 RUN_RC=99
+VERIFY_DRIFT=0
+HEARTBEAT_PID=''
 
 mkdir -p "${STATE_DIR}"
 if [ -f "${LOG_FILE}" ]; then
@@ -44,6 +47,7 @@ write_status() {
     echo "message=${RUN_MESSAGE}"
     echo "mountpoint=${MOUNTPOINT}"
     echo "power_safe=yes"
+    echo "verify_drift=${VERIFY_DRIFT}"
   } > "${STATUS_FILE}.tmp"
   mv "${STATUS_FILE}.tmp" "${STATUS_FILE}"
   if [ "${RUN_STATUS}" = 'success' ]; then
@@ -101,6 +105,10 @@ finish() {
   RUN_STATUS="${status}"
   RUN_MESSAGE="${message}"
   echo "finishing: rc=${rc} status=${status} message=${message}"
+  if [ -n "${HEARTBEAT_PID}" ]; then
+    kill "${HEARTBEAT_PID}" 2>/dev/null || true
+    HEARTBEAT_PID=''
+  fi
   sync
   if [ -n "${MOUNTPOINT}" ]; then
     if umount "${MOUNTPOINT}" 2>/dev/null; then
@@ -193,6 +201,18 @@ if ! is_mounted "${MOUNTPOINT}"; then
   finish 22 failure 'backup filesystem mount validation failed'
 fi
 
+# Heartbeat: rsync only prints statistics at the end of each share, so a large
+# share can produce hours of log silence while data is actively moving. This
+# background loop proves liveness and shows filesystem usage growth.
+(
+  # $$ inside a POSIX subshell is the parent script pid; exit if it dies.
+  while [ -d "/proc/$$" ]; do
+    sleep 600
+    echo "[heartbeat] $(date -u '+%Y-%m-%dT%H:%M:%SZ') backup in progress; filesystem usage: $(df -h "${MOUNTPOINT}" 2>/dev/null | awk 'NR == 2 {print $3 " used, " $4 " free"}')"
+  done
+) &
+HEARTBEAT_PID=$!
+
 avail_kib="$(df -k "${MOUNTPOINT}" 2>/dev/null | awk 'NR == 2 {print $4}')"
 case "${avail_kib}" in
   ''|*[!0-9]*) avail_kib=0 ;;
@@ -249,6 +269,47 @@ for spec in ${SOURCES}; do
       finish 40 failure "rsync failed for ${name} with exit code ${rsync_rc}"
       ;;
   esac
+
+  # Per-share verification, immediately after copying this share. Verifying
+  # now (rather than after all shares) shrinks the live-drift window from the
+  # whole multi-hour run down to this share's copy duration.
+  #
+  # NOTE: rsync 3.0.7 cannot combine -H with a dry run — it dies with
+  # "syntax or usage error (code 1)". -H is therefore intentionally absent
+  # here; hard-link handling does not affect which entries differ.
+  echo "--- verifying ${name} ---"
+  verify_out="${STATE_DIR}/verify.${name}.$$.out"
+  verify_err="${STATE_DIR}/verify.${name}.$$.err"
+  # shellcheck disable=SC2086
+  set -- -aAXS -n --delete --out-format='%n'
+  for ex in ${EXCLUDES}; do
+    set -- "$@" --exclude "${ex}"
+  done
+  rsync "$@" "${src}/" "${dest}/" >"${verify_out}" 2>"${verify_err}"
+  verify_rc=$?
+  if [ "${verify_rc}" -ne 0 ] && [ "${verify_rc}" -ne 24 ]; then
+    sed -n '1,30p' "${verify_err}"
+    rm -f "${verify_out}" "${verify_err}"
+    finish 42 failure "verification rsync failed for ${name} with exit code ${verify_rc}"
+  fi
+  diff_count="$(grep -c '' "${verify_out}" 2>/dev/null || echo 0)"
+  case "${diff_count}" in
+    ''|*[!0-9]*) diff_count=0 ;;
+  esac
+  if [ "${diff_count}" -gt "${VERIFY_THRESHOLD}" ]; then
+    echo "verification differences for ${name} exceed threshold ${VERIFY_THRESHOLD}:"
+    sed -n '1,30p' "${verify_out}"
+    rm -f "${verify_out}" "${verify_err}"
+    finish 43 failure "post-backup verification found ${diff_count} differences for ${name} (threshold ${VERIFY_THRESHOLD})"
+  fi
+  if [ "${diff_count}" -gt 0 ]; then
+    echo "verification drift for ${name}: ${diff_count} entries differ (within threshold ${VERIFY_THRESHOLD}; expected on live shares)"
+    sed -n '1,10p' "${verify_out}" | sed 's/^/  drift: /'
+    VERIFY_DRIFT=$((VERIFY_DRIFT + diff_count))
+  else
+    echo "verification clean for ${name}"
+  fi
+  rm -f "${verify_out}" "${verify_err}"
 done
 
 if ! mv "${TMP_SNAPSHOT}" "${FINAL_SNAPSHOT}"; then
@@ -257,35 +318,6 @@ fi
 SNAPSHOT="${FINAL_SNAPSHOT}"
 ln -sfn "${RUN_ID}" "${SNAP_ROOT}/latest"
 echo "snapshot promoted: ${SNAPSHOT}"
-
-# Metadata-level verification: a dry-run mirror of every source against the
-# completed snapshot should produce no file-level differences. Full content
-# checks are intentionally not run daily because they would reread terabytes.
-for spec in ${SOURCES}; do
-  name="${spec%%:*}"
-  src="${spec#*:}"
-  verify_out="${STATE_DIR}/verify.${name}.$$"
-  # shellcheck disable=SC2086
-  set -- -aHAXS -n --delete --out-format='%n'
-  for ex in ${EXCLUDES}; do
-    set -- "$@" --exclude "${ex}"
-  done
-  rsync "$@" "${src}/" "${FINAL_SNAPSHOT}/${name}/" >"${verify_out}" 2>&1
-  verify_rc=$?
-  if [ "${verify_rc}" -ne 0 ] && [ "${verify_rc}" -ne 24 ]; then
-    sed -n '1,30p' "${verify_out}"
-    rm -f "${verify_out}"
-    finish 42 failure "verification rsync failed for ${name} with exit code ${verify_rc}"
-  fi
-  if [ -s "${verify_out}" ]; then
-    echo "verification differences for ${name}:"
-    sed -n '1,30p' "${verify_out}"
-    rm -f "${verify_out}"
-    finish 43 failure "post-backup metadata verification found differences for ${name}"
-  fi
-  rm -f "${verify_out}"
-  echo "verification passed for ${name}"
-done
 
 # Retention: retain the newest N complete snapshots. Hard-linked shared content
 # remains allocated until every snapshot referencing it is removed.
