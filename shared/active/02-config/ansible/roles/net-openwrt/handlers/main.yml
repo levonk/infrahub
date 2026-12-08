@@ -26,15 +26,17 @@
 # ansible does not resolve a block nested under a handler name, so the three
 # steps are separate handlers sharing one listen topic; they run in order.
 # ansible.builtin.reboot misdetects busybox boot state, so the reboot is a
-# setsid-detached raw command (busybox has no nohup; setsid survives the ssh
-# session teardown), followed by explicit port 22 down/up waits.
+# start-stop-daemon-detached raw command, followed by explicit port 22
+# down/up waits.
 # ansible does not resolve a block nested under a handler name, so the steps
 # are separate handlers sharing one listen topic; they run in order. The gate
 # is the kernel boot_id, not port 22: a port check alone passes trivially when
 # the device never went down (observed 2026-11-29 — uptime proved no reboot).
-# ansible.builtin.reboot misdetects busybox boot state, so the reboot is a
-# setsid-detached raw command (busybox has no nohup; setsid survives the ssh
-# session teardown).
+# ansible.builtin.reboot misdetects busybox boot state. Do not use plain
+# setsid here: it survives an interactive SSH test but loses a race with
+# dropbear session teardown when launched through Ansible raw, so the router
+# silently never reboots (observed 2026-12-07). BusyBox start-stop-daemon's
+# -b mode performs the double-fork/detach reliably.
 - name: record boot id before wireless reboot
   ansible.builtin.raw: cat /proc/sys/kernel/random/boot_id
   register: wifi_boot_before
@@ -42,7 +44,7 @@
   listen: "reboot device for wireless change"
 
 - name: issue reboot for wireless change
-  ansible.builtin.raw: "setsid sh -c 'sleep 2; /sbin/reboot' >/dev/null 2>&1 </dev/null &"
+  ansible.builtin.raw: "start-stop-daemon -S -b -x /bin/sh -- -c 'sleep 2; /sbin/reboot'"
   ignore_errors: true
   listen: "reboot device for wireless change"
 
