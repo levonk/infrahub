@@ -36,7 +36,10 @@
 # setsid here: it survives an interactive SSH test but loses a race with
 # dropbear session teardown when launched through Ansible raw, so the router
 # silently never reboots (observed 2026-12-07). BusyBox start-stop-daemon's
-# -b mode performs the double-fork/detach reliably.
+# -b mode performs the double-fork/detach reliably. The down/up wait_for
+# checks must run on the controller: when they execute on the target, the
+# reboot kills the checker itself and Ansible waits forever on a dead task
+# process (observed 2026-12-08).
 - name: record boot id before wireless reboot
   ansible.builtin.raw: cat /proc/sys/kernel/random/boot_id
   register: wifi_boot_before
@@ -54,6 +57,7 @@
     host: "{{ ansible_host | default(inventory_hostname) }}"
     state: stopped
     timeout: 90
+  delegate_to: localhost
   ignore_errors: true
   listen: "reboot device for wireless change"
 
@@ -64,6 +68,7 @@
     state: started
     delay: 100
     timeout: 600
+  delegate_to: localhost
   listen: "reboot device for wireless change"
 
 - name: verify wireless reboot actually happened
