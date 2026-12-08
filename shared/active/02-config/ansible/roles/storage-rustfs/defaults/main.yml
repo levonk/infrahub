@@ -42,12 +42,7 @@ rustfs_healthcheck_timeout: "10s"
 rustfs_healthcheck_retries: 3
 rustfs_healthcheck_start_period: "40s"
 
-# Docker connection string for the Windows host (SSH-tunneled)
-# community.docker modules can't run directly on Windows (Ansible core basic.py
-# imports grp, Unix-only). We delegate_to: localhost and connect to the Windows
-# Docker daemon via ssh://. Requires SSH config entry for the Windows host.
-rustfs_docker_host: "ssh://ansible@{{ windows_tailscale_hostname | default(infra_value_rustfs_docker_host) }}.{{ infra_tailscale_tailnet | default(infra_value_rustfs_docker_host) }}"
-
-# Traefik backend URLs (for the dynamic config template)
-rustfs_traefik_backend_url: "http://{{ infra_tailscale_fqdn_windows_docker | default('dtop202311.' ~ (infra_tailscale_tailnet | default(infra_value_rustfs_traefik_backend_url))) }}:{{ infra_port_storage_rustfs_s3_host | default(infra_port_storage_rustfs_s3_host) }}"
-rustfs_console_traefik_backend_url: "http://{{ infra_tailscale_fqdn_windows_docker | default('dtop202311.' ~ (infra_tailscale_tailnet | default(infra_value_rustfs_console_traefik_backend_url))) }}:{{ infra_port_storage_rustfs_console_host | default(infra_port_storage_rustfs_console_host) }}"
+# Traefik backend URLs — rustfs is colocated with Traefik on the cloud server,
+# so backends are the cloud server's tailscale IP + published host ports.
+rustfs_traefik_backend_url: "http://{{ infra_tailscale_ip_cloud_server }}:{{ infra_port_storage_rustfs_s3_host }}"
+rustfs_console_traefik_backend_url: "http://{{ infra_tailscale_ip_cloud_server }}:{{ infra_port_storage_rustfs_console_host }}"
