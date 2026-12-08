@@ -17,6 +17,13 @@ ai_buzz_postgres_user: "buzz"
 ai_buzz_redis_container_name: "{{ infra_hostname_buzz_redis | default(infra_value_ai_buzz_redis_container_name) }}"
 ai_buzz_redis_image: "redis:7-alpine"
 
+# S3 backend selection: "minio" deploys a dedicated Buzz MinIO container;
+# "rustfs" uses the fleet-wide RustFS instance (Windows Docker host, reachable
+# over the tailnet). The endpoint/credential contract is identical either way.
+ai_buzz_s3_backend: "minio"
+ai_buzz_rustfs_endpoint_hostport: "{{ infra_tailscale_ip_windows_docker }}:{{ infra_port_storage_rustfs_s3_host }}"
+ai_buzz_s3_endpoint_hostport: "{{ ai_buzz_rustfs_endpoint_hostport if ai_buzz_s3_backend == 'rustfs' else ai_buzz_minio_container_name ~ ':' ~ (infra_port_ai_buzz_minio_api_container | default(infra_port_storage_rustfs_s3_host)) }}"
+
 # MinIO configuration (Buzz S3-compatible object storage for media)
 ai_buzz_minio_container_name: "{{ infra_hostname_buzz_minio | default(infra_value_ai_buzz_minio_container_name) }}"
 ai_buzz_minio_image: "minio/minio:latest"
