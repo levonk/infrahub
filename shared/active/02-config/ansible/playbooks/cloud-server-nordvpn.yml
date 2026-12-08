@@ -17,6 +17,34 @@
         gather_subset: ["all"]
       tags: ["always"]
 
+    - name: "Load shared infrastructure defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - apps.yml
+        - domains.yml
+        - models.yml
+        - modes.yml
+        - networks.yml
+        - ports.yml
+        - services.yml
+        - storage.yml
+        - timing.yml
+        - values.yml
+      tags: ["always"]
+
+    - name: "Load client infrastructure overrides (levonk)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - domains.yml
+        - hosts.yml
+        - machines.yml
+        - networks.yml
+        - ports.yml
+        - storage.yml
+      tags: ["always"]
+
     - name: "Validate required variables are defined"
       ansible.builtin.assert:
         that:
