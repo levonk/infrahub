@@ -177,7 +177,7 @@
 - name: Ensure Buzz MinIO bucket exists
   community.docker.docker_container:
     name: buzz-mc-bootstrap
-    image: minio/mc:latest
+    image: cgr.dev/chainguard/minio-client:latest  # minio/mc was pulled from Docker Hub in MinIO's 2025 source-only pivot
     state: started
     cleanup: true
     detach: false
@@ -187,8 +187,8 @@
       MC_HOST_buzz: "http://{{ ai_buzz_s3_access_key }}:{{ ai_buzz_s3_secret_key }}@{{ ai_buzz_s3_endpoint_hostport }}"
     command:
       - "mb"
-      - "buzz/{{ ai_buzz_minio_bucket }}"
       - "--ignore-existing"
+      - "buzz/{{ ai_buzz_minio_bucket }}"
     log_driver: json-file
     log_options:
       max-size: "{{ infra_log_max_size }}"
