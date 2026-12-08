@@ -1,0 +1,55 @@
+---
+# Deploy net-merge to Linux and Windows fleet endpoints.
+#
+# macOS is intentionally excluded here: the macOS fleet is configured through
+# nix-darwin (shared/active/02-config/nix/darwin/modules/fleet/net-merge.nix),
+# which installs the pinned universal binary and manages the LaunchAgent.
+#
+# Scope when run with the localnet and windows-docker inventories:
+#   kckinai   — apt package + XDG tray autostart (interactive Linux host)
+#   minime01  — armhf apt package + systemd boot service (headless Linux host)
+#   dtop202311 — pinned Inno installer + highest-available logon task
+#
+# QNAP is not included. QTS has no upstream QPKG/service integration, and its
+# persistent startup mechanism must be validated on the appliance before it is
+# safe to automate. Android remains a manual app install outside Ansible.
+#
+# Usage:
+#   ansible-playbook \
+#     -i levonk/active/02-config/ansible/inventories/localnet.yml \
+#     -i levonk/active/02-config/ansible/inventories/windows-docker.yml \
+#     shared/active/02-config/ansible/playbooks/deploy-net-merge.yml \
+#     --vault-password-file ~/.ansible/vault_password
+
+- name: "Install net-merge on Linux and Windows fleet endpoints"
+  hosts: "localnet_hosts:windows_docker_hosts"
+  gather_facts: true
+  become: false
+
+  pre_tasks:
+    - name: "Validate endpoint platform before applying role"
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['os_family'] in ["Debian", "Windows"]
+        fail_msg: >-
+          {{ inventory_hostname }} has unsupported os_family {{ ansible_facts['os_family'] | default('unknown') }}.
+          This playbook supports Debian-family Linux and Windows only.
+      when: ansible_facts['os_family'] is defined
+
+  roles:
+    - role: host-net-merge
+      tags: ["deploy", "net-merge"]
+      when: net_merge_enabled | bool
+
+# QNAP is isolated in its own play because QTS normally lacks Python and the
+# integration uses raw shell tasks. It remains disabled unless the client sets
+# net_merge_qnap_enabled=true after approving the boot-config partition write.
+- name: "Install net-merge on explicitly enabled QNAP hosts"
+  hosts: qnap_hosts
+  gather_facts: false
+  become: false
+
+  roles:
+    - role: host-net-merge
+      tags: ["deploy", "net-merge", "net-merge-qnap"]
+      when: net_merge_qnap_enabled | default(false) | bool

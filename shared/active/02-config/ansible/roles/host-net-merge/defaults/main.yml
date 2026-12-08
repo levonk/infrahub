@@ -1,0 +1,32 @@
+---
+# net-merge host installation defaults
+# https://github.com/net-merge/net-merge
+
+net_merge_enabled: true
+net_merge_autostart: true
+
+# Linux hosts use the signed upstream apt repository. The repository tracks
+# upstream releases; package-manager pinning is intentionally not imposed here.
+net_merge_apt_repo_url: "https://pkg.net-merge.org/apt"
+net_merge_apt_key_url: "https://pkg.net-merge.org/apt/key.gpg"
+net_merge_apt_key_sha256: "135f03b5162d1e6812aeecb5232ce51239a395037fd283a7a2f6468d47250d9d"
+net_merge_linux_desktop_user: "{{ ansible_user | default('') }}"
+net_merge_linux_desktop_home: "/home/{{ net_merge_linux_desktop_user }}"
+# xdg = tray starts when the interactive user signs in; systemd = foreground
+# `net-merge run` starts at boot for headless hosts. The default uses the
+# fleet's existing interactive_linux_hosts inventory grouping.
+net_merge_linux_autostart_mode: "{{ 'xdg' if inventory_hostname in groups.get('interactive_linux_hosts', []) else 'systemd' }}"
+
+# Windows is pinned because the upstream installer asset is release-specific.
+net_merge_version: "0.4.3"
+net_merge_windows_installer_url: "https://github.com/net-merge/net-merge/releases/download/v{{ net_merge_version }}/net-merge-setup-{{ net_merge_version }}.exe"
+net_merge_windows_installer_sha256: "fc15177dfb2524778e0c2581e7ef1bf9ccc93e80de8542d9c2be1887b3c271b4"
+net_merge_windows_download_dir: "C:\\ProgramData\\net-merge"
+net_merge_windows_install_dir: "C:\\Program Files\\net-merge"
+net_merge_windows_logon_user: "{{ ansible_user | default('ansible') }}"
+net_merge_linux_x86_64_tarball_sha256: "a21a9b24abc2251881871f50f4fe62423ff03be65fae31142f58050a22d7312f"
+
+# QNAP QTS is intentionally opt-in. Upstream does not provide a QPKG or a
+# QTS service integration, so a correct persistent install requires a host-
+# specific startup mechanism rather than pretending QTS is ordinary Linux.
+net_merge_qnap_enabled: false

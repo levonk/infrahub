@@ -1,0 +1,82 @@
+---
+# Windows installation. The Inno installer must run elevated; the Ansible
+# account is expected to be a local administrator as on the existing Windows
+# bootstrap. Autostart is a highest-available logon task for the configured
+# interactive user, matching upstream's no-UAC-at-sign-in design.
+
+- name: "NET-MERGE | Check installer download directory"
+  ansible.windows.win_stat:
+    path: "{{ net_merge_windows_download_dir }}"
+  register: net_merge_windows_download_dir_stat
+  check_mode: false
+
+- name: "NET-MERGE | Create installer download directory"
+  ansible.windows.win_file:
+    path: "{{ net_merge_windows_download_dir }}"
+    state: directory
+
+- name: "NET-MERGE | Download pinned installer"
+  ansible.windows.win_get_url:
+    url: "{{ net_merge_windows_installer_url }}"
+    dest: "{{ net_merge_windows_download_dir }}\\net-merge-setup-{{ net_merge_version }}.exe"
+    checksum: "{{ net_merge_windows_installer_sha256 }}"
+    checksum_algorithm: sha256
+  register: net_merge_installer_download
+  # In first-run check mode win_file only reports the missing directory;
+  # it does not create it, so win_get_url cannot meaningfully probe the dest.
+  when: not ansible_check_mode or net_merge_windows_download_dir_stat.stat.exists
+
+- name: "NET-MERGE | Install or upgrade net-merge when installer input changes"
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    $installer = '{{ net_merge_windows_download_dir }}\net-merge-setup-{{ net_merge_version }}.exe'
+    $exe = '{{ net_merge_windows_install_dir }}\net-merge.exe'
+    $desired = '{{ net_merge_version }}'
+    $current = ''
+    if (Test-Path $exe) {
+      try { $current = (& $exe version | Select-Object -First 1) -replace '^net-merge\s+', '' } catch { $current = '' }
+    }
+    if ($current -eq $desired) {
+      Write-Output 'NET_MERGE_CURRENT'
+      exit 0
+    }
+    $proc = Start-Process -FilePath $installer -ArgumentList '/SILENT', '/NORESTART' -Wait -PassThru
+    if ($proc.ExitCode -ne 0) { throw "net-merge installer exited with $($proc.ExitCode)" }
+    Write-Output 'NET_MERGE_INSTALLED'
+  register: net_merge_windows_install
+  changed_when: "'NET_MERGE_INSTALLED' in net_merge_windows_install.stdout"
+  failed_when: net_merge_windows_install.rc != 0
+  when: not ansible_check_mode
+
+- name: "NET-MERGE | Configure no-UAC sign-in autostart task"
+  community.windows.win_scheduled_task:
+    name: net-merge
+    description: "Starts net-merge at sign-in without a UAC prompt."
+    state: present
+    enabled: true
+    actions:
+      - path: "{{ net_merge_windows_install_dir }}\\net-merge-tray.exe"
+        arguments: tray
+    triggers:
+      - type: logon
+        user_id: "{{ net_merge_windows_logon_user }}"
+        delay: PT10S
+        enabled: true
+    username: "{{ net_merge_windows_logon_user }}"
+    logon_type: interactive_token
+    run_level: highest
+    multiple_instances: 2  # project-lint: disable=magic-int  Task Scheduler enum value 2 = IgnoreNew
+    disallow_start_if_on_batteries: false
+    stop_if_going_on_batteries: false
+    execution_time_limit: PT0S
+    restart_count: 5
+    restart_interval: PT1M
+    start_when_available: true
+    allow_hard_terminate: true
+  when: net_merge_autostart | bool
+
+- name: "NET-MERGE | Remove sign-in autostart task when disabled"
+  community.windows.win_scheduled_task:
+    name: net-merge
+    state: absent
+  when: not net_merge_autostart | bool

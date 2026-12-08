@@ -1,0 +1,32 @@
+---
+# Dispatch by platform. macOS is managed through nix-darwin instead of this
+# role because the fleet's declarative nix-darwin configuration already owns
+# LaunchAgents, sudoers, and system package installation on Macs.
+
+- name: "NET-MERGE | Install on QNAP QTS when explicitly enabled"
+  ansible.builtin.include_tasks: qnap.yml
+  when:
+    - inventory_hostname in groups.get('qnap_hosts', [])
+    - net_merge_qnap_enabled | bool
+    - net_merge_autostart | bool
+
+- name: "NET-MERGE | Install on Debian-family Linux"
+  ansible.builtin.include_tasks: linux.yml
+  when:
+    - ansible_facts.get('os_family') == "Debian"
+    - inventory_hostname not in groups.get('qnap_hosts', [])
+
+- name: "NET-MERGE | Install on Windows"
+  ansible.builtin.include_tasks: windows.yml
+  when: ansible_facts.get('os_family') == "Windows"
+
+- name: "NET-MERGE | Explain unsupported or disabled platforms"
+  ansible.builtin.debug:
+    msg: >-
+      net-merge is not installed on {{ inventory_hostname }} by this role:
+      macOS uses nix-darwin, QNAP requires explicit QTS integration, and other
+      platforms are unsupported by this role.
+  when:
+    - ansible_facts.get('os_family') != "Debian"
+    - ansible_facts.get('os_family') != "Windows"
+    - inventory_hostname not in groups.get('qnap_hosts', [])
