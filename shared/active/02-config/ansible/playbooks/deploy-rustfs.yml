@@ -34,24 +34,32 @@
   become: false
 
   pre_tasks:
-    - name: "Load shared infrastructure port defaults"
+    - name: "Load shared infrastructure defaults"
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../infrastructure/ports.yml"
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - apps.yml
+        - domains.yml
+        - models.yml
+        - modes.yml
+        - networks.yml
+        - ports.yml
+        - services.yml
+        - storage.yml
+        - timing.yml
+        - values.yml
       tags: ["always"]
 
-    - name: "Load shared infrastructure storage defaults"
+    - name: "Load client infrastructure overrides (levonk)"
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../infrastructure/storage.yml"
-      tags: ["always"]
-
-    - name: "Load shared infrastructure domain defaults"
-      ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../infrastructure/domains.yml"
-      tags: ["always"]
-
-    - name: "Load client infrastructure domain overrides"
-      ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/domains.yml"
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - domains.yml
+        - hosts.yml
+        - machines.yml
+        - networks.yml
+        - ports.yml
+        - storage.yml
       tags: ["always"]
 
     - name: "Validate required variables"
@@ -76,19 +84,32 @@
   become: true
 
   pre_tasks:
-    - name: "Load shared infrastructure port defaults"
+    - name: "Load shared infrastructure defaults"
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../infrastructure/ports.yml"
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - apps.yml
+        - domains.yml
+        - models.yml
+        - modes.yml
+        - networks.yml
+        - ports.yml
+        - services.yml
+        - storage.yml
+        - timing.yml
+        - values.yml
       tags: ["always"]
 
-    - name: "Load shared infrastructure domain defaults"
+    - name: "Load client infrastructure overrides (levonk)"
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../infrastructure/domains.yml"
-      tags: ["always"]
-
-    - name: "Load client infrastructure domain overrides"
-      ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/domains.yml"
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - domains.yml
+        - hosts.yml
+        - machines.yml
+        - networks.yml
+        - ports.yml
+        - storage.yml
       tags: ["always"]
 
   tasks:
