@@ -76,6 +76,7 @@ in
     # Keeps OrbStack's /Library/PrivilegedHelperTools helper in sync as
     # root so OrbStack never pops an SMJobBless admin-password dialog.
     ./orbstack-privhelper.nix
+    ./net-merge.nix
   ];
 
   options.infra.fleet = {

@@ -1,0 +1,165 @@
+---
+# Experimental QNAP QTS integration. QTS is not ordinary Linux:
+#   * /usr/local/bin is a firmware ramdisk and does not survive reboot;
+#   * /etc/config is persistent;
+#   * startup requires enabling Misc Autorun and writing autorun.sh to the
+#     raw boot-config partition, which QTS mounts at /tmp/config during boot.
+#
+# This is opt-in through net_merge_qnap_enabled because writing the boot-config
+# partition is inherently more sensitive than a normal package installation.
+# Read-only host inspection confirmed qnap01 is x86_64, has /dev/net/tun, has
+# wget/tar/sha256sum, and exposes boot device /dev/sde (config partition 6).
+
+- name: "NET-MERGE | Validate QNAP runtime prerequisites"
+  ansible.builtin.raw: >-
+    test "$(uname -m)" = "x86_64" &&
+    test -e /dev/net/tun &&
+    test -x /usr/bin/wget &&
+    test -x /bin/tar &&
+    test -x /bin/sha256sum &&
+    test -x /sbin/hal_app &&
+    echo NET_MERGE_QNAP_SUPPORTED
+  register: net_merge_qnap_prereqs
+  changed_when: false
+  failed_when: net_merge_qnap_prereqs.rc != 0
+
+- name: "NET-MERGE | Install persistent QNAP binary"
+  ansible.builtin.raw: |
+    set -eu
+    desired='{{ net_merge_version }}'
+    checksum='{{ net_merge_linux_x86_64_tarball_sha256 }}'
+    url='https://github.com/net-merge/net-merge/releases/download/v{{ net_merge_version }}/net-merge-{{ net_merge_version }}-linux-x86_64.tar.gz'
+    base='/etc/config/net-merge'
+    dest="$base/net-merge"
+
+    mkdir -p "$base" "$base/state"
+    if [ -x "$dest" ]; then
+      case "$("$dest" version 2>/dev/null | head -1)" in
+        *"$desired"*) echo NET_MERGE_QNAP_CURRENT; exit 0 ;;
+      esac
+    fi
+
+    tmp="$base/.install-tmp"
+    rm -rf "$tmp"
+    mkdir -p "$tmp"
+    /usr/bin/wget -q -O "$tmp/net-merge.tar.gz" "$url"
+    actual="$(/bin/sha256sum "$tmp/net-merge.tar.gz" | awk '{print $1}')"
+    if [ "$actual" != "$checksum" ]; then
+      echo "checksum mismatch: got $actual" >&2
+      exit 1
+    fi
+    /bin/tar -xzf "$tmp/net-merge.tar.gz" -C "$tmp"
+    cp "$tmp/net-merge" "$dest.new"
+    chmod 0755 "$dest.new"
+    mv "$dest.new" "$dest"
+    rm -rf "$tmp"
+    echo NET_MERGE_QNAP_INSTALLED
+  register: net_merge_qnap_install
+  changed_when: "'NET_MERGE_QNAP_INSTALLED' in net_merge_qnap_install.stdout"
+  failed_when: net_merge_qnap_install.rc != 0
+  when: not ansible_check_mode
+
+- name: "NET-MERGE | Install persistent QNAP startup wrapper"
+  ansible.builtin.raw: |
+    set -eu
+    base='/etc/config/net-merge'
+    wrapper="$base/start.sh"
+    tmp="$wrapper.new"
+    {
+      printf '%s\n' '#!/bin/sh'
+      printf '%s\n' '# Managed by infrahub host-net-merge.'
+      printf '%s\n' 'sleep 20'
+      printf '%s\n' 'exec /etc/config/net-merge/net-merge run -state-dir /etc/config/net-merge/state >>/etc/config/net-merge/net-merge.log 2>&1'
+    } > "$tmp"
+    chmod 0755 "$tmp"
+    if cmp -s "$tmp" "$wrapper" 2>/dev/null; then
+      rm -f "$tmp"
+      echo NET_MERGE_QNAP_WRAPPER_CURRENT
+    else
+      mv "$tmp" "$wrapper"
+      echo NET_MERGE_QNAP_WRAPPER_CHANGED
+    fi
+  register: net_merge_qnap_wrapper
+  changed_when: "'NET_MERGE_QNAP_WRAPPER_CHANGED' in net_merge_qnap_wrapper.stdout"
+  failed_when: net_merge_qnap_wrapper.rc != 0
+  when:
+    - net_merge_autostart | bool
+    - not ansible_check_mode
+
+- name: "NET-MERGE | Configure QTS boot autorun integration"
+  ansible.builtin.raw: |
+    set -eu
+    changed=0
+
+    if [ "$(/sbin/getcfg Misc Autorun -d 0 2>/dev/null)" != "TRUE" ]; then
+      /sbin/setcfg Misc Autorun TRUE || exit 1
+      changed=1
+    fi
+
+    bootdev="$(/sbin/hal_app --get_boot_pd port_id=0 2>/dev/null)" || exit 1
+    case "$bootdev" in
+      /dev/mmcblk*|/dev/nvme*) part="${bootdev}p6" ;;
+      /dev/*) part="${bootdev}6" ;;
+      *) echo "unexpected boot device: $bootdev" >&2; exit 1 ;;
+    esac
+
+    mounted=0
+    cleanup() {
+      if [ "$mounted" = "1" ]; then
+        umount /tmp/config >/dev/null 2>&1
+      fi
+    }
+    trap cleanup EXIT
+
+    mkdir -p /tmp/config
+    if ! grep -q ' /tmp/config ' /proc/mounts; then
+      mount "$part" /tmp/config || exit 1
+      mounted=1
+    fi
+
+    autorun=/tmp/config/autorun.sh
+    if [ ! -f "$autorun" ]; then
+      printf '#!/bin/sh\n' > "$autorun" || exit 1
+      changed=1
+    fi
+
+    if ! grep -q '^# net-merge-start$' "$autorun"; then
+      {
+        printf '\n'
+        printf '%s\n' '# net-merge-start'
+        printf '%s\n' 'if [ -x /etc/config/net-merge/start.sh ]; then'
+        printf '%s\n' '  /etc/config/net-merge/start.sh &'
+        printf '%s\n' 'fi'
+        printf '%s\n' '# net-merge-end'
+      } >> "$autorun"
+      changed=1
+    fi
+    chmod 0755 "$autorun" || exit 1
+    sync
+
+    if [ "$changed" = "1" ]; then
+      echo NET_MERGE_QNAP_AUTORUNCHANGED
+    else
+      echo NET_MERGE_QNAP_AUTORUNCURRENT
+    fi
+  register: net_merge_qnap_autorun
+  changed_when: "'NET_MERGE_QNAP_AUTORUNCHANGED' in net_merge_qnap_autorun.stdout"
+  failed_when: net_merge_qnap_autorun.rc != 0
+  when:
+    - net_merge_autostart | bool
+    - not ansible_check_mode
+
+- name: "NET-MERGE | Start QNAP service when not already running"
+  ansible.builtin.raw: |
+    if pidof net-merge >/dev/null 2>&1; then
+      echo NET_MERGE_QNAP_ALREADY_RUNNING
+    else
+      setsid /etc/config/net-merge/start.sh >/dev/null 2>&1 < /dev/null &
+      echo NET_MERGE_QNAP_STARTED
+    fi
+  register: net_merge_qnap_start
+  changed_when: "'NET_MERGE_QNAP_STARTED' in net_merge_qnap_start.stdout"
+  failed_when: net_merge_qnap_start.rc != 0
+  when:
+    - net_merge_autostart | bool
+    - not ansible_check_mode

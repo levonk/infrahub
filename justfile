@@ -24,6 +24,7 @@ PB_SITE := ANSIBLE_ROOT + "/playbooks/cloud-server-site.yml"
 PB_LOCALNET_TAILSCALE := ANSIBLE_ROOT + "/playbooks/localnet-tailscale.yml"
 PB_AI_INFERENCE := ANSIBLE_ROOT + "/playbooks/bootstrap-ai-inference-host.yml"
 PB_ORCA_LINUX_DESKTOP := ANSIBLE_ROOT + "/playbooks/install-orca-linux-desktop.yml"
+PB_NET_MERGE := ANSIBLE_ROOT + "/playbooks/deploy-net-merge.yml"
 
 # Validation playbooks
 PB_VAL_BOOTSTRAP := ANSIBLE_ROOT + "/playbooks/validate-bootstrap.yml"
@@ -931,6 +932,36 @@ ansible_install_orca_linux_desktop_check_impl *ANSIBLE_ARGS:
     {{_log}}
     log_start "Checking Orca desktop installation on interactive Linux hosts (--check --diff)"
     ansible-playbook -i {{LOCALNET_INVENTORY}} {{PB_ORCA_LINUX_DESKTOP}} \
+      --check --diff --vault-password-file ~/.ansible/vault_password {{ANSIBLE_ARGS}}
+
+# Install net-merge on Linux and Windows fleet endpoints. This intentionally
+# uses both inventories because the role covers Debian-family localnet hosts
+# and the Windows desktop host. macOS is deployed separately through nix-darwin.
+# Optional ANSIBLE_ARGS can narrow scope, for example: --limit kckinai
+ansible-deploy-net-merge *ANSIBLE_ARGS:
+    @just _devbox ansible_deploy_net_merge_impl {{ANSIBLE_ARGS}}
+
+[private]
+ansible_deploy_net_merge_impl *ANSIBLE_ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{_log}}
+    log_start "Installing net-merge on Linux and Windows fleet endpoints"
+    ansible-playbook -i {{LOCALNET_INVENTORY}} -i {{WINDOWS_INVENTORY}} {{PB_NET_MERGE}} \
+      --vault-password-file ~/.ansible/vault_password {{ANSIBLE_ARGS}}
+
+# Dry-run net-merge installation (--check --diff). Note: win_shell installer
+# tasks are inherently imperfect in Ansible check mode even when skipped there.
+ansible-deploy-net-merge-check *ANSIBLE_ARGS:
+    @just _devbox ansible_deploy_net_merge_check_impl {{ANSIBLE_ARGS}}
+
+[private]
+ansible_deploy_net_merge_check_impl *ANSIBLE_ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{_log}}
+    log_start "Checking net-merge installation on Linux and Windows endpoints (--check --diff)"
+    ansible-playbook -i {{LOCALNET_INVENTORY}} -i {{WINDOWS_INVENTORY}} {{PB_NET_MERGE}} \
       --check --diff --vault-password-file ~/.ansible/vault_password {{ANSIBLE_ARGS}}
 
 # Deploy whisper.cpp STT server (CUDA container) on kckinai (localnet)

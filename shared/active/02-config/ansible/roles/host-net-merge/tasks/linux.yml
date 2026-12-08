@@ -1,0 +1,187 @@
+---
+# Debian-family Linux installation. Upstream's .deb postinstall grants the
+# binary CAP_NET_ADMIN/CAP_NET_RAW, so the tray can run as the signed-in user
+# without a root daemon or sudo rule.
+
+- name: "NET-MERGE | Validate Linux desktop user"
+  ansible.builtin.assert:
+    that:
+      - net_merge_linux_desktop_user | length > 0
+      - net_merge_linux_desktop_home | length > 0
+    fail_msg: "Set net_merge_linux_desktop_user and net_merge_linux_desktop_home for {{ inventory_hostname }}."
+
+- name: "NET-MERGE | Install apt transport prerequisites"
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - curl
+      - libcap2-bin
+      - python3-debian
+    state: present
+    update_cache: true
+  become: true
+
+- name: "NET-MERGE | Install upstream apt repository signing key"
+  ansible.builtin.get_url:
+    url: "{{ net_merge_apt_key_url }}"
+    dest: /usr/share/keyrings/net-merge.gpg
+    checksum: "sha256:{{ net_merge_apt_key_sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  register: net_merge_repo_key
+
+- name: "NET-MERGE | Configure upstream apt repository"
+  ansible.builtin.deb822_repository:
+    name: net-merge
+    types:
+      - deb
+    uris:
+      - "{{ net_merge_apt_repo_url }}"
+    suites:
+      - stable
+    components:
+      - main
+    signed_by: /usr/share/keyrings/net-merge.gpg
+    state: present
+  become: true
+  register: net_merge_repo
+
+- name: "NET-MERGE | Install net-merge package"
+  ansible.builtin.apt:
+    name: net-merge
+    state: present
+    update_cache: true
+  become: true
+  # In check mode the new repository/key is not actually written, so apt
+  # cannot yet see the package. Skip only that unrepresentative first-run
+  # check-mode install; real runs always execute this task.
+  when: not ansible_check_mode or (net_merge_repo_key is not changed and net_merge_repo is not changed)
+
+- name: "NET-MERGE | Ensure user config directory exists"
+  ansible.builtin.file:
+    path: "{{ net_merge_linux_desktop_home }}/.config"
+    state: directory
+    owner: "{{ net_merge_linux_desktop_user }}"
+    group: "{{ net_merge_linux_desktop_user }}"
+    mode: "0700"
+  become: true
+  when:
+    - net_merge_autostart | bool
+    - net_merge_linux_autostart_mode == "xdg"
+
+- name: "NET-MERGE | Ensure XDG autostart directory exists"
+  ansible.builtin.file:
+    path: "{{ net_merge_linux_desktop_home }}/.config/autostart"
+    state: directory
+    owner: "{{ net_merge_linux_desktop_user }}"
+    group: "{{ net_merge_linux_desktop_user }}"
+    mode: "0700"
+  become: true
+  when:
+    - net_merge_autostart | bool
+    - net_merge_linux_autostart_mode == "xdg"
+
+- name: "NET-MERGE | Configure tray autostart at graphical sign-in"
+  ansible.builtin.copy:
+    dest: "{{ net_merge_linux_desktop_home }}/.config/autostart/net-merge.desktop"
+    owner: "{{ net_merge_linux_desktop_user }}"
+    group: "{{ net_merge_linux_desktop_user }}"
+    mode: "0600"
+    content: |
+      [Desktop Entry]
+      Type=Application
+      Name=net-merge
+      Comment=Use all your network adapters at once
+      Exec=/usr/bin/net-merge tray
+      Terminal=false
+      X-GNOME-Autostart-enabled=true
+  become: true
+  when:
+    - net_merge_autostart | bool
+    - net_merge_linux_autostart_mode == "xdg"
+
+- name: "NET-MERGE | Remove tray autostart when disabled"
+  ansible.builtin.file:
+    path: "{{ net_merge_linux_desktop_home }}/.config/autostart/net-merge.desktop"
+    state: absent
+  become: true
+  when:
+    - not net_merge_autostart | bool or net_merge_linux_autostart_mode != "xdg"
+
+- name: "NET-MERGE | Configure boot service for headless Linux hosts"
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/net-merge.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=net-merge multi-adapter connection balancing
+      Documentation=https://github.com/net-merge/net-merge
+      Wants=network-online.target
+      After=network-online.target
+
+      [Service]
+      Type=simple
+      User={{ net_merge_linux_desktop_user }}
+      Environment=HOME={{ net_merge_linux_desktop_home }}
+      ExecStart=/usr/bin/net-merge run
+      Restart=on-failure
+      RestartSec=10s
+      TimeoutStopSec=20s
+      AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+      CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+      PrivateTmp=true
+      ProtectSystem=full
+      ProtectHome=false
+
+      [Install]
+      WantedBy=multi-user.target
+  become: true
+  register: net_merge_systemd_unit
+  when:
+    - net_merge_autostart | bool
+    - net_merge_linux_autostart_mode == "systemd"
+
+- name: "NET-MERGE | Enable boot service for headless Linux hosts"
+  ansible.builtin.systemd:
+    name: net-merge
+    enabled: true
+    state: started
+    daemon_reload: "{{ net_merge_systemd_unit is changed }}"
+  become: true
+  when:
+    - net_merge_autostart | bool
+    - net_merge_linux_autostart_mode == "systemd"
+    - not ansible_check_mode or net_merge_systemd_unit is not changed
+
+- name: "NET-MERGE | Check for existing boot service when disabled"
+  ansible.builtin.stat:
+    path: /etc/systemd/system/net-merge.service
+  become: true
+  register: net_merge_existing_systemd_unit
+  when:
+    - not net_merge_autostart | bool
+    - net_merge_linux_autostart_mode == "systemd"
+
+- name: "NET-MERGE | Disable existing boot service when headless autostart is disabled"
+  ansible.builtin.systemd:
+    name: net-merge
+    enabled: false
+    state: stopped
+  become: true
+  when:
+    - not net_merge_autostart | bool
+    - net_merge_linux_autostart_mode == "systemd"
+    - net_merge_existing_systemd_unit.stat.exists | default(false)
+
+- name: "NET-MERGE | Remove boot service unit when headless autostart is disabled"
+  ansible.builtin.file:
+    path: /etc/systemd/system/net-merge.service
+    state: absent
+  become: true
+  when:
+    - not net_merge_autostart | bool
+    - net_merge_linux_autostart_mode == "systemd"
