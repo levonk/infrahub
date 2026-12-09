@@ -232,17 +232,12 @@
       when: tailscale_bin_check.rc == 0
       tags: ["always", "bootstrap-verify"]
 
-    # A previously authorized node only wants running=true. Re-supplying an
-    # auth key can make startup fail after the key expires, even though the
-    # node already has valid tailnet state (upstream tailscale/tailscale#19501).
+    # Bare `tailscale up` only sets WantRunning=true and preserves the stored
+    # preferences. Passing a partial settings list makes the CLI reject the
+    # operation whenever the node has any other non-default preference.
     - name: "Restart previously authorized Tailscale node"
       ansible.builtin.command: >
         {{ tailscale_cli_path }} up
-        --hostname {{ macos_tailscale_hostname }}
-        --accept-routes
-        --accept-dns
-        --advertise-exit-node
-        --exit-node-allow-lan-access
       register: tailscale_restart
       changed_when: true
       failed_when: false
@@ -255,12 +250,12 @@
     - name: "Join Tailscale if not connected"
       ansible.builtin.command: >
         {{ tailscale_cli_path }} up
+        --reset
         --authkey {{ vpn_tailscale_auth_key }}
         --hostname {{ macos_tailscale_hostname }}
         --accept-routes
         --accept-dns
         --advertise-exit-node
-        --exit-node-allow-lan-access
       when:
         - tailscale_bin_check.rc == 0
         - tailscale_check is defined
