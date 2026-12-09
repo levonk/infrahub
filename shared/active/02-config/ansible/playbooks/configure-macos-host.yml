@@ -198,15 +198,34 @@
       become: true
       tags: ["always", "bootstrap-verify"]
 
+    # Intel Macs use the macsys Tailscale.app. The Nix standalone CLI in
+    # /run/current-system/sw/bin must not shadow the app's own hybrid binary:
+    # the standalone CLI looks for a tailscaled socket that does not exist on
+    # macsys hosts. Prefer the app binary whenever it is present; ARM hosts
+    # using services.tailscale do not install the app and fall back to PATH.
+    - name: "Detect macsys Tailscale app CLI"
+      ansible.builtin.stat:
+        path: /Applications/Tailscale.app/Contents/MacOS/Tailscale
+      register: macos_tailscale_app_cli
+      tags: ["always", "bootstrap-verify"]
+
+    - name: "Resolve Tailscale CLI path"
+      ansible.builtin.set_fact:
+        tailscale_cli_path: >-
+          {{ '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
+             if macos_tailscale_app_cli.stat.exists | default(false)
+             else 'tailscale' }}
+      tags: ["always", "bootstrap-verify"]
+
     - name: "Check if Tailscale CLI is installed"
-      ansible.builtin.command: command -v tailscale
+      ansible.builtin.command: "{{ tailscale_cli_path }} version"
       register: tailscale_bin_check
       changed_when: false
       failed_when: false
       tags: ["always", "bootstrap-verify"]
 
     - name: "Check if Tailscale is connected"
-      ansible.builtin.command: tailscale status
+      ansible.builtin.command: "{{ tailscale_cli_path }} status"
       register: tailscale_check
       changed_when: false
       failed_when: false
@@ -215,7 +234,7 @@
 
     - name: "Join Tailscale if not connected"
       ansible.builtin.command: >
-        tailscale up
+        {{ tailscale_cli_path }} up
         --authkey {{ vpn_tailscale_auth_key }}
         --hostname {{ macos_tailscale_hostname }}
         --accept-routes
@@ -223,7 +242,7 @@
       when:
         - tailscale_bin_check.rc == 0
         - tailscale_check is defined
-        - tailscale_check.rc != 0 or "Logged out" in tailscale_check.stdout
+        - tailscale_check.rc != 0 or "Logged out" in tailscale_check.stdout or "Tailscale is stopped" in tailscale_check.stdout
         - vpn_tailscale_auth_key is defined
         - vpn_tailscale_auth_key | length > 0
       no_log: true
