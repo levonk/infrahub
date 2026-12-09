@@ -609,6 +609,27 @@
     # persist in the store, so re-running the playbook resumes instead of
     # restarting. The timeout is a ceiling, not an estimate — override per
     # host for very slow hardware.
+    # Vanilla-Nix hosts do not use nix.custom.conf; their settings are
+    # written directly to nix.conf. A stale custom.conf left behind by an
+    # earlier Determinate-style generation makes nix-darwin's activation
+    # precheck abort before any activation scripts run. Park it before the
+    # apply. Determinate hosts must keep theirs because nix-darwin uses it
+    # to deliver substituter settings through Determinate's !include.
+    - name: "Park stale nix.custom.conf on vanilla Nix hosts"
+      ansible.builtin.shell:
+        cmd: |
+          if [ -e /etc/nix/nix.custom.conf ] || [ -L /etc/nix/nix.custom.conf ]; then
+            mv -f /etc/nix/nix.custom.conf /etc/nix/nix.custom.conf.before-nix-darwin
+            echo moved
+          else
+            echo absent
+          fi
+      become: true
+      register: nix_custom_conf_park
+      changed_when: "'moved' in nix_custom_conf_park.stdout"
+      when: macos_nix_flavor | default('determinate') == 'vanilla'
+      tags: ["nix-darwin", "apply"]
+
     - name: "Apply nix-darwin configuration"
       ansible.builtin.command: >
         /nix/var/nix/profiles/default/bin/nix run {{ macos_nix_darwin_apply_ref }} -- switch
@@ -626,6 +647,21 @@
       # signal. We tolerate non-zero exit here so the gate can run.
       failed_when: false
       tags: ["nix-darwin", "apply"]
+
+    - name: "Fail when nix-darwin activation never ran"
+      ansible.builtin.fail:
+        msg: |
+          nix-darwin activation aborted before running activation scripts.
+          This is not a Homebrew bundle failure; the system generation was
+          built but not activated. Resolve the precheck conflict and rerun.
+          Switch stderr (tail):
+          {{ nix_darwin_switch.stderr_lines[-8:] | default(['no stderr']) }}
+      when:
+        - nix_darwin_switch.rc | default(0) != 0
+        - >-
+          (nix_darwin_switch.stderr | default('') is search('aborting activation'))
+          or (nix_darwin_switch.stderr | default('') is search('Unexpected files in /etc'))
+      tags: ["nix-darwin", "verify"]
 
     # ---------------------------------------------------------------------------
     # Verification gate — ensure the new generation is actually active before
