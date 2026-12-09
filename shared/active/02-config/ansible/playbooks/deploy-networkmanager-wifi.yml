@@ -1,0 +1,36 @@
+---
+# Deploy declarative NetworkManager Wi-Fi client profiles to Linux hosts.
+#
+# Profiles are client-inventory driven through host_networkmanager_wifi_connections;
+# passphrases must be vault references, never plaintext shared configuration.
+#
+# Usage:
+#   ansible-playbook \
+#     -i levonk/active/02-config/ansible/inventories/localnet.yml \
+#     shared/active/02-config/ansible/playbooks/deploy-networkmanager-wifi.yml \
+#     --vault-password-file ~/.ansible/vault_password
+
+- name: "Configure NetworkManager Wi-Fi client profiles"
+  hosts: localnet_hosts
+  gather_facts: true
+  become: false
+
+  pre_tasks:
+    - name: "Validate endpoint platform before applying role"
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['os_family'] == "Debian"
+        fail_msg: >-
+          {{ inventory_hostname }} has unsupported os_family {{ ansible_facts['os_family'] | default('unknown') }}.
+          This playbook supports Debian-family Linux only.
+      when:
+        - ansible_facts['os_family'] is defined
+        - host_networkmanager_wifi_connections | default([]) | length > 0
+
+  roles:
+    - role: host-networkmanager-wifi
+      tags: ["deploy", "networkmanager-wifi", "wifi"]
+      when:
+        - ansible_facts.get('os_family') == "Debian"
+        - host_networkmanager_wifi_enabled | default(true) | bool
+        - host_networkmanager_wifi_connections | default([]) | length > 0

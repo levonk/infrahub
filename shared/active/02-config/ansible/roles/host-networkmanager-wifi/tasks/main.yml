@@ -1,0 +1,134 @@
+---
+# Configure NetworkManager Wi-Fi client profiles. Secrets are consumed only
+# through the nmcli module and the profile task is fully no_log so passphrases
+# do not appear in Ansible output, diffs, or logs.
+
+- name: "WIFI | Validate supported platform"
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.get('os_family') == "Debian"
+    fail_msg: "host-networkmanager-wifi currently supports Debian-family Linux only."
+
+- name: "WIFI | Validate non-secret connection fields"
+  ansible.builtin.assert:
+    that:
+      - >-
+        host_networkmanager_wifi_connections
+        | selectattr('conn_name', 'defined')
+        | selectattr('conn_name')
+        | list
+        | length == host_networkmanager_wifi_connections | length
+      - >-
+        host_networkmanager_wifi_connections
+        | selectattr('ssid', 'defined')
+        | selectattr('ssid')
+        | list
+        | length == host_networkmanager_wifi_connections | length
+      - >-
+        host_networkmanager_wifi_connections
+        | selectattr('ifname', 'defined')
+        | selectattr('ifname')
+        | list
+        | length == host_networkmanager_wifi_connections | length
+      - >-
+        (host_networkmanager_wifi_connections
+        | map(attribute='key_mgmt', default='wpa-psk')
+        | list
+        | difference(host_networkmanager_wifi_key_mgmt_types)) | length == 0
+    fail_msg: >-
+      Every host_networkmanager_wifi_connections entry needs conn_name, ssid,
+      ifname, and key_mgmt in {{ host_networkmanager_wifi_key_mgmt_types }}.
+  when:
+    - host_networkmanager_wifi_enabled | bool
+    - host_networkmanager_wifi_connections | length > 0
+
+- name: "WIFI | Validate all Wi-Fi passphrases are present"
+  ansible.builtin.assert:
+    that:
+      - >-
+        host_networkmanager_wifi_connections
+        | selectattr('psk', 'defined')
+        | selectattr('psk')
+        | list
+        | length == host_networkmanager_wifi_connections | length
+    fail_msg: >-
+      One or more host_networkmanager_wifi_connections entries has an empty or
+      undefined psk. Check the vault-backed passphrase variable before deploying.
+  when:
+    - host_networkmanager_wifi_enabled | bool
+    - host_networkmanager_wifi_connections | length > 0
+
+- name: "WIFI | Install NetworkManager"
+  ansible.builtin.apt:
+    name: network-manager
+    state: present
+    update_cache: true
+  become: true
+  when:
+    - host_networkmanager_wifi_enabled | bool
+    - host_networkmanager_wifi_connections | length > 0
+
+- name: "WIFI | Configure declarative Wi-Fi profiles"
+  community.general.nmcli:
+    type: wifi
+    conn_name: "{{ item.conn_name }}"
+    ifname: "{{ item.ifname }}"
+    ssid: "{{ item.ssid }}"
+    autoconnect: "{{ item.autoconnect | default(true) }}"
+    autoconnect_priority: "{{ item.autoconnect_priority | default(omit) }}"
+    route_metric4: "{{ item.route_metric4 | default(omit) }}"
+    wifi_sec:
+      key-mgmt: "{{ item.key_mgmt | default('wpa-psk') }}"
+      psk: "{{ item.psk }}"
+    state: present
+    conn_reload: true
+  become: true
+  loop: "{{ host_networkmanager_wifi_connections }}"
+  loop_control:
+    label: "{{ item.conn_name }}"
+  no_log: true
+  when:
+    - host_networkmanager_wifi_enabled | bool
+    - host_networkmanager_wifi_connections | length > 0
+
+- name: "WIFI | Activate configured Wi-Fi profiles"
+  community.general.nmcli:
+    conn_name: "{{ item }}"
+    state: up
+  become: true
+  loop: "{{ host_networkmanager_wifi_connections | map(attribute='conn_name') | list }}"
+  loop_control:
+    label: "{{ item }}"
+  when:
+    - not ansible_check_mode
+    - host_networkmanager_wifi_enabled | bool
+    - host_networkmanager_wifi_connections | length > 0
+
+- name: "WIFI | Read active NetworkManager connections"
+  ansible.builtin.command:
+    cmd: nmcli -t -f NAME,DEVICE,TYPE,STATE connection show --active
+  become: true
+  register: host_networkmanager_wifi_active
+  changed_when: false
+  check_mode: false
+  when:
+    - not ansible_check_mode
+    - host_networkmanager_wifi_enabled | bool
+    - host_networkmanager_wifi_connections | length > 0
+
+- name: "WIFI | Verify configured Wi-Fi profiles are active"
+  ansible.builtin.assert:
+    that:
+      - >-
+        host_networkmanager_wifi_active.stdout_lines
+        | select('match', '^' ~ (item | regex_escape) ~ ':')
+        | list
+        | length > 0
+    fail_msg: "NetworkManager profile {{ item }} is not active."
+  loop: "{{ host_networkmanager_wifi_connections | map(attribute='conn_name') | list }}"
+  loop_control:
+    label: "{{ item }}"
+  when:
+    - not ansible_check_mode
+    - host_networkmanager_wifi_enabled | bool
+    - host_networkmanager_wifi_connections | length > 0
