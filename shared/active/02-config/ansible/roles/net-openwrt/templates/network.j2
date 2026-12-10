@@ -6,12 +6,17 @@ config interface 'loopback'
 	option ipaddr '127.0.0.1'
 	option netmask '255.0.0.0'
 
+{% if openwrt_ipv6_enabled | bool %}
 config globals 'globals'
 	option ula_prefix 'fd00:0:0:1::/64'
+{% endif %}
 
 config device
 	option name '{{ openwrt_lan_device }}'
 	option type 'bridge'
+{% if not (openwrt_ipv6_enabled | bool) %}
+	option ipv6 '0'
+{% endif %}
 {% for port in openwrt_lan_ports %}
 	list ports '{{ port }}'
 {% endfor %}
@@ -19,6 +24,10 @@ config device
 config interface 'lan'
 	option device '{{ openwrt_lan_device }}{{ '.' ~ openwrt_lan_pvid if openwrt_bridge_vlans | length > 0 else '' }}'
 	option proto '{{ openwrt_lan_proto }}'
+{% if not (openwrt_ipv6_enabled | bool) %}
+	option ipv6 '0'
+	option delegate '0'
+{% endif %}
 {% if openwrt_lan_proto == 'static' %}
 	option ipaddr '{{ openwrt_lan_ipaddr }}'
 	option netmask '{{ openwrt_lan_netmask }}'
@@ -48,6 +57,9 @@ config device
 	option name 'br-{{ iface.name }}'
 	option type 'bridge'
 	option bridge_empty '{{ '1' if iface.bridge_empty | default(true) else '0' }}'
+{% if not (openwrt_ipv6_enabled | bool) %}
+	option ipv6 '0'
+{% endif %}
 {% for port in iface.ports %}
 	list ports '{{ port }}'
 {% endfor %}
@@ -56,6 +68,9 @@ config device
 config interface '{{ iface.name }}'
 	option device '{{ iface.device | default('br-' ~ iface.name) }}'
 	option proto '{{ iface.proto | default('static') }}'
+{% if not (openwrt_ipv6_enabled | bool) %}
+	option ipv6 '0'
+{% endif %}
 {% if (iface.proto | default('static')) == 'static' %}
 	option ipaddr '{{ iface.ipaddr }}'
 	option netmask '{{ iface.netmask | default('255.255.255.0') }}'
@@ -68,6 +83,9 @@ config interface '{{ wan.name }}'
 	option proto '{{ wan.proto | default('dhcp') }}'
 	option device '{{ wan.device | default(openwrt_wan_port) }}'
 	option metric '{{ wan.metric | default(loop.index * 10) }}'
+{% if not (openwrt_ipv6_enabled | bool) %}
+	option ipv6 '0'
+{% endif %}
 {% if (wan.proto | default('dhcp')) == 'static' %}
 	option ipaddr '{{ wan.ipaddr }}'
 	option netmask '{{ wan.netmask | default('255.255.255.0') }}'

@@ -139,6 +139,55 @@
       when: openwrt_mode == "router" or ((openwrt_extra_interfaces | default([])) | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0)
       tags: ["validate", "openwrt"]
 
+    - name: "Check IPv6 services are committed when disabled"
+      ansible.builtin.set_fact:
+        validation_results: >-
+          {{ validation_results + [{'check': 'IPv6 disabled: lan dhcpv6/ra/ndp disabled', 'ok': ("dhcp.lan.dhcpv6='disabled'" in (openwrt_uci_dhcp.stdout | default(''))) and ("dhcp.lan.ra='disabled'" in (openwrt_uci_dhcp.stdout | default(''))) and ("dhcp.lan.ndp='disabled'" in (openwrt_uci_dhcp.stdout | default(''))), 'fix': 'IPv6 was requested off but dhcp.lan still advertises IPv6 services; redeploy OpenWrt and confirm odhcpd restarted'}] }}
+      when: >-
+        not (openwrt_ipv6_enabled | default(true) | bool)
+        and openwrt_mode == "router"
+      tags: ["validate", "openwrt"]
+
+    - name: "Live system UCI config"
+      ansible.builtin.command: uci show system
+      register: openwrt_uci_system
+      changed_when: false
+      failed_when: false
+      tags: ["validate", "openwrt"]
+
+    - name: "Record cron log level committed check"
+      ansible.builtin.set_fact:
+        validation_results: >-
+          {{ validation_results + [{'check': 'cronloglevel ' + (openwrt_cronloglevel | default('7') | string) + ' committed', 'ok': ("system.@system[0].cronloglevel='" + (openwrt_cronloglevel | default('7') | string) + "'") in (openwrt_uci_system.stdout | default('')), 'fix': 'cronloglevel missing from /etc/config/system; redeploy OpenWrt'}] }}
+      tags: ["validate", "openwrt"]
+
+    - name: "crond process list"
+      ansible.builtin.command: ps w
+      register: openwrt_crond_ps
+      changed_when: false
+      failed_when: false
+      tags: ["validate", "openwrt"]
+
+    - name: "Record crond effective log level check"
+      ansible.builtin.set_fact:
+        validation_results: >-
+          {{ validation_results + [{'check': 'crond running with log level ' + (openwrt_cronloglevel | default('7') | string), 'ok': ((openwrt_crond_ps.rc | default(1)) == 0) and (('-l ' + (openwrt_cronloglevel | default('7') | string)) in (openwrt_crond_ps.stdout | default(''))), 'fix': 'crond is still running with the old log level; restart cron or redeploy so the system handler restarts it'}] }}
+      tags: ["validate", "openwrt"]
+
+    - name: "Live network UCI config"
+      ansible.builtin.command: uci show network
+      register: openwrt_uci_network
+      changed_when: false
+      failed_when: false
+      tags: ["validate", "openwrt"]
+
+    - name: "Record IPv6-disabled network checks"
+      ansible.builtin.set_fact:
+        validation_results: >-
+          {{ validation_results + [{'check': 'IPv6 disabled: no ULA prefix and lan ipv6=0', 'ok': ('ula_prefix' not in (openwrt_uci_network.stdout | default(''))) and ("network.lan.ipv6='0'" in (openwrt_uci_network.stdout | default(''))), 'fix': 'IPv6 was requested off but network config still has ULA or lacks lan ipv6=0; redeploy OpenWrt and reload/restart network'}] }}
+      when: not (openwrt_ipv6_enabled | default(true) | bool)
+      tags: ["validate", "openwrt"]
+
     - name: "Check rebind exceptions are committed"
       ansible.builtin.set_fact:
         validation_results: "{{ validation_results + [{'check': 'dnsmasq rebind exception ' + item, 'ok': item in (openwrt_uci_dhcp.stdout | default(''))}] }}"

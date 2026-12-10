@@ -63,6 +63,7 @@
   notify:
     - reload system
     - restart log
+    - restart cron
 
 - name: Render /etc/config/network
   ansible.builtin.template:
@@ -103,7 +104,9 @@
     dest: /etc/config/dhcp
     mode: "0644"
   when: openwrt_mode == "router" or (openwrt_extra_interfaces | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0)
-  notify: reload dnsmasq
+  notify:
+    - reload dnsmasq
+    - reload odhcpd
 
 - name: Render /etc/config/firewall (router mode)
   ansible.builtin.template:
