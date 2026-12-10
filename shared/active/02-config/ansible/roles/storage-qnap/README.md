@@ -207,8 +207,14 @@ just levonk-validate-qnap
 
 The validation playbook checks that the script is installed, executable,
 shell-syntax-valid, scheduled in cron, and that required source shares exist.
-Runtime backup health must additionally be checked through the status files
-and external dead-man monitor once configured.
+It also reads `last-status.env` and fails when the latest backup did not
+complete successfully within the last 36 hours or the disk is not power-safe.
+
+QTS ships rsync 3.0.7, which can emit a spurious
+`rsync error: syntax or usage error (code 1)` after an otherwise successful
+dry-run comparison that finds differences. The backup script therefore uses
+`--stats` during verification and accepts that specific exit only when the
+`(DRY RUN)` completion marker proves that rsync finished the comparison.
 
 ### Manual operational commands
 
