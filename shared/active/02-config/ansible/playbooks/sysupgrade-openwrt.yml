@@ -38,6 +38,18 @@
     openwrt_sysupgrade_local_backup: "/tmp/{{ inventory_hostname }}-pre-sysupgrade-backup.tar.gz"
     openwrt_sysupgrade_ignore_minor_compat: false
     openwrt_sysupgrade_compat_args: "{{ '--ignore-minor-compat-version ' if openwrt_sysupgrade_ignore_minor_compat | bool else '' }}"
+    openwrt_sysupgrade_bootstrap_python_packages:
+      - python3-light
+      - python3-codecs
+      - python3-ctypes
+      - python3-logging
+      - python3-urllib
+      - python3-email
+      - python3-openssl
+      - python3-multiprocessing
+      - python3-decimal
+      - python3-pydoc
+      - openssh-sftp-server
 
   pre_tasks:
     - name: "Require explicit single-host confirmation"
@@ -76,6 +88,25 @@
       when:
         - openwrt_sysupgrade_expected_sha256 is defined
         - (openwrt_sysupgrade_expected_sha256 | string | length) > 0
+
+    - name: "Check whether Python can execute Ansible modules"
+      ansible.builtin.raw: >-
+        python3 -c 'import encodings.idna, ctypes, logging, urllib.request, email, ssl, multiprocessing, decimal, pydoc' 2>/dev/null
+      register: openwrt_sysupgrade_python_check
+      changed_when: false
+      failed_when: false
+
+    - name: "Bootstrap Python support for Ansible file operations"
+      ansible.builtin.raw: >-
+        if [ -x "$(command -v apk)" ]; then
+          apk add {{ openwrt_sysupgrade_bootstrap_python_packages | join(' ') }}
+        else
+          opkg update && opkg install {{ openwrt_sysupgrade_bootstrap_python_packages | join(' ') }}
+        fi
+      when: openwrt_sysupgrade_python_check.rc != 0
+
+    - name: "Verify Python module execution before file transfer"
+      ansible.builtin.ping:
 
   tasks:
     - name: "Record boot id before sysupgrade"
