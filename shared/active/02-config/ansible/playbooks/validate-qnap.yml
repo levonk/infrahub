@@ -588,6 +588,47 @@
       when: storage_qnap_backup_enabled | default(false) | bool
       tags: ["validate", "qnap", "backup"]
 
+    - name: "Check external backup runtime health"
+      ansible.builtin.raw: |
+        status_file="{{ storage_qnap_backup_state_dir }}/last-status.env"
+        status=missing
+        power_safe=unknown
+        ended_epoch=0
+        verify_drift=unknown
+        snapshot=''
+        age_seconds=999999999
+        if [ -f "${status_file}" ]; then
+          status="$(sed -n 's/^status=//p' "${status_file}" | head -n 1)"
+          power_safe="$(sed -n 's/^power_safe=//p' "${status_file}" | head -n 1)"
+          ended_epoch="$(sed -n 's/^ended_epoch=//p' "${status_file}" | head -n 1)"
+          verify_drift="$(sed -n 's/^verify_drift=//p' "${status_file}" | head -n 1)"
+          snapshot="$(sed -n 's/^snapshot=//p' "${status_file}" | head -n 1)"
+          case "${ended_epoch}" in
+            ''|*[!0-9]*) ended_epoch=0 ;;
+          esac
+          now_epoch="$(date +%s)"
+          if [ "${ended_epoch}" -gt 0 ] && [ "${now_epoch}" -ge "${ended_epoch}" ]; then
+            age_seconds=$((now_epoch - ended_epoch))
+          fi
+        fi
+        echo "status=${status}"
+        echo "power_safe=${power_safe}"
+        echo "age_seconds=${age_seconds}"
+        echo "verify_drift=${verify_drift}"
+        echo "snapshot=${snapshot}"
+        [ "${status}" = "success" ] && [ "${power_safe}" = "yes" ] && [ "${age_seconds}" -lt 129600 ]
+      register: qnap_val_backup_runtime
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_backup_enabled | default(false) | bool
+      tags: ["validate", "qnap", "backup"]
+
+    - name: "Record external backup runtime health check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Latest external backup completed successfully within 36h and is power-safe', 'ok': (qnap_val_backup_runtime.rc | default(1)) == 0}] }}"
+      when: storage_qnap_backup_enabled | default(false) | bool
+      tags: ["validate", "qnap", "backup"]
+
     - name: "Check SMB protocol configuration"
       ansible.builtin.raw: |
         effective_protocol() {
@@ -649,6 +690,7 @@
 
           QPKG: {{ qnap_val_qpkg.stdout | default('unavailable') }}
           Tailscale: {{ qnap_val_tailscale.stdout | default('unavailable') }}
+          Backup runtime: {{ qnap_val_backup_runtime.stdout | default('unavailable') }}
           SMB config: {{ qnap_val_smb_config.stdout | default('unavailable') }}
           ========================================
       tags: ["validate", "qnap"]
