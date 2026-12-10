@@ -8,6 +8,14 @@
 # Optional extra safety:
 #   -e openwrt_sysupgrade_expected_sha256=<sha256>
 #
+# If the target image intentionally crosses OpenWrt's swconfig→DSA minor
+# compatibility boundary and the existing network config is already DSA-style,
+# pass:
+#   -e openwrt_sysupgrade_ignore_minor_compat=true
+# The playbook then verifies that the live network config has no legacy
+# `config switch` sections or ethX.Y VLAN devices before using sysupgrade's
+# --ignore-minor-compat-version option. It never uses -F/--force.
+#
 # Example:
 #   ansible-playbook \
 #     -i levonk/active/02-config/ansible/inventories/localnet.yml \
@@ -28,6 +36,8 @@
     openwrt_sysupgrade_remote_image: /tmp/openwrt-sysupgrade.bin
     openwrt_sysupgrade_remote_backup: "/tmp/{{ inventory_hostname }}-pre-sysupgrade-backup.tar.gz"
     openwrt_sysupgrade_local_backup: "/tmp/{{ inventory_hostname }}-pre-sysupgrade-backup.tar.gz"
+    openwrt_sysupgrade_ignore_minor_compat: false
+    openwrt_sysupgrade_compat_args: "{{ '--ignore-minor-compat-version ' if openwrt_sysupgrade_ignore_minor_compat | bool else '' }}"
 
   pre_tasks:
     - name: "Require explicit single-host confirmation"
@@ -78,6 +88,23 @@
       register: openwrt_sysupgrade_board_before
       changed_when: false
 
+    - name: "Read network config before minor-compat override"
+      ansible.builtin.raw: cat /etc/config/network
+      register: openwrt_sysupgrade_network_before
+      changed_when: false
+      when: openwrt_sysupgrade_ignore_minor_compat | bool
+
+    - name: "Verify network config is already swconfig-free for minor-compat override"
+      ansible.builtin.assert:
+        that:
+          - "'config switch' not in openwrt_sysupgrade_network_before.stdout"
+          - not (openwrt_sysupgrade_network_before.stdout is regex('eth[0-9]+\\.[0-9]+'))
+        fail_msg: >-
+          Refusing --ignore-minor-compat-version: /etc/config/network still has
+          legacy swconfig sections or ethX.Y VLAN devices. Migrate the network
+          config intentionally instead of overriding the compatibility check.
+      when: openwrt_sysupgrade_ignore_minor_compat | bool
+
     - name: "Create config backup before flash"
       ansible.builtin.raw: "sysupgrade -k -b {{ openwrt_sysupgrade_remote_backup }}"
       register: openwrt_sysupgrade_backup_create
@@ -108,7 +135,7 @@
         fail_msg: "remote image sha256 mismatch"
 
     - name: "Test image without flashing"
-      ansible.builtin.raw: "sysupgrade -T -v {{ openwrt_sysupgrade_remote_image }}"
+      ansible.builtin.raw: "sysupgrade -T -v {{ openwrt_sysupgrade_compat_args }}{{ openwrt_sysupgrade_remote_image }}"
       register: openwrt_sysupgrade_test
       changed_when: false
 
@@ -117,7 +144,7 @@
         var: openwrt_sysupgrade_test.stdout_lines
 
     - name: "Launch detached sysupgrade"
-      ansible.builtin.raw: "start-stop-daemon -S -b -x /bin/sh -- -c 'sleep 2; exec /sbin/sysupgrade -v {{ openwrt_sysupgrade_remote_image }}'"
+      ansible.builtin.raw: "start-stop-daemon -S -b -x /bin/sh -- -c 'sleep 2; exec /sbin/sysupgrade -v {{ openwrt_sysupgrade_compat_args }}{{ openwrt_sysupgrade_remote_image }}'"
       register: openwrt_sysupgrade_launch
       changed_when: true
 
