@@ -183,6 +183,17 @@
     mode: "0755"
   when: openwrt_wireless_watchdog_enabled | bool
 
+- name: Preserve watchdog files across sysupgrades
+  ansible.builtin.lineinfile:
+    path: /etc/sysupgrade.conf
+    line: "{{ item }}"
+    create: true
+    mode: "0644"
+  loop:
+    - /root/bin/wireless-wedge-watchdog.sh
+    - "{{ openwrt_wireless_watchdog_ntfy_curl_config }}"
+  when: openwrt_wireless_watchdog_enabled | bool
+
 - name: Remove watchdog script when disabled
   ansible.builtin.file:
     path: /root/bin/wireless-wedge-watchdog.sh
