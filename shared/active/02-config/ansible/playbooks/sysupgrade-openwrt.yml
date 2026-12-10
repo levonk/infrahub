@@ -1,0 +1,163 @@
+---
+# Sysupgrade a single OpenWrt device with a locally built image.
+#
+# This playbook intentionally requires an exact hostname confirmation:
+#   -e openwrt_sysupgrade_confirm=velop02 \
+#   -e openwrt_sysupgrade_image=/path/to/sysupgrade.bin
+#
+# Optional extra safety:
+#   -e openwrt_sysupgrade_expected_sha256=<sha256>
+#
+# Example:
+#   ansible-playbook \
+#     -i levonk/active/02-config/ansible/inventories/localnet.yml \
+#     shared/active/02-config/ansible/playbooks/sysupgrade-openwrt.yml \
+#     --vault-password-file ~/.ansible/vault_password \
+#     --limit velop02 \
+#     -e openwrt_sysupgrade_confirm=velop02 \
+#     -e openwrt_sysupgrade_image=/path/to/sysupgrade.bin
+#
+# The flash is launched through start-stop-daemon because Ansible's SSH
+# session teardown can kill ordinary backgrounded/setsid processes on OpenWrt.
+- name: "Sysupgrade one OpenWrt device"
+  hosts: openwrt_aps
+  gather_facts: false
+  become: false
+  any_errors_fatal: true
+  vars:
+    openwrt_sysupgrade_remote_image: /tmp/openwrt-sysupgrade.bin
+    openwrt_sysupgrade_remote_backup: "/tmp/{{ inventory_hostname }}-pre-sysupgrade-backup.tar.gz"
+    openwrt_sysupgrade_local_backup: "/tmp/{{ inventory_hostname }}-pre-sysupgrade-backup.tar.gz"
+
+  pre_tasks:
+    - name: "Require explicit single-host confirmation"
+      ansible.builtin.assert:
+        that:
+          - openwrt_sysupgrade_confirm is defined
+          - openwrt_sysupgrade_confirm == inventory_hostname
+        fail_msg: "pass -e openwrt_sysupgrade_confirm={{ inventory_hostname }} for the intended target"
+
+    - name: "Require local sysupgrade image path"
+      ansible.builtin.assert:
+        that:
+          - openwrt_sysupgrade_image is defined
+          - (openwrt_sysupgrade_image | string | length) > 0
+        fail_msg: "pass -e openwrt_sysupgrade_image=/path/to/sysupgrade.bin"
+
+    - name: "Checksum local sysupgrade image"
+      ansible.builtin.stat:
+        path: "{{ openwrt_sysupgrade_image }}"
+        get_checksum: true
+        checksum_algorithm: sha256
+      delegate_to: localhost
+      register: openwrt_sysupgrade_local_stat
+
+    - name: "Require local sysupgrade image exists"
+      ansible.builtin.assert:
+        that:
+          - openwrt_sysupgrade_local_stat.stat.exists
+        fail_msg: "openwrt_sysupgrade_image does not exist locally"
+
+    - name: "Verify expected image hash when supplied"
+      ansible.builtin.assert:
+        that:
+          - openwrt_sysupgrade_local_stat.stat.checksum == (openwrt_sysupgrade_expected_sha256 | trim)
+        fail_msg: "local image sha256 does not match openwrt_sysupgrade_expected_sha256"
+      when:
+        - openwrt_sysupgrade_expected_sha256 is defined
+        - (openwrt_sysupgrade_expected_sha256 | string | length) > 0
+
+  tasks:
+    - name: "Record boot id before sysupgrade"
+      ansible.builtin.raw: cat /proc/sys/kernel/random/boot_id
+      register: openwrt_sysupgrade_boot_before
+      changed_when: false
+
+    - name: "Record board before sysupgrade"
+      ansible.builtin.raw: ubus call system board
+      register: openwrt_sysupgrade_board_before
+      changed_when: false
+
+    - name: "Create config backup before flash"
+      ansible.builtin.raw: "sysupgrade -k -b {{ openwrt_sysupgrade_remote_backup }}"
+      register: openwrt_sysupgrade_backup_create
+      changed_when: true
+
+    - name: "Fetch config backup"
+      ansible.builtin.fetch:
+        src: "{{ openwrt_sysupgrade_remote_backup }}"
+        dest: "{{ openwrt_sysupgrade_local_backup }}"
+        flat: true
+        mode: "0600"
+
+    - name: "Copy sysupgrade image"
+      ansible.builtin.copy:
+        src: "{{ openwrt_sysupgrade_image }}"
+        dest: "{{ openwrt_sysupgrade_remote_image }}"
+        mode: "0600"
+
+    - name: "Checksum remote sysupgrade image"
+      ansible.builtin.raw: "sha256sum {{ openwrt_sysupgrade_remote_image }} | awk '{print $1}'"
+      register: openwrt_sysupgrade_remote_sha256
+      changed_when: false
+
+    - name: "Verify transferred image hash"
+      ansible.builtin.assert:
+        that:
+          - (openwrt_sysupgrade_remote_sha256.stdout | trim) == openwrt_sysupgrade_local_stat.stat.checksum
+        fail_msg: "remote image sha256 mismatch"
+
+    - name: "Test image without flashing"
+      ansible.builtin.raw: "sysupgrade -T -v {{ openwrt_sysupgrade_remote_image }}"
+      register: openwrt_sysupgrade_test
+      changed_when: false
+
+    - name: "Show image validation output"
+      ansible.builtin.debug:
+        var: openwrt_sysupgrade_test.stdout_lines
+
+    - name: "Launch detached sysupgrade"
+      ansible.builtin.raw: "start-stop-daemon -S -b -x /bin/sh -- -c 'sleep 2; exec /sbin/sysupgrade -v {{ openwrt_sysupgrade_remote_image }}'"
+      register: openwrt_sysupgrade_launch
+      changed_when: true
+
+    - name: "Wait for SSH to stop during flash"
+      ansible.builtin.wait_for:
+        port: 22
+        host: "{{ ansible_host | default(inventory_hostname) }}"
+        state: stopped
+        timeout: 120
+      delegate_to: localhost
+
+    - name: "Wait for SSH to return after flash"
+      ansible.builtin.wait_for:
+        port: 22
+        host: "{{ ansible_host | default(inventory_hostname) }}"
+        state: started
+        delay: 100
+        timeout: 720
+      delegate_to: localhost
+
+    - name: "Wait for Ansible connectivity after flash"
+      ansible.builtin.wait_for_connection:
+        timeout: 180
+
+    - name: "Record boot id after sysupgrade"
+      ansible.builtin.raw: cat /proc/sys/kernel/random/boot_id
+      register: openwrt_sysupgrade_boot_after
+      changed_when: false
+
+    - name: "Verify device rebooted into sysupgrade"
+      ansible.builtin.assert:
+        that:
+          - (openwrt_sysupgrade_boot_after.stdout | trim) != (openwrt_sysupgrade_boot_before.stdout | trim)
+        fail_msg: "device did not reboot into the sysupgrade"
+
+    - name: "Post-flash board and wireless package summary"
+      ansible.builtin.raw: "ubus call system board; echo PACKAGES; (apk info 2>/dev/null || opkg list-installed 2>/dev/null || true) | grep -E 'ath10k|hostapd|wpad|tailscale|owut|attendedsysupgrade' || true; echo SYSUPGRADE_LOG; cat /tmp/sysupgrade.log 2>/dev/null || true"
+      register: openwrt_sysupgrade_post_summary
+      changed_when: false
+
+    - name: "Show post-flash summary"
+      ansible.builtin.debug:
+        var: openwrt_sysupgrade_post_summary.stdout_lines
