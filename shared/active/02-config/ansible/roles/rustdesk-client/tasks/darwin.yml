@@ -7,7 +7,7 @@
 # without an MDM-delivered PPPC profile — a human must flip the toggles
 # once. This is the "one wizard pass":
 #
-#   1. RustDesk.app as a pinned, checksummed upstream DMG
+#   1. RustDesk.app via Homebrew cask
 #   2. RustDesk2.toml for root (LaunchDaemon) and the console GUI user
 #      (LaunchAgent reads the session user's config)
 #   3. LaunchDaemon + LaunchAgent plists matching the ones RustDesk's
@@ -60,10 +60,11 @@
   tags: ["rustdesk", "check"]
 
 # ============================================================================
-# RustDesk.app — pinned upstream DMG. Homebrew must not manage this app while
-# 1.5.4 is the latest cask: brew's activation-time upgrade would re-install
-# the clipboard-corrupting build. If a brew cask installation is present,
-# remove only the package-managed app first, then install the pinned release.
+# RustDesk.app — installed by the nix-darwin homebrew module (cask
+# "rustdesk"); install it here as a fallback so the role is self-contained.
+# Hosts migrated off the temporary direct-DMG pin have the app bundle but no
+# cask registration: remove the unmanaged app first so brew can adopt the
+# installation and own future upgrades again.
 # ============================================================================
 - name: Check RustDesk app bundle metadata
   ansible.builtin.stat:
@@ -71,20 +72,12 @@
   register: rustdesk_macos_app_plist
   tags: ["rustdesk", "install"]
 
-- name: Read installed RustDesk version
-  ansible.builtin.command: >-
-    /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString'
-    {{ rustdesk_client_macos_app_path }}/Contents/Info.plist
-  register: rustdesk_macos_installed_version_result
+- name: Check Homebrew availability
+  ansible.builtin.command: "{{ rustdesk_client_macos_brew_bin }} --version"
+  register: rustdesk_macos_brew
   changed_when: false
   check_mode: false
   failed_when: false
-  when: rustdesk_macos_app_plist.stat.exists
-  tags: ["rustdesk", "install"]
-
-- name: Set installed RustDesk version fact
-  ansible.builtin.set_fact:
-    rustdesk_macos_installed_version: "{{ rustdesk_macos_installed_version_result.stdout | default('') | trim }}"
   tags: ["rustdesk", "install"]
 
 - name: Check whether Homebrew owns the RustDesk cask
@@ -93,15 +86,15 @@
   changed_when: false
   check_mode: false
   failed_when: false
+  when: rustdesk_macos_brew.rc == 0
   tags: ["rustdesk", "install"]
 
-- name: Determine whether pinned installation is required
+- name: Determine whether cask installation is required
   ansible.builtin.set_fact:
-    rustdesk_macos_pin_install_required: >-
+    rustdesk_macos_cask_install_required: >-
       {{
         (not rustdesk_macos_app_plist.stat.exists)
-        or (rustdesk_macos_installed_version != rustdesk_client_macos_version)
-        or (rustdesk_macos_brew_cask.rc == 0)
+        or (rustdesk_macos_brew_cask.rc | default(1) != 0)
       }}
   tags: ["rustdesk", "install"]
 
@@ -113,64 +106,34 @@
     fi
     pkill -f '[R]ustDesk\.app/Contents/MacOS' 2>/dev/null || true
   become: true
-  when: rustdesk_macos_pin_install_required | bool
+  when:
+    - rustdesk_macos_cask_install_required | bool
+    - rustdesk_macos_app_plist.stat.exists
   tags: ["rustdesk", "install"]
 
-- name: Download pinned RustDesk DMG
-  ansible.builtin.get_url:
-    url: "{{ rustdesk_client_macos_dmg_url }}"
-    dest: "{{ rustdesk_client_macos_dmg_dest }}"
-    checksum: "sha256:{{ rustdesk_client_macos_dmg_sha256[rustdesk_client_macos_release_arch] }}"
-    mode: "{{ infra_mode_file | default('0644') }}"
-  when: rustdesk_macos_pin_install_required | bool
+- name: Remove unmanaged RustDesk app bundle
+  ansible.builtin.file:
+    path: "{{ rustdesk_client_macos_app_path }}"
+    state: absent
+  become: true
+  when:
+    - rustdesk_macos_cask_install_required | bool
+    - rustdesk_macos_app_plist.stat.exists
+    - rustdesk_macos_brew_cask.rc | default(1) != 0
   tags: ["rustdesk", "install"]
 
-- name: Mount pinned RustDesk DMG
-  ansible.builtin.shell: |
-    hdiutil detach {{ rustdesk_client_macos_dmg_mount }} -force >/dev/null 2>&1 || true
-    mkdir -p {{ rustdesk_client_macos_dmg_mount }}
-    hdiutil attach -nobrowse -readonly -mountpoint {{ rustdesk_client_macos_dmg_mount }} {{ rustdesk_client_macos_dmg_dest }}
-  register: rustdesk_macos_dmg_mount_result
-  changed_when: true
-  when: rustdesk_macos_pin_install_required | bool
+- name: Install RustDesk via Homebrew cask
+  community.general.homebrew_cask:
+    name: rustdesk
+    state: present
+    path: "{{ macos_brew_dir | default('/opt/homebrew/bin' if ansible_facts['architecture'] == 'arm64' else '/usr/local/bin') }}"
+    install_options: "appdir=/Applications"
+  when:
+    - rustdesk_macos_cask_install_required | bool
+    - rustdesk_macos_brew.rc == 0
   tags: ["rustdesk", "install"]
 
-- name: Install pinned RustDesk app bundle
-  when: rustdesk_macos_pin_install_required | bool
-  tags: ["rustdesk", "install"]
-  block:
-    - name: Remove existing RustDesk app bundle
-      ansible.builtin.file:
-        path: "{{ rustdesk_client_macos_app_path }}"
-        state: absent
-      become: true
-
-    - name: Copy pinned RustDesk app bundle into Applications
-      ansible.builtin.command: >-
-        ditto {{ rustdesk_client_macos_dmg_mount }}/RustDesk.app
-        {{ rustdesk_client_macos_app_path }}
-      become: true
-
-    # Do not use `brew uninstall` here: Caskroom ownership often belongs to
-    # the GUI user who originally installed the cask, not the headless Ansible
-    # user, and brew then fails while trying to move the app backup. The cask
-    # is retired fleet-wide, so remove only its registration metadata after
-    # the replacement app is in place. Preferences and launchd jobs are not
-    # part of this directory.
-    - name: Remove Homebrew cask registration for RustDesk
-      ansible.builtin.file:
-        path: "{{ rustdesk_client_macos_caskroom }}"
-        state: absent
-      become: true
-      when: rustdesk_macos_brew_cask.rc == 0
-  always:
-    - name: Detach pinned RustDesk DMG
-      ansible.builtin.command: "hdiutil detach {{ rustdesk_client_macos_dmg_mount }} -force"
-      register: rustdesk_macos_dmg_detach_result
-      changed_when: false
-      failed_when: false
-
-- name: Check pinned RustDesk.app is installed
+- name: Check RustDesk.app is installed
   ansible.builtin.stat:
     path: "{{ rustdesk_client_macos_app_bin }}"
   register: rustdesk_macos_app_final
@@ -181,8 +144,9 @@
     that:
       - rustdesk_macos_app_final.stat.exists
     fail_msg: >-
-      RustDesk.app not found at {{ rustdesk_client_macos_app_path }} after the
-      pinned DMG installation. Check the download, checksum, and hdiutil output.
+      RustDesk.app not found at {{ rustdesk_client_macos_app_path }} and
+      Homebrew is not available to install it. Run configure-macos-host.yml
+      (installs brew + casks) or install manually: brew install --cask rustdesk
   tags: ["rustdesk", "install"]
 
 # Newer RustDesk builds ship a dedicated Contents/MacOS/service binary for

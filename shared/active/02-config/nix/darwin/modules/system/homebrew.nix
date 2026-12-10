@@ -10,9 +10,7 @@
 #   - GUI apps available in nixpkgs (raycast, brave, espanso, cmux,
 #     bitwarden-desktop, orbstack, firefox-devedition-bin, vscode-insiders)
 #     are in the fleet module, NOT here. rustdesk is listed in nixpkgs but
-#     marks darwin as badPlatforms; it is deliberately not a cask because the
-#     rustdesk-client Ansible role installs a checksummed upstream DMG pin.
-#     discord is
+#     marks darwin as badPlatforms, so it stays a cask below. discord is
 #     also listed in nixpkgs but its darwin derivation breaks the app's
 #     sealed-resources signature (see below), so it is a cask too.
 #     vesktop is in nixpkgs but stays a cask because the app self-updates
@@ -128,10 +126,9 @@ in {
       # Terminal / KVM / remote desktop / URL routing
       "iterm2"
       "deskflow"
-      # rustdesk intentionally excluded: nixpkgs marks darwin badPlatforms,
-      # and brew cannot pin cask versions. The rustdesk-client Ansible role
-      # installs a checksummed upstream DMG so emergency regression pins do
-      # not get undone by homebrew.onActivation.upgrade.
+      # nixpkgs rustdesk marks darwin as badPlatforms — cask is the only
+      # viable install path (it was previously a cask for the same reason).
+      "rustdesk"
       # Moonlight game-streaming client (for the Sunshine host on
       # dtop202311). nixpkgs moonlight-qt does build on darwin, but only on
       # aarch64 — nixpkgs 26.11 dropped x86_64-darwin, so the fleet's Intel

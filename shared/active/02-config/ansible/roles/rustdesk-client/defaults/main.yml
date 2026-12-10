@@ -41,29 +41,14 @@ rustdesk_client_macos_app_bin: "{{ rustdesk_client_macos_app_path }}/Contents/Ma
 # `RustDesk --service` on older builds
 rustdesk_client_macos_service_bin: "{{ rustdesk_client_macos_app_path }}/Contents/MacOS/service"
 
-# Pinned macOS release installed directly from the upstream signed DMG.
-# RustDesk 1.5.4 contains a macOS NSPasteboard concurrency regression that
-# corrupts the heap and crashes the session process. Pin to 1.5.3 until a
-# fixed stable release is published upstream.
-rustdesk_client_macos_version: "1.5.3"
-rustdesk_client_macos_release_arch: "{{ 'aarch64' if ansible_facts['architecture'] == 'arm64' else ansible_facts['architecture'] }}"
-rustdesk_client_macos_dmg_url: "https://github.com/rustdesk/rustdesk/releases/download/{{ rustdesk_client_macos_version }}/rustdesk-{{ rustdesk_client_macos_version }}-{{ rustdesk_client_macos_release_arch }}.dmg"
-rustdesk_client_macos_dmg_dest: "/tmp/rustdesk-{{ rustdesk_client_macos_version }}-{{ rustdesk_client_macos_release_arch }}.dmg"
-rustdesk_client_macos_dmg_mount: "/tmp/rustdesk-{{ rustdesk_client_macos_version }}-dmg"
-# SHA-256 checksums computed locally from the upstream release DMGs (the
-# project does not publish checksum files). Pinning these prevents a replaced
-# or corrupted release asset from being installed silently.
-rustdesk_client_macos_dmg_sha256:
-  aarch64: "e6d30fa1633d772c48935907c208ca4e555a856fb2038af3aaa87a327c29360b"
-  x86_64: "74d06e6b2e273a128e8d36313e30d47db2063f453a4235ed4d9e5cdfdf9be538"
 rustdesk_client_macos_brew_bin: "{{ '/opt/homebrew/bin/brew' if ansible_facts['architecture'] == 'arm64' else '/usr/local/bin/brew' }}"
-rustdesk_client_macos_caskroom: "{{ ('/opt/homebrew' if ansible_facts['architecture'] == 'arm64' else '/usr/local') ~ '/Caskroom/rustdesk' }}"
-# The pinned DMG must not be replaced by RustDesk's in-app auto updater.
-rustdesk_client_macos_allow_auto_update: false
+# RustDesk's in-app auto updater — enabled so the client tracks stable
+# upstream releases between brew upgrades.
+rustdesk_client_macos_allow_auto_update: true
 # macOS RustDesk2.toml keys managed by Ansible. These are updated in place so
 # runtime state RustDesk stores in the same TOML file is not clobbered.
 # Focused remediation playbooks can disable server-option management while
-# still pinning the app and disabling its self-updater.
+# still managing the app's self-updater option.
 rustdesk_client_macos_manage_server_options: true
 rustdesk_client_macos_server_options:
   custom-rendezvous-server: "{{ rustdesk_client_id_server }}"
