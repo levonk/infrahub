@@ -41,6 +41,11 @@
         openwrt_lan_device: "{{ openwrt_lan_device | default('br-lan') }}"
         openwrt_lan_pvid: "{{ openwrt_lan_pvid | default(1) }}"
         openwrt_lan_proto: "{{ openwrt_lan_proto | default('static') }}"
+        openwrt_hostname: "{{ openwrt_hostname | default(inventory_hostname) }}"
+        openwrt_timezone: "{{ openwrt_timezone | default('UTC') }}"
+        openwrt_zonename: "{{ openwrt_zonename | default('UTC') }}"
+        openwrt_ipv6_enabled: "{{ openwrt_ipv6_enabled | default(true) }}"
+        openwrt_cronloglevel: "{{ openwrt_cronloglevel | default('7') }}"
         openwrt_bridge_vlans: "{{ openwrt_bridge_vlans | default([]) }}"
         openwrt_wan_interfaces: "{{ openwrt_wan_interfaces | default([]) }}"
         openwrt_wireless_watchdog_min_uptime: "{{ openwrt_wireless_watchdog_min_uptime | default(600) }}"
@@ -54,11 +59,31 @@
         openwrt_wireless_watchdog_ntfy_curl_config: "{{ openwrt_wireless_watchdog_ntfy_curl_config | default('/root/wireless-watchdog-ntfy.conf') }}"
 
   tasks:
+    - name: "Render system config locally"
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/net-openwrt/templates/system.j2"
+        dest: "/tmp/openwrt-render-{{ inventory_hostname }}-system.conf"
+        mode: "0600"
+
+    - name: "Structural expectations — configured cron log level present"
+      ansible.builtin.assert:
+        that:
+          - "(openwrt_cronloglevel | string) in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-system.conf')"
+        fail_msg: "cronloglevel {{ openwrt_cronloglevel }} missing from rendered system config on {{ inventory_hostname }}"
+
     - name: "Render network config locally"
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../roles/net-openwrt/templates/network.j2"
         dest: "/tmp/openwrt-render-{{ inventory_hostname }}-network.conf"
         mode: "0600"
+
+    - name: "Structural expectations — IPv6-disabled network render"
+      ansible.builtin.assert:
+        that:
+          - "lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-network.conf') is regex('option ipv6 .0.')"
+          - "'ula_prefix' not in lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-network.conf')"
+        fail_msg: "IPv6 disabled but rendered network config still lacks ipv6=0 or retains ula_prefix on {{ inventory_hostname }}"
+      when: not (openwrt_ipv6_enabled | bool)
 
     - name: "Structural expectations — segment bridges render with bridge_empty"
       ansible.builtin.assert:
@@ -144,6 +169,17 @@
         dest: "/tmp/openwrt-render-{{ inventory_hostname }}-dhcp.conf"
         mode: "0600"
       when: openwrt_mode == "router" or (openwrt_extra_interfaces | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0)
+
+    - name: "Structural expectations — IPv6-disabled dhcp render"
+      ansible.builtin.assert:
+        that:
+          - "lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-dhcp.conf') is regex('option dhcpv6 .disabled.')"
+          - "lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-dhcp.conf') is regex('option ra .disabled.')"
+          - "lookup('file', '/tmp/openwrt-render-' + inventory_hostname + '-dhcp.conf') is regex('option ndp .disabled.')"
+        fail_msg: "IPv6 disabled but rendered dhcp config does not disable dhcpv6/ra/ndp on {{ inventory_hostname }}"
+      when: >-
+        not (openwrt_ipv6_enabled | bool)
+        and (openwrt_mode == "router" or (openwrt_extra_interfaces | selectattr('dhcp', 'defined') | selectattr('dhcp') | list | length > 0))
 
     - name: "Structural expectations — rebind exceptions present in dhcp render"
       ansible.builtin.assert:

@@ -29,8 +29,14 @@ config dhcp 'lan'
 	option leasetime '{{ openwrt_dhcp_leasetime }}'
 {% if openwrt_mode == 'router' %}
 	option dhcpv4 'server'
+{% if openwrt_ipv6_enabled | bool %}
 	option dhcpv6 'server'
 	option ra 'server'
+{% else %}
+	option dhcpv6 'disabled'
+	option ra 'disabled'
+	option ndp 'disabled'
+{% endif %}
 {% else %}
 	option ignore '1'
 {% endif %}
