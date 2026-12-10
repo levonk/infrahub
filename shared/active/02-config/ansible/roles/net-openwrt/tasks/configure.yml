@@ -293,14 +293,14 @@
   register: openwrt_asu_check
   changed_when: false
   failed_when: false
-  when: "'attendedsysupgrade' in openwrt_packages"
+  when: "'attendedsysupgrade' in openwrt_packages or 'owut' in openwrt_packages"
 
 - name: Enable attended sysupgrade login check
   ansible.builtin.raw: >-
     uci set attendedsysupgrade.client.login_check_for_upgrades='1';
     uci commit attendedsysupgrade
   when: >-
-    'attendedsysupgrade' in openwrt_packages and
+    ('attendedsysupgrade' in openwrt_packages or 'owut' in openwrt_packages) and
     openwrt_asu_check.stdout | default('') | trim != '1'
 
 - name: HTTPS for uHTTPd (Let's Encrypt via acme.sh)
