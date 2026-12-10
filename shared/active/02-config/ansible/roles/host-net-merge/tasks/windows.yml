@@ -4,6 +4,105 @@
 # bootstrap. Autostart is a highest-available logon task for the configured
 # interactive user, matching upstream's no-UAC-at-sign-in design.
 
+- name: "NET-MERGE | Allow simultaneous Ethernet and Wi-Fi connections"
+  ansible.windows.win_regedit:
+    path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WcmSvc\GroupPolicy
+    name: fMinimizeConnections
+    data: 0  # project-lint: disable=magic-int  WCM policy enum 0 = allow simultaneous connections
+    type: dword
+  when: net_merge_windows_allow_simultaneous_connections | bool
+
+- name: "NET-MERGE | Read back simultaneous-connection policy"
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    $item = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WcmSvc\GroupPolicy' -Name 'fMinimizeConnections' -ErrorAction SilentlyContinue
+    if ($null -eq $item) {
+      Write-Output 'FMINIMIZE_MISSING'
+    } else {
+      Write-Output "FMINIMIZE=$($item.fMinimizeConnections)"
+    }
+  register: net_merge_windows_connection_policy
+  changed_when: false
+  check_mode: false
+  when: net_merge_windows_allow_simultaneous_connections | bool
+
+- name: "NET-MERGE | Verify simultaneous-connection policy"
+  ansible.builtin.assert:
+    that:
+      - "'FMINIMIZE=0' in net_merge_windows_connection_policy.stdout_lines"  # project-lint: disable=magic-int  WCM policy enum 0 = allow simultaneous connections
+    fail_msg: >-
+      Windows Connection Manager is not configured to allow simultaneous
+      Ethernet and Wi-Fi connections. net-merge cannot rely on both adapters
+      being connected after reboot.
+  when:
+    - not ansible_check_mode
+    - net_merge_windows_allow_simultaneous_connections | bool
+
+- name: "NET-MERGE | Enforce required Wi-Fi auto-connect and priority"
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    $profile = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{{ item | b64encode }}'))
+    $interface = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{{ net_merge_windows_wifi_interface | b64encode }}'))
+    $desiredIndex = {{ ansible_loop.index0 }}
+    $profilePattern = 'Profile ' + [regex]::Escape($profile)
+    $before = netsh wlan show profiles name="$profile" interface="$interface"
+    if ($LASTEXITCODE -ne 0 -or -not ($before | Select-String -Quiet -Pattern $profilePattern)) {
+      throw "Required Wi-Fi profile '$profile' does not exist. Join it once interactively or provision it before deploying net-merge."
+    }
+    $changed = $false
+    if (-not ($before | Select-String -Quiet -Pattern 'Connection mode\s*:\s*Connect automatically')) {
+      netsh wlan set profileparameter name="$profile" interface="$interface" connectionmode=auto | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "Failed to enable auto-connect for Wi-Fi profile '$profile'." }
+      $changed = $true
+    }
+
+    $profileList = netsh wlan show profiles interface="$interface"
+    if ($LASTEXITCODE -ne 0) { throw "Failed to read Wi-Fi profile order for interface '$interface'." }
+    $orderedProfiles = @()
+    foreach ($line in $profileList) {
+      if ($line -match 'All User Profile\s*:\s*(.+)$') { $orderedProfiles += $Matches[1].Trim() }
+    }
+    $currentIndex = [array]::IndexOf($orderedProfiles, $profile)
+    if ($currentIndex -lt 0) { throw "Wi-Fi profile '$profile' is missing from interface '$interface' profile order." }
+    if ($currentIndex -ne $desiredIndex) {
+      $desiredPriority = $desiredIndex + 1
+      netsh wlan set profileorder name="$profile" interface="$interface" priority=$desiredPriority | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "Failed to set Wi-Fi profile '$profile' priority to $desiredPriority." }
+      $changed = $true
+    }
+
+    $after = netsh wlan show profiles name="$profile" interface="$interface"
+    if (-not ($after | Select-String -Quiet -Pattern 'Connection mode\s*:\s*Connect automatically')) {
+      throw "Wi-Fi profile '$profile' is not configured to connect automatically."
+    }
+    if (-not ($after | Select-String -Quiet -Pattern 'Security key\s*:\s*Present')) {
+      throw "Wi-Fi profile '$profile' has no stored security key."
+    }
+    $finalProfileList = netsh wlan show profiles interface="$interface"
+    $finalOrderedProfiles = @()
+    foreach ($line in $finalProfileList) {
+      if ($line -match 'All User Profile\s*:\s*(.+)$') { $finalOrderedProfiles += $Matches[1].Trim() }
+    }
+    $finalIndex = [array]::IndexOf($finalOrderedProfiles, $profile)
+    if ($finalIndex -ne $desiredIndex) {
+      throw "Wi-Fi profile '$profile' is at priority index $finalIndex instead of $desiredIndex."
+    }
+
+    if ($changed) {
+      Write-Output 'WIFI_PROFILE_CHANGED'
+    } else {
+      Write-Output 'WIFI_PROFILE_CURRENT'
+    }
+  register: net_merge_windows_wifi_autoconnect
+  changed_when: "'WIFI_PROFILE_CHANGED' in net_merge_windows_wifi_autoconnect.stdout"
+  failed_when: net_merge_windows_wifi_autoconnect.rc != 0
+  loop: "{{ net_merge_windows_required_wifi_profiles }}"
+  loop_control:
+    label: "{{ item }}"
+  when:
+    - not ansible_check_mode
+    - net_merge_windows_required_wifi_profiles | length > 0
+
 - name: "NET-MERGE | Check installer download directory"
   ansible.windows.win_stat:
     path: "{{ net_merge_windows_download_dir }}"
