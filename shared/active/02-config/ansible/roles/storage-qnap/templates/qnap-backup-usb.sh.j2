@@ -1,0 +1,201 @@
+#!/bin/sh
+
+# Logical USB attach/detach helper for the dedicated QNAP backup disk.
+# Authorization control detaches the device from the operating system without
+# physically unplugging it; it does not guarantee enclosure power removal.
+
+EXPECTED_UUID='{{ storage_qnap_backup_partition_uuid }}'
+USB_MANAGE_ENABLED='{{ "yes" if storage_qnap_backup_usb_manage_enabled | default(false) | bool else "no" }}'
+USB_VENDOR_ID='{{ storage_qnap_backup_usb_vendor_id | default("") }}'
+USB_PRODUCT_ID='{{ storage_qnap_backup_usb_product_id | default("") }}'
+USB_SERIAL='{{ storage_qnap_backup_usb_serial | default("") }}'
+ATTACH_TIMEOUT='{{ storage_qnap_backup_usb_attach_timeout_seconds | default(45) }}'
+
+usage() {
+  echo "usage: $0 {attach|detach|status|cycle-test}" >&2
+  exit 64
+}
+
+require_managed() {
+  if [ "${USB_MANAGE_ENABLED}" != yes ]; then
+    echo 'USB attach/detach management is disabled' >&2
+    exit 2
+  fi
+}
+
+find_usb_sysfs() {
+  count=0
+  found=''
+  for usb in /sys/bus/usb/devices/*; do
+    [ -f "${usb}/idVendor" ] || continue
+    [ "$(cat "${usb}/idVendor" 2>/dev/null)" = "${USB_VENDOR_ID}" ] || continue
+    [ "$(cat "${usb}/idProduct" 2>/dev/null)" = "${USB_PRODUCT_ID}" ] || continue
+    [ "$(cat "${usb}/serial" 2>/dev/null)" = "${USB_SERIAL}" ] || continue
+    count=$((count + 1))
+    found="${usb}"
+  done
+  if [ "${count}" -eq 1 ]; then
+    echo "${found}"
+    return 0
+  fi
+  if [ "${count}" -gt 1 ]; then
+    echo "multiple USB devices match the configured backup identity" >&2
+    return 2
+  fi
+  return 1
+}
+
+find_backup_partition() {
+  for part in /dev/sd?[0-9]*; do
+    [ -b "${part}" ] || continue
+    uuid="$(/sbin/tune2fs -l "${part}" 2>/dev/null | awk '/^Filesystem UUID:/ {print $3; exit}')"
+    if [ "${uuid}" = "${EXPECTED_UUID}" ]; then
+      echo "${part}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+backup_mountpoint() {
+  part="$(find_backup_partition)" || return 1
+  awk -v dev="${part}" '$1 == dev {print $2; exit}' /proc/mounts
+}
+
+usb_attach() {
+  require_managed
+  usb=''
+  elapsed=0
+  while [ "${elapsed}" -lt "${ATTACH_TIMEOUT}" ]; do
+    usb="$(find_usb_sysfs)" && break
+    find_rc=$?
+    [ "${find_rc}" -eq 2 ] && return 21
+    sleep 1
+    elapsed=$((elapsed + 1))
+  done
+  if [ -z "${usb}" ]; then
+    echo 'configured backup USB device is absent from the USB bus' >&2
+    return 20
+  fi
+  auth_file="${usb}/authorized"
+  if [ ! -f "${auth_file}" ]; then
+    echo "USB authorization control is missing: ${auth_file}" >&2
+    return 22
+  fi
+  authorized="$(cat "${auth_file}" 2>/dev/null)"
+  if [ "${authorized}" != 1 ]; then
+    echo "authorizing backup USB device at ${usb}"
+    if ! echo 1 >"${auth_file}"; then
+      echo "unable to authorize backup USB device at ${usb}" >&2
+      return 23
+    fi
+  else
+    echo "backup USB device already authorized at ${usb}"
+  fi
+
+  elapsed=0
+  while [ "${elapsed}" -lt "${ATTACH_TIMEOUT}" ]; do
+    part="$(find_backup_partition)" && {
+      echo "backup USB partition attached: ${part}"
+      return 0
+    }
+    sleep 1
+    elapsed=$((elapsed + 1))
+  done
+  echo "timed out waiting for backup ext4 UUID ${EXPECTED_UUID} after USB authorization" >&2
+  return 24
+}
+
+usb_detach() {
+  require_managed
+  mp="$(backup_mountpoint)"
+  if [ -n "${mp}" ]; then
+    echo "refusing to detach backup USB device while filesystem is mounted at ${mp}" >&2
+    return 30
+  fi
+
+  usb="$(find_usb_sysfs)"
+  find_rc=$?
+  if [ "${find_rc}" -eq 1 ]; then
+    echo 'backup USB device is already absent from the USB bus'
+    return 0
+  fi
+  [ "${find_rc}" -eq 0 ] || return 31
+
+  auth_file="${usb}/authorized"
+  if [ ! -f "${auth_file}" ]; then
+    echo "USB authorization control is missing: ${auth_file}" >&2
+    return 32
+  fi
+  authorized="$(cat "${auth_file}" 2>/dev/null)"
+  if [ "${authorized}" = 0 ]; then
+    echo "backup USB device already detached at ${usb}"
+    return 0
+  fi
+  echo "deauthorizing backup USB device at ${usb}"
+  if ! echo 0 >"${auth_file}"; then
+    echo "unable to deauthorize backup USB device at ${usb}" >&2
+    return 33
+  fi
+  if [ ! -f "${auth_file}" ]; then
+    echo "USB sysfs node disappeared after deauthorization; safe reattach cannot be proven" >&2
+    return 34
+  fi
+  authorized="$(cat "${auth_file}" 2>/dev/null)"
+  if [ "${authorized}" != 0 ]; then
+    echo "backup USB device did not remain deauthorized" >&2
+    return 35
+  fi
+  echo "backup USB device detached at ${usb}"
+}
+
+usb_status() {
+  usb="$(find_usb_sysfs)"
+  find_rc=$?
+  part="$(find_backup_partition)"
+  mp=''
+  [ -n "${part}" ] && mp="$(awk -v dev="${part}" '$1 == dev {print $2; exit}' /proc/mounts)"
+  echo "managed=${USB_MANAGE_ENABLED}"
+  echo "usb_sysfs=${usb}"
+  echo "usb_find_rc=${find_rc}"
+  if [ -n "${usb}" ] && [ -f "${usb}/authorized" ]; then
+    echo "authorized=$(cat "${usb}/authorized" 2>/dev/null)"
+  else
+    echo 'authorized=unavailable'
+  fi
+  echo "partition=${part}"
+  echo "mountpoint=${mp}"
+  [ "${find_rc}" -eq 0 ] || [ "${find_rc}" -eq 1 ]
+}
+
+usb_cycle_test() {
+  require_managed
+  mp="$(backup_mountpoint)"
+  if [ -n "${mp}" ]; then
+    echo "refusing USB cycle test while backup filesystem is mounted at ${mp}" >&2
+    exit 40
+  fi
+  echo 'USB cycle test: attach phase'
+  usb_attach || exit 41
+  part="$(find_backup_partition)"
+  if [ -z "${part}" ]; then
+    echo 'USB cycle test failed: expected partition missing after attach' >&2
+    exit 41
+  fi
+  echo 'USB cycle test: detach phase'
+  usb_detach || exit 42
+  usb="$(find_usb_sysfs)"
+  if [ -z "${usb}" ] || [ ! -f "${usb}/authorized" ] || [ "$(cat "${usb}/authorized" 2>/dev/null)" != 0 ]; then
+    echo 'USB cycle test failed: device is not verifiably deauthorized' >&2
+    exit 42
+  fi
+  echo 'USB cycle test passed: device attached, partition appeared, device detached, and reattach control remains available'
+}
+
+case "${1:-}" in
+  attach) usb_attach ;;
+  detach) usb_detach ;;
+  status) usb_status ;;
+  cycle-test) usb_cycle_test ;;
+  *) usage ;;
+esac

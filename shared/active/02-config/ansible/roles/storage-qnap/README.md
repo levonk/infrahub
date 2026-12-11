@@ -94,23 +94,29 @@ normal Linux system for recovery.
 Every backup run must follow this order:
 
 1. acquire the local job lock
-2. locate the ext4 partition by configured UUID
-3. use an existing correct mount or mount the partition
-4. validate mount state, free space, required sources, and nonempty sources
-5. copy each configured share into a temporary `.inprogress-*` snapshot
-6. promote the completed snapshot atomically
-7. update the `latest` symlink
-8. perform metadata dry-run verification against each source
-9. prune snapshots beyond configured retention
-10. write machine-readable completion status
-11. emit success/failure monitoring signals
-12. `sync`
-13. unmount the external filesystem
-14. only then consider the disk safe to power off
+2. logically authorize/attach the configured backup USB device when USB
+   lifecycle management is enabled
+3. locate the ext4 partition by configured UUID
+4. use an existing correct mount or mount the partition
+5. validate mount state, free space, required sources, and nonempty sources
+6. copy each configured share into a temporary `.inprogress-*` snapshot
+7. promote the completed snapshot atomically
+8. update the `latest` symlink
+9. perform metadata dry-run verification against each source
+10. prune snapshots beyond configured retention
+11. write machine-readable completion status
+12. emit success/failure monitoring signals
+13. `sync`
+14. unmount the external filesystem
+15. logically deauthorize/detach the configured backup USB device
+16. only then consider the disk safe to power off
 
-The script must not power off a smart plug directly unless a future locally
-authenticated, observable power-control integration has been designed and
-codified.
+USB deauthorization is logical detachment from the operating system, similar
+to unplugging the data connection and then plugging it back in when
+reauthorized. It does not guarantee that the USB enclosure removes power from
+the drive. The script must not power off a smart plug directly unless a future
+locally authenticated, observable power-control integration has been designed
+and codified.
 
 ### Power safety rules
 
@@ -208,7 +214,8 @@ just levonk-validate-qnap
 The validation playbook checks that the script is installed, executable,
 shell-syntax-valid, scheduled in cron, and that required source shares exist.
 It also reads `last-status.env` and fails when the latest backup did not
-complete successfully within the last 36 hours or the disk is not power-safe.
+complete successfully within the last 36 hours, the disk is not power-safe, or
+USB lifecycle management did not leave the backup disk logically detached.
 
 QTS ships rsync 3.0.7, which can emit a spurious
 `rsync error: syntax or usage error (code 1)` after an otherwise successful
@@ -234,6 +241,14 @@ Inspect status:
 
 ```sh
 cat /share/CACHEDEV1_DATA/.backup/qnap-external/last-status.env
+/share/CACHEDEV1_DATA/.backup/qnap-external/bin/qnap-backup-usb.sh status
+```
+
+Test the logical USB attach/detach cycle without copying backup data. This is
+safe only when the backup filesystem is unmounted and no backup is running:
+
+```sh
+/share/CACHEDEV1_DATA/.backup/qnap-external/bin/qnap-backup-usb.sh cycle-test
 ```
 
 ### Restore rules

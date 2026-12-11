@@ -14,10 +14,12 @@ EXCLUDES='{{ storage_qnap_backup_exclude_patterns | join(" ") }}'
 HEALTHCHECKS_URL='{{ storage_qnap_backup_healthchecks_ping_url | default("") }}'
 NTFY_URL='{{ storage_qnap_backup_ntfy_url | default("") }}'
 VERIFY_THRESHOLD='{{ storage_qnap_backup_verify_diff_threshold | default(100) }}'
+USB_MANAGE_ENABLED='{{ "yes" if storage_qnap_backup_usb_manage_enabled | default(false) | bool else "no" }}'
 
 LOG_FILE="${STATE_DIR}/backup.log"
 STATUS_FILE="${STATE_DIR}/last-status.env"
 LOCK_DIR="${STATE_DIR}/run.lock"
+USB_HELPER="${STATE_DIR}/bin/qnap-backup-usb.sh"
 PART=''
 MOUNTPOINT=''
 SNAPSHOT=''
@@ -26,6 +28,10 @@ RUN_MESSAGE='backup did not complete'
 RUN_RC=99
 VERIFY_DRIFT=0
 HEARTBEAT_PID=''
+USB_DETACHED='unmanaged'
+if [ "${USB_MANAGE_ENABLED}" = yes ]; then
+  USB_DETACHED='no'
+fi
 
 mkdir -p "${STATE_DIR}"
 if [ -f "${LOG_FILE}" ]; then
@@ -39,6 +45,10 @@ echo "=== qnap external backup started: $(date -u '+%Y-%m-%dT%H:%M:%SZ') ==="
 write_status() {
   now_epoch="$(date +%s)"
   now_utc="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  power_safe=yes
+  if [ -n "${MOUNTPOINT}" ] && is_mounted "${MOUNTPOINT}"; then
+    power_safe=no
+  fi
   {
     echo "status=${RUN_STATUS}"
     echo "ended_epoch=${now_epoch}"
@@ -46,7 +56,8 @@ write_status() {
     echo "snapshot=${SNAPSHOT}"
     echo "message=${RUN_MESSAGE}"
     echo "mountpoint=${MOUNTPOINT}"
-    echo "power_safe=yes"
+    echo "power_safe=${power_safe}"
+    echo "usb_detached=${USB_DETACHED}"
     echo "verify_drift=${VERIFY_DRIFT}"
   } > "${STATUS_FILE}.tmp"
   mv "${STATUS_FILE}.tmp" "${STATUS_FILE}"
@@ -82,7 +93,7 @@ notify_result() {
         -H 'Title: QNAP backup complete - safe to power off' \
         -H 'Priority: low' \
         -H 'Tags: white_check_mark' \
-        -d "snapshot ${SNAPSHOT##*/} completed and verified; disk unmounted. It is now safe to power off the external drive." \
+        -d "snapshot ${SNAPSHOT##*/} completed and verified; disk unmounted and USB-detached. It is now safe to power off the external drive." \
         "${NTFY_URL}" >/dev/null 2>&1 || \
         echo 'WARNING: success notification failed'
     else
@@ -118,6 +129,26 @@ finish() {
       RUN_STATUS='failure'
       RUN_MESSAGE="backup completed but unmount failed; disk is not safe to power off"
       [ "${RUN_RC}" -eq 0 ] && RUN_RC=30
+    fi
+  fi
+  if [ "${USB_MANAGE_ENABLED}" = yes ]; then
+    usb_detach_failed=no
+    if [ -n "${MOUNTPOINT}" ] && is_mounted "${MOUNTPOINT}"; then
+      echo 'WARNING: skipping USB detach because the backup filesystem is still mounted'
+      usb_detach_failed=yes
+    elif [ ! -x "${USB_HELPER}" ]; then
+      echo "WARNING: USB helper is missing or not executable: ${USB_HELPER}"
+      usb_detach_failed=yes
+    elif "${USB_HELPER}" detach; then
+      USB_DETACHED=yes
+    else
+      echo 'WARNING: USB detach failed; backup disk remains logically attached'
+      usb_detach_failed=yes
+    fi
+    if [ "${usb_detach_failed}" = yes ] && [ "${RUN_STATUS}" = success ]; then
+      RUN_STATUS='failure'
+      RUN_MESSAGE='backup completed but USB detach failed; backup disk remains logically attached'
+      [ "${RUN_RC}" -eq 0 ] && RUN_RC=31
     fi
   fi
   write_status
@@ -179,9 +210,19 @@ acquire_lock
 # can measure duration and detect runs that begin but never finish.
 hc_ping '/start'
 
+if [ "${USB_MANAGE_ENABLED}" = yes ]; then
+  if [ ! -x "${USB_HELPER}" ]; then
+    finish 19 failure "USB attach/detach helper is missing or not executable: ${USB_HELPER}"
+  fi
+  if ! "${USB_HELPER}" attach; then
+    finish 20 unavailable 'unable to attach the configured backup USB device'
+  fi
+  USB_DETACHED=no
+fi
+
 PART="$(find_backup_partition)"
 if [ -z "${PART}" ]; then
-  finish 20 unavailable 'backup disk is powered off, absent, or its ext4 UUID was not found'
+  finish 20 unavailable 'configured backup ext4 UUID was not found after USB attach'
 fi
 echo "backup partition: ${PART}"
 
