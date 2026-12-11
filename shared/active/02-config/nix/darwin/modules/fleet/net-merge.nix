@@ -17,14 +17,15 @@
 { config, pkgs, lib, ... }:
 let
   cfg = config.services.net-merge;
+  label = "io.github.rohit267.net-merge";
 
   net-merge-package = pkgs.stdenvNoCC.mkDerivation rec {
     pname = "net-merge";
-    version = "0.4.3";
+    version = "0.4.5";
 
     src = pkgs.fetchurl {
       url = "https://github.com/net-merge/net-merge/releases/download/v${version}/net-merge-macos-universal.tar.gz";
-      hash = "sha256-CZYDIMWIrIxP1DiwPqdCHH0nAGNnbIkxmIhNUeN0w8Y=";
+      hash = "sha256:uj2oApnCVhsPvIc+391zGcchlYlho1Lfu9bTMZr+T9w=";
     };
 
     sourceRoot = ".";
@@ -54,6 +55,7 @@ let
     dest="${cfg.rootCopyPath}"
     dest_dir="$(dirname "$dest")"
     tmp="$dest.new"
+    copy_updated=0
 
     # The copy is executed as root through sudo. Match upstream's install
     # invariant: every ancestor directory must be root-owned and not writable
@@ -91,6 +93,7 @@ let
       chown root:wheel "$tmp"
       chmod 0755 "$tmp"
       mv "$tmp" "$dest"
+      copy_updated=1
       echo "net-merge: updated root-owned copy at $dest"
     fi
 
@@ -99,6 +102,20 @@ let
     # or owned by a non-root user.
     chown root:wheel "$dest"
     chmod 0755 "$dest"
+
+    # Replacing the binary does not affect the already-running tray process.
+    # When the copy changes, restart the user agent in place so the tray does
+    # not keep the old executable mapped until the next sign-in or reboot.
+    if [ "$copy_updated" -eq 1 ]; then
+      uid="$(id -u '${cfg.user}' 2>/dev/null || true)"
+      if [ -n "$uid" ]; then
+        service="gui/$uid/${label}"
+        if launchctl print "$service" >/dev/null 2>&1; then
+          echo "net-merge: restarting $service to load the updated binary"
+          launchctl kickstart -k "$service"
+        fi
+      fi
+    fi
   '';
 in
 {
@@ -171,7 +188,7 @@ in
 
     launchd.user.agents.net-merge = lib.mkIf cfg.autostart {
       serviceConfig = {
-        Label = "io.github.rohit267.net-merge";
+        Label = label;
         ProgramArguments = [
           "/usr/bin/sudo"
           "-n"
