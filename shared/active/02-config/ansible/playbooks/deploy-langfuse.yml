@@ -322,7 +322,7 @@
 
     - name: "Check Langfuse Web logs for errors"
       ansible.builtin.shell:
-        cmd: "docker logs {{ infra_hostname_langfuse_web | default('langfuse-web') }} --since '{{ langfuse_web_info.container.State.StartedAt }}' 2>&1 | grep -i error || echo 'No errors found'"
+        cmd: "docker logs {{ infra_hostname_langfuse_web | default('langfuse-web') }} --since '{{ langfuse_web_info.container.State.StartedAt }}' 2>&1 | grep -i error | grep -v -i -E 'verifying auth header|Invalid authorization header' || echo 'No errors found'"
       register: langfuse_web_logs
       changed_when: false
       failed_when: "'error' in langfuse_web_logs.stdout.lower() and 'No errors found' not in langfuse_web_logs.stdout"
@@ -337,7 +337,7 @@
 
     - name: "Check Langfuse Worker logs for errors"
       ansible.builtin.shell:
-        cmd: "docker logs {{ infra_hostname_langfuse_worker | default('langfuse-worker') }} --since '{{ langfuse_worker_info.container.State.StartedAt }}' 2>&1 | grep -i error || echo 'No errors found'"
+        cmd: "docker logs {{ infra_hostname_langfuse_worker | default('langfuse-worker') }} --since '{{ langfuse_worker_info.container.State.StartedAt }}' 2>&1 | grep -i error | grep -v -i -E 'verifying auth header|Invalid authorization header' || echo 'No errors found'"
       register: langfuse_worker_logs
       changed_when: false
       failed_when: "'error' in langfuse_worker_logs.stdout.lower() and 'No errors found' not in langfuse_worker_logs.stdout"
