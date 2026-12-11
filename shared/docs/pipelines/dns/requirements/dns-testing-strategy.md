@@ -2,7 +2,15 @@
 
 **Date:** 2026-09-04
 **Status:** Proposed — not yet implemented
-**Related:** `complete-dns-chain.md`, `dnssec-gap-and-unbound-fix.md`, `cross-cluster-dns-failover.md`
+**Related:** `../complete-dns-chain.md`, `dnssec-gap-and-unbound-fix.md`, `cross-cluster-dns-failover.md`
+
+
+> **2026-12-11 platform constraint:** cross-cluster and local DNS serving
+> tests must target Linux DNS nodes. Windows Docker Desktop is not a valid
+> client-facing port-53 DNS node because of the Windows WSL/HNS/ICS and
+> Docker Desktop forwarding conflicts documented in
+> `windows-docker-desktop-dns-constraint.md`. Full-chain tests require a capable
+> Linux host/VM or OCI; Raspberry Pi tests must use the reduced `dns-lite` chain.
 
 ## The Problem
 

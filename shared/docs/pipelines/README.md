@@ -62,6 +62,7 @@ Client → nftables → dnsdist → CoreDNS → Unbound (DNSSEC validate) → Ti
 - [DNS Chain Diagram](dns/complete-dns-chain.mmd) — Mermaid diagram
 - [DNSSEC Gap and Unbound Fix](dns/requirements/dnssec-gap-and-unbound-fix.md) — DNSSEC validation gap analysis
 - [Cross-Cluster DNS Failover](dns/requirements/cross-cluster-dns-failover.md) — cross-cluster failover options
+- [Windows Docker Desktop DNS Constraint](dns/requirements/windows-docker-desktop-dns-constraint.md) — why Windows Docker cannot serve client-facing port-53 DNS
 - [CoreDNS vs Unbound](dns/requirements/coredns-vs-unbound.md) — original comparison
 - [AdGuard vs Pi-hole](dns/requirements/adguard-vs-pihole.md) — DNS filtering comparison
 
@@ -130,6 +131,7 @@ shared/docs/pipelines/
 │   └── requirements/
 │       ├── dnssec-gap-and-unbound-fix.md
 │       ├── cross-cluster-dns-failover.md
+│       ├── windows-docker-desktop-dns-constraint.md
 │       ├── coredns-vs-unbound.md
 │       └── adguard-vs-pihole.md
 ├── ntp/

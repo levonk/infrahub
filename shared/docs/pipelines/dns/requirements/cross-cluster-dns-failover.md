@@ -2,7 +2,18 @@
 
 **Date:** 2026-08-09
 **Status:** Proposed — not yet deployed
-**Related:** `shared/docs/pipelines/dns/complete-dns-chain.mmd`, `shared/docs/pipelines/dns/requirements/dnssec-gap-and-unbound-fix.md`
+**Related:** `shared/docs/pipelines/dns/complete-dns-chain.mmd`, `shared/docs/pipelines/dns/requirements/dnssec-gap-and-unbound-fix.md`, `shared/docs/pipelines/dns/requirements/windows-docker-desktop-dns-constraint.md`
+
+> **2026-12-11 update:** Windows Docker Desktop is no longer part of the
+> local DNS serving plan. Public Docker/Microsoft evidence shows that port 53
+> on Windows is entangled with WSL/Hyper-V Host Network Service and Internet
+> Connection Sharing, and Docker Desktop's Linux-VM port forwarding is not a
+> stable production DNS data plane. See
+> `windows-docker-desktop-dns-constraint.md`. The local DNS cluster must be
+> Linux nodes only. The Raspberry Pi is currently an interim reduced-capability
+> `dns-lite` node, not a replacement for the full multi-tier chain. A capable
+> Linux node is needed for the full local chain, plus a second Linux node before
+> keepalived/VIP HA is meaningful.
 
 ## The Problem
 
@@ -10,7 +21,7 @@ The DNS stack runs on two clusters:
 
 | Cluster | Location | Hosts | keepalived | Access |
 |---------|----------|-------|------------|--------|
-| **Local** | nl.<base> (LAN) | Windows host + Raspberry Pi | Yes — VIP floats between them | LAN clients use VIP |
+| **Local** | nl.<base> (LAN) | Linux DNS nodes — Pi `dns-lite` interim; capable Linux full-chain node and second HA node future | Planned only after two Linux DNS nodes exist | LAN clients use VIP when HA exists; otherwise direct Linux-node IPs |
 | **Cloud** | cno.<base> (OCI) | OCI machine (single host) | No — single host | Tailscale clients use OCI Tailscale IP |
 
 If the **cloud cluster's DNS stack fails**, Oracle nodes on OCI need a
@@ -29,28 +40,28 @@ expose the entire LAN subnet. This rules out full Tailscale subnet routing
 
 ### Option 1: Direct Tailscale IP fallback (recommended)
 
-Oracle nodes are configured with the Tailscale IPs of the local cluster's
-DNS containers as fallback DNS servers, using literal IP addresses in
+Oracle nodes are configured with the Tailscale IPs of the local Linux
+DNS nodes as fallback DNS servers, using literal IP addresses in
 `/etc/resolv.conf` or systemd-resolved.
 
 ```
 # Oracle node /etc/resolv.conf
 nameserver 100.x.x.50    # OCI local DNS (primary)
-nameserver 100.x.x.10    # Windows host DNS (fallback 1)
-nameserver 100.x.x.11    # Raspberry Pi DNS (fallback 2)
+nameserver 100.x.x.11    # Raspberry Pi/Linux local DNS (fallback 1)
+# Add a second Linux DNS node here when one is deployed
 ```
 
 **How it works:**
 - OS resolver tries servers in order with a timeout (typically 1-5s)
-- If OCI DNS is down, resolver falls back to Windows host Tailscale IP
-- If Windows host is down, resolver falls back to Pi Tailscale IP
+- If OCI DNS is down, resolver falls back to the Raspberry Pi/Linux local DNS Tailscale IP
+- If a second Linux DNS node exists, resolver can then fall back to that node
 - No DNS lookup needed to find the fallback servers — they're literal IPs
 - Only DNS port (53 or 5353) needs to be reachable via Tailscale
 
 **What nl.<base> exposes to cno.<base>:**
 - Nothing new. Tailscale already allows node-to-node connectivity.
-- The Windows host and Pi must run the DNS stack and listen on their
-  Tailscale IPs (or on all interfaces, with the DNS port reachable
+- The Pi and any additional Linux DNS nodes must run the DNS stack and listen
+  on their Tailscale IPs (or on all interfaces, with the DNS port reachable
   via Tailscale's node-to-node firewall).
 
 **Pros:**
@@ -62,7 +73,7 @@ nameserver 100.x.x.11    # Raspberry Pi DNS (fallback 2)
 **Cons:**
 - Failover is not instant (OS resolver timeout, 1-5s)
 - No transparent VIP — each node is a separate DNS server
-- Both Windows host and Pi must run the DNS stack independently
+- Each Linux DNS node must run the DNS stack independently
 - If Tailscale itself is down, no cross-cluster failover works
   (but if Tailscale is down, the clusters can't reach each other anyway)
 
@@ -72,13 +83,13 @@ Instead of advertising the entire LAN subnet, advertise only the DNS VIP
 as a `/32` route:
 
 ```yaml
-# In localnet.yml for the Windows host (or Pi):
+# In localnet.yml for a Linux DNS node:
 vpn_tailscale_advertise_routes:
   - "192.168.x.100/32"  # DNS VIP only, not the whole LAN
 ```
 
 Oracle nodes (with `accept_routes: true`, which they already have) can
-then reach the LAN VIP. keepalived failover between Windows/Pi works
+then reach the LAN VIP. keepalived failover between Linux DNS nodes works
 transparently — Oracle nodes just point to the VIP.
 
 **What nl.<base> exposes to cno.<base>:**
@@ -90,10 +101,10 @@ transparently — Oracle nodes just point to the VIP.
 - Only one IP exposed, not the whole subnet
 
 **Cons:**
-- **keepalived VIP + /32 route conflict:** If keepalived moves the VIP from
-  Windows to Pi, the Tailscale subnet route must also move. Tailscale
+- **keepalived VIP + /32 route conflict:** If keepalived moves the VIP
+  between Linux DNS nodes, the Tailscale subnet route must also move. Tailscale
   subnet routes are per-node — only the node that advertises the route
-  can serve it. Both Windows and Pi would need to advertise the same /32,
+  can serve it. Both Linux DNS nodes would need to advertise the same /32,
   and Tailscale would need to handle the failover. This is not how
   Tailscale subnet routing is designed to work — it expects stable
   route ownership, not floating IPs.
@@ -118,20 +129,22 @@ have blanket access to nl.<base> outside of advertised services.
 
 **Option 1 (direct Tailscale IP fallback).** It respects the no-blanket-access
 constraint, requires no subnet routing, and uses existing Tailscale
-connectivity. The only requirement is that the Windows host and Pi run the
-DNS stack and listen on their Tailscale IPs.
+connectivity. The only requirement is that the Pi and future Linux DNS nodes
+run the DNS stack and listen on their Tailscale IPs.
 
 ### Configuration steps (future — not part of this documentation change)
 
-1. Ensure the DNS stack (AdGuard/dnsdist/CoreDNS) on the Windows host and Pi
-   listens on the Tailscale interface (or on `0.0.0.0` with Tailscale
-   firewall rules allowing DNS port from Oracle nodes)
+1. Ensure the DNS stack (AdGuard/dnsdist/CoreDNS or the Pi-sized `dns-lite`
+   chain) on the Pi and future Linux DNS nodes listens on the Tailscale
+   interface (or on `0.0.0.0` with Tailscale firewall rules allowing the DNS
+   port from Oracle nodes)
 2. Configure Oracle nodes' `/etc/resolv.conf` or systemd-resolved with:
    - Primary: OCI local DNS Tailscale IP
-   - Fallback 1: Windows host Tailscale IP
-   - Fallback 2: Pi Tailscale IP
+   - Fallback 1: Raspberry Pi/Linux local DNS Tailscale IP
+   - Fallback 2: second Linux DNS node Tailscale IP, when deployed
 3. Test: stop OCI DNS stack, verify Oracle nodes fall back to local cluster
-4. Test: stop Windows host DNS, verify Oracle nodes fall back to Pi
+4. When a second Linux node exists: stop the first local DNS node and verify
+   Oracle nodes fall back to the remaining Linux DNS node
 
 ## What this does NOT solve
 
@@ -164,7 +177,7 @@ def test_cross_cluster_failover(oci_node, local_dns_primary, local_dns_fallback)
     # 2. Stop OCI DNS container
     oci_node.run("docker stop dns-adguard dns-dnsdist dns-coredns")
 
-    # 3. Verify fallback to Windows host DNS (with timeout)
+    # 3. Verify fallback to the Linux local DNS node (with timeout)
     # OS resolver timeout is typically 1-5s; allow 10s for test reliability
     result = oci_node.run(
         "dig +short +time=10 +tries=1 example.com",

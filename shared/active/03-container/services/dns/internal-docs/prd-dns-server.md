@@ -10,6 +10,7 @@
   - **Existing implementation:** See dns-service-chain.md, dns-flow-diagram.mmd, dns-sequence-diagram.mmd, and dns-protocols.md in this directory.
   - Current stack: **AdGuard Home** → dnsdist → CoreDNS → dnscrypt-proxy (ODoH) with blocklist filtering
   - **Deployment:** Two clusters - one local homelab, one cloud (exposed via Tailscale); local cluster is primary, cloud cluster syncs data
+  - **Platform constraint (2026-12-11):** the local DNS serving cluster is Linux-only. Windows Docker Desktop is excluded from client-facing port-53 DNS service because Windows WSL/HNS/ICS and Docker Desktop port forwarding make port 53 unreliable and potentially disruptive to Windows virtual networking. See `shared/docs/pipelines/dns/requirements/windows-docker-desktop-dns-constraint.md`.
 
 ## Goals
 - Deploy a containerized DNS server supporting full enterprise features
@@ -34,9 +35,10 @@
 - **As an** infrastructure operator, **I want** to expose DNS services to internal users, **so that** all local network clients can use the DNS stack.
 - **As an** infrastructure operator, **I want** a cloud DNS cluster accessible via Tailscale, **so that** I have DNS access when away from home.
 - **As an** infrastructure operator, **I want** data synchronization from local to cloud cluster, **so that** both clusters have consistent configuration and blocklists.
+- **As an** infrastructure operator, **I want** DNS serving isolated from Windows Docker Desktop networking, **so that** a Docker/WSL/HNS port-53 conflict cannot take down either DNS or the Windows host.
 
 ## Functional Requirements
-- **FR-001:** The DNS server shall run as a Docker container service.
+- **FR-001:** The DNS server shall run as OCI containers on supported Linux container runtimes (Docker or Podman), managed through Ansible rather than compose-file deployment.
 - **FR-002:** The DNS server shall provide recursive caching DNS resolution for external domains.
 - **FR-003:** The DNS server shall support authoritative zone management for local domains.
 - **FR-004:** The DNS server shall implement DNSSEC validation for upstream DNS responses.
@@ -71,6 +73,7 @@
 - **FR-033:** Fallback: If local cluster is unreachable, cloud cluster shall serve cached responses.
 - **FR-034:** Fallback: If cloud cluster loses sync, it shall operate with last known configuration.
 - **FR-035:** Health checks shall verify each layer's availability and automatic fallback readiness.
+- **FR-036:** Client-facing LAN/tailnet DNS on port 53 shall run only on Linux DNS nodes; Windows Docker Desktop shall be a DNS consumer and shall not be advertised as a resolver or counted as a DNS HA node.
 
 ## Non-Functional Requirements
 - **NFR-001:** DNS queries shall be resolved within 100ms for cached entries.
@@ -90,12 +93,12 @@
   - **dnscrypt-proxy**: ODoH encrypted upstream resolution - port 5053
   - **Blocklist compiler**: Generates blocklist.cdb from source lists
 - **Multi-Cluster Deployment:**
-  - **Local Cluster (Primary):** Homelab-based, receives active configuration updates
+  - **Local Cluster (Primary):** Homelab-based Linux DNS nodes, receives active configuration updates. The Raspberry Pi is an interim reduced-capability `dns-lite` availability node, not a full-chain replacement; a capable Linux host/VM is required for the full local chain, and a second Linux DNS node is required for keepalived HA.
   - **Cloud Cluster (Secondary):** Hosted in cloud, exposed via Tailscale VPN, syncs from local
   - **Data Sync:** Configuration, blocklists, and zone data synchronized from local to cloud
 - **Network Exposure:**
   - All services exposed to internal users on homelab Docker network
-  - AdGuard Home listens on homelab network for local clients
+  - AdGuard Home on supported Linux DNS nodes listens on the homelab network for local clients
   - Cloud cluster accessible via Tailscale tunnel
 - **DNSSEC Keys:** Stored in mounted volumes for persistence across container restarts
 - **Zones Database:** File-based zone definitions in Corefile for simplicity and version control
@@ -125,8 +128,8 @@
 - What Tailscale ACLs are needed to expose cloud DNS to remote users?
 
 ## Dependencies
-- Docker runtime environment
-- Docker Compose or container orchestration (Kubernetes future)
+- Docker or Podman runtime environment on supported Linux DNS-serving hosts
+- Ansible container management (`community.docker` directly or through a Podman compatibility socket; Kubernetes future)
 - Upstream DNS servers for recursive resolution
 - Certificate infrastructure for DNSSEC (or auto-generated keys)
 - Tailscale VPN for cloud cluster access

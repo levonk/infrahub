@@ -136,6 +136,13 @@ See [`internal-docs/troubleshooting/ansible-lint.md`](../../../internal-docs/tro
 
 When adding a new role to a playbook, check this table to know which playbook(s) cover which hosts. Use `--tags <role-tag>` to deploy only that role across all inventories.
 
+**DNS platform exception:** `dns-stack.yml` still contains legacy Windows Docker
+Desktop deployment logic, but Windows Docker Desktop is **not a supported
+client-facing DNS target on port 53**. Treat that path as deprecated; deploy
+DNS only to Linux hosts. Use `deploy-dns-lite.yml` for the Raspberry Pi's
+reduced chain and `dns-stack.yml` only for capable Linux hosts/OCI. See
+`shared/docs/pipelines/dns/requirements/windows-docker-desktop-dns-constraint.md`.
+
 ## QNAP External Backup Rules
 
 QNAP external backup behavior is Ansible-managed through the `storage-qnap`
@@ -203,7 +210,10 @@ A lightweight container on each host updates an A record (`{hostname}.mach.{doma
 
 The shared `proxy-web` role deploys a 4-layer web proxy chain for HTTPS
 interception, content filtering, caching, and egress routing. It mirrors the
-DNS chain's dual-platform deployment pattern (Linux/OCI + Windows).
+DNS chain's multi-cluster separation, but unlike DNS it may still run on
+Windows Docker Desktop for explicit-proxy/high-port service. Transparent
+interception requires a Linux nftables host. A Windows web-proxy host must
+consume Linux DNS; it is not a DNS provider.
 
 ### Chain Flow
 
@@ -254,15 +264,16 @@ just ansible-validate-proxy-web-oci
 
 ### Prerequisites
 
-- DNS chain deployed (Tor proxy at `172.26.255.70:9050` is shared)
-- `localnet-network` exists (created by DNS chain role)
+- DNS chain deployed on a supported Linux node; Tor SOCKS5 sharing is valid only when colocated on the same container network
+- For a Windows web-proxy deployment, explicitly provide a reachable Linux Tor endpoint or proxy-local Tor instance instead of assuming `172.26.255.70:9050` across hosts
+- `localnet-network` exists on the target container host (created by the chain that needs it)
 - Gost image built: `just docker-build-push localnet-proxy-gost`
 
 ### Cross-Cluster Topology
 
 Both clusters run the full chain independently — no cross-cluster failover
 (web proxy is stateful: MITM sessions, cache state, CA certs). See
-`requirements/proxy/cross-cluster-web-proxy.md` for details.
+`shared/docs/pipelines/web/requirements/cross-cluster-web-proxy.md` for details.
 
 ### See Also
 
@@ -596,6 +607,25 @@ role for the pattern.
 - Developer Guide: [`../../../.agents/knowledge/developer.md`](../../../.agents/knowledge/developer.md) — key directories, patterns, boundaries, known gotchas
 
 ## Windows Docker Desktop Gotchas
+
+### Port 53 / DNS serving is unsupported
+
+Do not deploy or troubleshoot Windows Docker Desktop as a production LAN or
+tailnet DNS resolver on UDP/TCP 53. Public Docker/Microsoft evidence shows
+three interacting problems: Docker Desktop publishes ports through a Linux-VM
+backend rather than native Windows host networking; Windows WSL/Hyper-V Host
+Network Service and Internet Connection Sharing may own `0.0.0.0:53`; and a
+host-side DNS listener can itself break HNS/WSL/Docker startup depending on
+bind ordering. Docker also shipped and later fixed a UDP-53 regression in
+Desktop 4.35, demonstrating that this surface is version-sensitive.
+
+Windows Docker containers may use non-standard high DNS ports for development,
+but normal clients cannot use those ports as ordinary DNS servers. Do not
+disable HNS/SharedAccess/WSL networking or rely on service start ordering as a
+workaround. Windows hosts are DNS consumers; Linux hosts (Pi, Linux servers,
+Proxmox VMs, OCI) are DNS providers.
+
+Full analysis: `shared/docs/pipelines/dns/requirements/windows-docker-desktop-dns-constraint.md`.
 
 ### Insecure Registry Configuration
 

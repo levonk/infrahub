@@ -36,7 +36,7 @@ They operated these since 2022. Going forward, they financially sponsor
 | dnscrypt-proxy DoH (Tier 8) | No — auto-selects | None |
 | dnscrypt-proxy Plaintext (Tier 12) | No — auto-selects | None |
 | AdGuard bootstrap DNS | No — uses `1.1.1.1` (Cloudflare) and `9.9.9.9` (Quad9) | None |
-| Windows deploy bootstrap | No — uses `infra_dns_cloudflare_primary` and `infra_dns_quad9_primary` | None |
+| Legacy Windows deploy bootstrap | No — uses `infra_dns_cloudflare_primary` and `infra_dns_quad9_primary` | None for Mullvad; Windows path remains unsupported for client-facing DNS |
 | CoreDNS internal fallback | No — uses `9.9.9.9` (Quad9) as last resort | None |
 | Unbound root (Tier 10) | No — recursive to root NS | None |
 | Unbound validator | No — forwards to CoreDNS internal | None |
@@ -51,7 +51,7 @@ position as a privacy-focused public DNS provider. Quad9 is referenced
 in our stack in **bootstrap-only** roles (resolving DoH/DoT/ODoH endpoint
 hostnames before encrypted DNS is available), NOT in the resolution chain:
 - `doh-quad9-nl` in dnscrypt-proxy-tor.toml.template (Tor tier upstream)
-- `9.9.9.9` (`infra_dns_quad9_primary`) as bootstrap DNS in AdGuard and Windows deployment
+- `9.9.9.9` (`infra_dns_quad9_primary`) as bootstrap DNS in AdGuard resolver configuration
 
 The resolution chain itself uses privacy tiers ending with Unbound Root
 (direct ICANN recursive resolution, no third party) and Plaintext (last

@@ -1,11 +1,11 @@
 # Complete DNS Chain — Diagram Notes
 
 **File:** `complete-dns-chain.mmd`
-**Last updated:** 2026-08-09
+**Last updated:** 2026-12-11
 
 ## Fixes from original diagram
 
-1. **Removed false "DNSSEC Validator" from CoreDNS** — CoreDNS's `dnssec` plugin is for authoritative *signing* (on-the-fly zone signing), NOT recursive *validation*. See `requirements/dns/dnssec-gap-and-unbound-fix.md` for the full analysis.
+1. **Removed false "DNSSEC Validator" from CoreDNS** — CoreDNS's `dnssec` plugin is for authoritative *signing* (on-the-fly zone signing), NOT recursive *validation*. See `requirements/dnssec-gap-and-unbound-fix.md` for the full analysis.
 
 2. **Added Unbound as a validating cache layer** (Layer 3b) between CoreDNS and the fallback tiers. ALL responses from the fallback chain pass through Unbound for local DNSSEC validation before reaching the client. This fills the DNSSEC gap where fallback tiers that don't validate (e.g., plaintext) would otherwise return unvalidated responses.
 
@@ -17,13 +17,34 @@
 
 6. **Added Tailscale trust boundary** — internal queries (Tailscale MagicDNS, local zones) bypass the fallback chain entirely. WireGuard encrypts the transport, so no encryption stack is needed for internal queries. Only external queries (leaving Tailscale) go through the full security chain.
 
-7. **Added multi-host topology note** — keepalived VIP applies only within the local LAN cluster (Windows host + Raspberry Pi on `nl.<base>`). VRRP needs L2 multicast, which does not cross Tailscale. The cloud host (OCI on `cno.<base>`) is a standalone cluster. See `requirements/dns/cross-cluster-dns-failover.md`.
+7. **Added multi-host topology note** — keepalived VIP applies only within the local LAN cluster. VRRP needs L2 multicast, which does not cross Tailscale. The cloud host (OCI on `cno.<base>`) is a standalone cluster. As of 2026-12-11, the local DNS serving cluster is Linux-only: the Raspberry Pi is only a reduced `dns-lite` availability layer, while capable Linux nodes are required for the full chain and VIP HA. Windows Docker Desktop is excluded from client-facing port-53 DNS service. See `requirements/cross-cluster-dns-failover.md` and `requirements/windows-docker-desktop-dns-constraint.md`.
 
 8. **Marked tiers as ACTIVE or DARK** — active tiers (1, 2, 3, 10) are running containers. Dark tiers (4–9, 11–12) are documented, config-ready, but not running by default. Dark tiers are greyed out in the diagram.
 
 9. **Added DNSSEC trust level annotation per tier** — each tier's node label documents where DNSSEC validation happens (upstream, natively by Unbound, or not at all for plaintext tiers).
 
-10. **Added cross-cluster failover subgraph** — shows the local cluster (nl.<base> LAN with keepalived VIP) and cloud cluster (cno.<base> OCI standalone), with the fallback path via direct Tailscale IPs (not hostname, since you can't use DNS to fix DNS). Documents the constraint that cno has no blanket LAN access — only DNS port exposed via Tailscale.
+10. **Added cross-cluster failover subgraph** — shows the local Linux DNS cluster (nl.<base> LAN; VIP only after two Linux DNS nodes exist) and cloud cluster (cno.<base> OCI standalone), with the fallback path via direct Tailscale IPs (not hostname, since you can't use DNS to fix DNS). Documents the constraint that cno has no blanket LAN access — only DNS port exposed via Tailscale.
+
+
+## Windows Docker Desktop exclusion — 2026-12-11
+
+The earlier plan assumed the Windows Docker Desktop host could be one of the
+local DNS nodes. That assumption is withdrawn. Public Docker/Microsoft
+evidence shows repeated port-53 conflicts and coupling with Windows HNS,
+WSL2, and Internet Connection Sharing; Docker Desktop also runs Linux
+containers inside a VM and forwards published ports through its backend rather
+than providing native Linux host networking. Windows may still consume DNS and
+run ordinary application containers, but must not be advertised as a LAN or
+tailnet resolver.
+
+This creates a capability gap in the interim local design: the Raspberry Pi can
+preserve basic local resolution/filtering through `dns-lite`, but it cannot host
+the full multi-tier chain shown here. Restoring the full local chain requires a
+capable Linux host or VM; restoring HA additionally requires a second Linux DNS
+node before keepalived is meaningful.
+
+The full analysis and re-evaluation criteria are in
+`requirements/windows-docker-desktop-dns-constraint.md`.
 
 ## IP Allocation
 
@@ -148,7 +169,7 @@ Provider availability changes:
   No impact on our stack — no configs reference Mullvad DNS.
 - **Quad9**: Gaining institutional support (Mullvad sponsorship).
   Referenced as `doh-quad9-nl` in dnscrypt-proxy-tor and as bootstrap
-  DNS in AdGuard and Windows deployment. Not in the resolution chain.
+  DNS in AdGuard resolver configuration. Not in the resolution chain.
 - **Cloudflare**: Still operational for DoH/ODoH. Used as bootstrap DNS
   and as an ODoH target via the dnscrypt-proxy auto-selection lists.
 - **ICANN Root NS**: The terminal resolver for Tier 10. Always available
@@ -161,8 +182,9 @@ source configs ensures stale providers are dropped within 3 days.
 
 ## Related files
 
-- `requirements/dns/dnssec-gap-and-unbound-fix.md` — DNSSEC validation gap analysis and Unbound validating cache proposal
-- `requirements/dns/cross-cluster-dns-failover.md` — cross-cluster DNS failover options (direct Tailscale IP fallback recommended)
-- `requirements/dns/coredns-vs-unbound.md` — original CoreDNS vs Unbound analysis (diagram now corrects the false DNSSEC claim documented here)
+- `requirements/dnssec-gap-and-unbound-fix.md` — DNSSEC validation gap analysis and Unbound validating cache proposal
+- `requirements/cross-cluster-dns-failover.md` — cross-cluster DNS failover options (direct Tailscale IP fallback recommended)
+- `requirements/windows-docker-desktop-dns-constraint.md` — why Windows Docker Desktop is excluded from client-facing DNS service
+- `requirements/coredns-vs-unbound.md` — original CoreDNS vs Unbound analysis (diagram now corrects the false DNSSEC claim documented here)
 - `requirements/dns-testing-strategy.md` — e2e test strategy for the 12-tier chain (pytest + Docker compose overlay)
 - `requirements/upstream-provider-deprecation.md` — upstream DNS provider changes (Mullvad DoH shutdown, Quad9 sponsorship)

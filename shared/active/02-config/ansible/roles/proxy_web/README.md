@@ -49,5 +49,11 @@ DNS chain pattern).
 
 - The Gost image (`localnet-proxy-gost`) must be built and available.
   See `scripts/build-and-push-images.sh`.
-- The DNS chain's Tor proxy must be running (shared at 172.26.255.70:9050).
-- The localnet-network must exist (created by the DNS chain role).
+- A Tor SOCKS5 endpoint must be reachable. When the web proxy is colocated
+  with the DNS chain on the same Linux container network, this may be the DNS
+  chain's Tor proxy at `172.26.255.70:9050`. Windows web-proxy deployments must
+  not assume that container IP across hosts; use an explicitly reachable
+  tailnet-restricted Linux Tor endpoint or deploy a proxy-local Tor instance.
+- The `localnet-network` must exist on the target container host.
+- Transparent interception requires a Linux nftables host. Windows Docker
+  Desktop is limited to explicit-proxy/high-port operation.

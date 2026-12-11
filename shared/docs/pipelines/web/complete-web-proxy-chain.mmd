@@ -4,7 +4,7 @@ graph TD
     end
 
     subgraph "Layer 0: Traffic Interception Host"
-        nftables["nftables TPROXY<br/>Host Port 80/443 → MITM<br/>(Transparent mode only)"]
+        nftables["Linux nftables TPROXY<br/>Host Port 80/443 → MITM<br/>(Transparent mode only)"]
     end
 
     subgraph "Layer 1: Entrypoints — Policy Selection via Port"
@@ -53,7 +53,7 @@ graph TD
             egress_direct["Direct Connection<br/>Virtual node — no proxy<br/>Highest performance"]
         end
         subgraph "Tier 2: Tor — ACTIVE"
-            egress_tor["Tor SOCKS5<br/>172.26.255.70:9050<br/>Reuses DNS chain Tor proxy<br/>For .onion + anonymity"]
+            egress_tor["Tor SOCKS5<br/>172.26.255.70:9050 when colocated<br/>Otherwise Linux endpoint or proxy-local Tor required<br/>For .onion + anonymity"]
         end
         subgraph "Tier 3: Cloudflare WARP — DARK"
             egress_warp["Cloudflare WARP<br/>Future — not deployed<br/>Balanced performance + security"]
@@ -66,12 +66,12 @@ graph TD
 
     subgraph "Management Plane"
         Traefik["Traefik<br/>TLS termination for dashboards<br/>MITM CA cert download<br/>Varnish admin, mitmweb UI"]
-        DNS["LocalNet DNS Chain<br/>AdGuard → dnsdist → CoreDNS<br/>→ Unbound → dnscrypt tiers<br/>All proxy services use this for DNS"]
+        DNS["LocalNet DNS Chain on Linux DNS nodes<br/>AdGuard → dnsdist → CoreDNS<br/>→ Unbound → dnscrypt tiers<br/>All proxy services use this for DNS"]
     end
 
-    subgraph "Cross-Cluster Topology see requirements/proxy/cross-cluster-web-proxy.md"
+    subgraph "Cross-Cluster Topology see requirements/cross-cluster-web-proxy.md"
         direction TB
-        LocalCluster["Local Cluster — nl.<base> LAN<br/>Windows host (dtop202311)<br/>Full web proxy chain<br/>Serves LAN clients"]
+        LocalCluster["Local Cluster — nl.<base> LAN<br/>Windows host dtop202311 explicit proxy<br/>Transparent interception requires Linux nftables<br/>Serves LAN clients"]
         CloudCluster["Cloud Cluster — cno.<base> OCI<br/>OCI cloud server<br/>Full web proxy chain<br/>Serves Tailscale clients"]
         Note["Both clusters run independently.<br/>No cross-cluster failover for web proxy<br/>(unlike DNS — web proxy is stateful).<br/>Each cluster resolves DNS via its own DNS chain."]
         LocalCluster -.-> "Independent" -.-> CloudCluster

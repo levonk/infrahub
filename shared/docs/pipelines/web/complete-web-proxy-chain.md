@@ -1,7 +1,7 @@
 # Complete Web Proxy Chain — Diagram Notes
 
 **File:** `complete-web-proxy-chain.mmd`
-**Last updated:** 2026-08-10
+**Last updated:** 2026-12-11
 
 ## Design lineage
 
@@ -26,8 +26,10 @@ DNS chain (`diagrams/dns/complete-dns-chain.mmd` + `complete-dns-chain.notes.md`
 
 3. **Added Layer 0: nftables TPROXY** — The V2 design didn't document how
    transparent mode works. Like the DNS chain (which uses nftables to redirect
-   port 53 to AdGuard), the web proxy chain uses nftables to redirect host
-   port 80/443 to the MITM proxy for transparent interception.
+   port 53 to AdGuard), the web proxy chain uses Linux nftables to redirect host
+   port 80/443 to the MITM proxy for transparent interception. Windows Docker
+   Desktop is therefore limited to explicit-proxy/high-port operation unless a
+   separate Linux interception host performs the redirect.
 
 4. **Added Tailscale trust boundary** — Internal traffic (Tailscale) bypasses
    the proxy chain entirely. WireGuard encrypts transport, so no MITM
@@ -35,17 +37,21 @@ DNS chain (`diagrams/dns/complete-dns-chain.mmd` + `complete-dns-chain.notes.md`
    Tailscale) enters the chain. This mirrors the DNS chain's Tailscale trust
    boundary.
 
-5. **Reuses DNS chain's Tor proxy** — The V2 design implied a separate Tor
-   instance for the web proxy. The revised design reuses the Tor SOCKS5 proxy
-   at `172.26.255.70:9050` from the DNS chain. No need for a second Tor
-   instance — both chains share the same Tor proxy for .onion routing.
+5. **Reuses DNS chain's Tor proxy when colocated** — The V2 design implied a
+   separate Tor instance for the web proxy. The revised design originally reused
+   the Tor SOCKS5 proxy at `172.26.255.70:9050` from the DNS chain. That reuse
+   is valid only when the chains are colocated on the same container network.
+   As of 2026-12-11, local DNS is Linux-only, so a Windows web-proxy deployment
+   needs an explicitly reachable Linux Tor endpoint or a proxy-local Tor
+   instance; the old container IP must not be assumed across hosts.
 
 6. **Added cross-cluster topology** — Both the local cluster (nl.<base> LAN,
-   Windows host dtop202311) and cloud cluster (cno.<base> OCI) run the full
-   web proxy chain independently. Unlike DNS, there is no cross-cluster
-   failover for web proxy — the proxy is stateful (MITM sessions, cache state)
+   Windows host dtop202311 for explicit-proxy/high-port service) and cloud
+   cluster (cno.<base> OCI) run the web proxy chain independently. Transparent
+   interception still requires a Linux nftables host. Unlike DNS, there is no
+   cross-cluster failover for web proxy — the proxy is stateful (MITM sessions, cache state)
    and failover would break active connections. See
-   `requirements/proxy/cross-cluster-web-proxy.md`.
+   `requirements/cross-cluster-web-proxy.md`.
 
 7. **Marked WARP as DARK** — Cloudflare WARP egress is documented and
    config-ready but not deployed by default. Direct and Tor are the active
@@ -57,7 +63,9 @@ DNS chain (`diagrams/dns/complete-dns-chain.mmd` + `complete-dns-chain.notes.md`
 
 9. **Added DNS integration** — All proxy services use the LocalNet DNS chain
    for DNS resolution, benefiting from the same filtering, caching, and
-   security policies. This was mentioned in the V2 doc but not in the diagram.
+   security policies. As of 2026-12-11, that DNS chain must run on supported
+   Linux DNS nodes; a Windows web-proxy host is only a DNS consumer. This was
+   mentioned in the V2 doc but not in the diagram.
 
 10. **Added management plane** — Traefik provides TLS termination for
     dashboards (mitmweb, Varnish admin) and serves the MITM CA certificate
@@ -145,14 +153,12 @@ knowledge bundle:
 
 ## Related files
 
-- `requirements/proxy/mitm-ca-distribution.md` — MITM CA certificate
+- `requirements/mitm-ca-distribution.md` — MITM CA certificate
   generation, distribution, and trust strategy
-- `requirements/proxy/caching-strategy.md` — Varnish vs Squid decision,
+- `requirements/caching-strategy.md` — Varnish vs Squid decision,
   stale-while-revalidate, stale-if-error VCL configuration
-- `requirements/proxy/egress-routing.md` — Gost egress multiplexer
+- `requirements/egress-routing.md` — Gost egress multiplexer
   configuration, chain definitions, protocol matchers
-- `requirements/proxy/cross-cluster-web-proxy.md` — cross-cluster topology,
+- `requirements/cross-cluster-web-proxy.md` — cross-cluster topology,
   why no failover for web proxy (unlike DNS)
-- `diagrams/proxy/web-proxy-flow-v2.mmd` — original V2 design (superseded)
-- `diagrams/04-web-proxy-flow.md` — original V2 design doc (superseded)
-- `diagrams/dns/complete-dns-chain.mmd` — DNS chain (parallel architecture, now at `shared/docs/pipelines/dns/complete-dns-chain.mmd`)
+- `../dns/complete-dns-chain.mmd` — DNS chain (parallel architecture)

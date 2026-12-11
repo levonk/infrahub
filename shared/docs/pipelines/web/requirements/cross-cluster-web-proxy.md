@@ -6,11 +6,11 @@
 
 ## The Topology
 
-The web proxy chain runs on two clusters, matching the DNS chain topology:
+The web proxy chain runs on two clusters. It mirrors the DNS chain's local/cloud separation, but not its platform constraints:
 
 | Cluster | Location | Host | Chain | Clients |
 |---------|----------|------|-------|---------|
-| **Local** | nl.<base> (LAN) | dtop202311 (Windows) | Full chain | LAN clients |
+| **Local** | nl.<base> (LAN) | dtop202311 (Windows) for explicit proxy; Linux host required for transparent interception | Full proxy services | LAN clients |
 | **Cloud** | cno.<base> (OCI) | oci-cloud-server | Full chain | Tailscale clients |
 
 Both clusters run the complete chain independently:
@@ -18,12 +18,12 @@ Both clusters run the complete chain independently:
 - Privoxy (content filtering)
 - Varnish (caching)
 - Gost (egress multiplexer)
-- Tor SOCKS5 (shared with DNS chain)
+- Tor SOCKS5 (shared with the DNS chain when colocated; see dependency caveat below)
 
 ## Why No Cross-Cluster Failover (unlike DNS)
 
 The DNS chain has cross-cluster failover via direct Tailscale IPs (see
-`requirements/dns/cross-cluster-dns-failover.md`). The web proxy chain
+`../../dns/requirements/cross-cluster-dns-failover.md`). The web proxy chain
 does **not** have cross-cluster failover because:
 
 1. **Stateful sessions**: MITM proxy maintains TLS sessions with clients.
@@ -72,18 +72,38 @@ CA: Cloud cluster MITM CA (downloaded from ca.cno.<base>)
 
 ### Transparent mode (nftables)
 
-For transparent mode, nftables on each host redirects port 80/443 to the
-local MITM proxy. No client configuration needed (except CA trust).
+For transparent mode, nftables on a Linux interception host redirects port 80/443 to the
+local MITM proxy. No client configuration needed (except CA trust). Windows Docker
+Desktop cannot provide this Linux nftables data plane; a Windows proxy deployment
+is limited to explicit-proxy/high-port operation unless a separate Linux interception
+host performs the redirect.
+
+## DNS/Tor dependency caveat — 2026-12-11
+
+The original design colocated the local DNS chain, its Tor SOCKS5 container,
+and the local web proxy chain on the same Windows Docker network. That
+colocation assumption is withdrawn for DNS: the DNS chain now belongs on Linux
+nodes. A Windows web-proxy container cannot use the old DNS-chain container IP
+(`172.26.255.70`) across hosts. Before deploying the full local web proxy
+chain, either expose a Tor SOCKS5 endpoint from a Linux DNS/proxy node in a
+supported way or deploy a proxy-local Tor instance. Do not silently assume the
+old container IP is reachable.
 
 ## DNS Integration
 
+> **2026-12-11 platform correction:** the local web proxy may run on
+> dtop202311 for explicit-proxy/high-port service, but transparent interception
+> still requires a Linux nftables host. Local DNS no longer runs on Windows:
+> Windows Docker Desktop is excluded from client-facing port-53 DNS service; see
+> `shared/docs/pipelines/dns/requirements/windows-docker-desktop-dns-constraint.md`.
+
 Each cluster's web proxy chain uses its own DNS chain for resolution:
-- Local cluster → local DNS chain (AdGuard/dnsdist/CoreDNS on dtop202311)
+- Local cluster → local DNS chain (AdGuard/dnsdist/CoreDNS on supported Linux DNS nodes; the Windows web-proxy host is a DNS consumer, not the DNS provider)
 - Cloud cluster → cloud DNS chain (AdGuard/dnsdist/CoreDNS on OCI)
 
 If the local DNS chain fails, the web proxy chain on that cluster will also
 fail to resolve domains. The DNS chain has its own cross-cluster failover
-(see `requirements/dns/cross-cluster-dns-failover.md`), but the web proxy
+(see `../../dns/requirements/cross-cluster-dns-failover.md`), but the web proxy
 chain itself does not fail over.
 
 ## Future: Shared CA across clusters
