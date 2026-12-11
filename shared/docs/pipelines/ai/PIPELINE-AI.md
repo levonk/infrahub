@@ -421,9 +421,13 @@ Omnigent + Pi are NOT mid-pipeline transformation stages like Headroom or Forge 
    - **Port**: 20128
    - **Upstream from**: Headroom
    - **Downstream to**: Provider leaf nodes → Iron-Proxy (Forge chaining deferred to Phase 2)
-   - **Managed providers** (pushed via `managed-config.json.j2`, gated by `ai_omniroute_freellmapi_enabled`):
+   - **Managed providers** (pushed via `managed-config.json.j2`):
      - `kckinai-vllm` — local vLLM on the kckinai inference host (Tailscale, `:8002/v1`)
-     - `freellmapi` — FreeLLMAPI free-tier aggregator on proxy-chain-network (`172.29.0.20:3001/v1`); serves `freellmapi/auto` in the `kckinaicombo` combo
+     - `kckinai-abliterated` — local SGLang abliterated endpoint (`:8008/v1`), only up while `model-abliterated.sh` runs
+     - `freellmapi` — FreeLLMAPI free-tier aggregator on proxy-chain-network (`172.29.0.20:3001/v1`); serves `freellmapi/auto`
+     - `openrouter` — paid OpenRouter catalog (`https://openrouter.ai/api/v1`), pushed only when the vault carries a non-empty `vault_openrouter_api_key`
+   - **Managed combos**: `kckinaicombo` (broad weighted fallback incl. UI-managed cloud — NOT strictly free), `kckinai-abliterated` (opt-in uncensored), `free` (strict free+local: kckinai + freellmapi only), `kckinai` (local inference host: vllm primary, abliterated fallback), `openrouter` (`openrouter/auto`)
+   - **LiteLLM model entries**: `auto` → kckinaicombo, `free` → free, `kckinai` → kckinai, `kckinai-abliterated` → kckinai-abliterated, `freellmapi` → freellmapi/auto, `openrouter` → openrouter (conditional)
 
 4. **Forge (Tool Calling Reliability Layer)** — **DEFERRED — Future Evolution (Phase 2)**
    - Fixes tool calling issues in AI requests
