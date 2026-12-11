@@ -62,6 +62,24 @@ backup_mountpoint() {
   awk -v dev="${part}" '$1 == dev {print $2; exit}' /proc/mounts
 }
 
+unmount_qts_automounts() {
+  part="$(find_backup_partition)" || return 0
+  failed=0
+  mps="$(awk -v dev="${part}" '$1 == dev {print $2}' /proc/mounts)"
+  for mp in ${mps}; do
+    case "${mp}" in
+      /share/external/*)
+        echo "unmounting QTS automatic backup-disk mount at ${mp}"
+        if ! umount "${mp}" 2>/dev/null; then
+          echo "unable to unmount QTS automatic backup-disk mount at ${mp}" >&2
+          failed=1
+        fi
+        ;;
+    esac
+  done
+  [ "${failed}" -eq 0 ]
+}
+
 usb_attach() {
   require_managed
   usb=''
@@ -172,9 +190,23 @@ usb_cycle_test() {
   require_managed
   mp="$(backup_mountpoint)"
   if [ -n "${mp}" ]; then
-    echo "refusing USB cycle test while backup filesystem is mounted at ${mp}" >&2
+    case "${mp}" in
+      /share/external/*)
+        echo 'USB cycle test: cleaning up pre-existing QTS automatic mount'
+        unmount_qts_automounts || exit 40
+        ;;
+      *)
+        echo "refusing USB cycle test while backup filesystem is mounted at ${mp}" >&2
+        exit 40
+        ;;
+    esac
+  fi
+  mp="$(backup_mountpoint)"
+  if [ -n "${mp}" ]; then
+    echo "refusing USB cycle test because backup filesystem remains mounted at ${mp}" >&2
     exit 40
   fi
+
   echo 'USB cycle test: attach phase'
   usb_attach || exit 41
   part="$(find_backup_partition)"
@@ -182,6 +214,31 @@ usb_cycle_test() {
     echo 'USB cycle test failed: expected partition missing after attach' >&2
     exit 41
   fi
+
+  settle=0
+  while [ "${settle}" -lt 5 ]; do
+    mp="$(backup_mountpoint)"
+    [ -n "${mp}" ] && break
+    sleep 1
+    settle=$((settle + 1))
+  done
+  if [ -n "${mp}" ]; then
+    case "${mp}" in
+      /share/external/*)
+        unmount_qts_automounts || exit 42
+        ;;
+      *)
+        echo "USB cycle test failed: unexpected backup filesystem mount at ${mp}" >&2
+        exit 42
+        ;;
+    esac
+  fi
+  mp="$(backup_mountpoint)"
+  if [ -n "${mp}" ]; then
+    echo "USB cycle test failed: backup filesystem remains mounted at ${mp}" >&2
+    exit 42
+  fi
+
   echo 'USB cycle test: detach phase'
   usb_detach || exit 42
   usb="$(find_usb_sysfs)"
