@@ -547,6 +547,7 @@
     - name: "Check external backup automation installation"
       ansible.builtin.raw: |
         script="{{ storage_qnap_backup_state_dir }}/bin/run-qnap-backup.sh"
+        usb_helper="{{ storage_qnap_backup_state_dir }}/bin/qnap-backup-usb.sh"
         missing_sources=""
         {% for item in storage_qnap_backup_sources %}
         [ -d "{{ item.path }}" ] || missing_sources="${missing_sources}{{ item.path }} "
@@ -554,6 +555,8 @@
         cron_active="$(crontab -l 2>/dev/null | grep -F 'infrahub-qnap-external-backup' || true)"
         script_ok=no
         [ -x "${script}" ] && sh -n "${script}" 2>/dev/null && script_ok=yes
+        usb_helper_ok=no
+        [ -x "${usb_helper}" ] && sh -n "${usb_helper}" 2>/dev/null && usb_helper_ok=yes
         hooks_ok=no
         if grep -q 'hc_ping' "${script}" && grep -q "hc_ping '/start'" "${script}" && grep -q "hc_ping '/fail'" "${script}"; then
           hooks_ok=yes
@@ -563,13 +566,14 @@
         grep -q "^HEALTHCHECKS_URL='http" "${script}" && hc_configured=yes
         grep -q "^NTFY_URL='http" "${script}" && ntfy_configured=yes
         echo "script_ok=${script_ok}"
+        echo "usb_helper_ok=${usb_helper_ok}"
         echo "hooks_ok=${hooks_ok}"
         echo "healthchecks_configured=${hc_configured}"
         echo "ntfy_configured=${ntfy_configured}"
         echo "cron_active=$(printf '%s' "${cron_active}" | tr '\n' ' ')"
         echo "missing_sources=${missing_sources}"
         echo "retention={{ storage_qnap_backup_snapshot_retention }}"
-        [ "${script_ok}" = "yes" ] && [ "${hooks_ok}" = "yes" ] && [ -n "${cron_active}" ] && [ -z "${missing_sources}" ]
+        [ "${script_ok}" = "yes" ] && [ "${usb_helper_ok}" = "yes" ] && [ "${hooks_ok}" = "yes" ] && [ -n "${cron_active}" ] && [ -z "${missing_sources}" ]
       register: qnap_val_backup_automation
       changed_when: false
       failed_when: false
@@ -593,6 +597,7 @@
         status_file="{{ storage_qnap_backup_state_dir }}/last-status.env"
         status=missing
         power_safe=unknown
+        usb_detached=unknown
         ended_epoch=0
         verify_drift=unknown
         snapshot=''
@@ -600,6 +605,7 @@
         if [ -f "${status_file}" ]; then
           status="$(sed -n 's/^status=//p' "${status_file}" | head -n 1)"
           power_safe="$(sed -n 's/^power_safe=//p' "${status_file}" | head -n 1)"
+          usb_detached="$(sed -n 's/^usb_detached=//p' "${status_file}" | head -n 1)"
           ended_epoch="$(sed -n 's/^ended_epoch=//p' "${status_file}" | head -n 1)"
           verify_drift="$(sed -n 's/^verify_drift=//p' "${status_file}" | head -n 1)"
           snapshot="$(sed -n 's/^snapshot=//p' "${status_file}" | head -n 1)"
@@ -611,12 +617,15 @@
             age_seconds=$((now_epoch - ended_epoch))
           fi
         fi
+        usb_managed='{{ "yes" if storage_qnap_backup_usb_manage_enabled | default(false) | bool else "no" }}'
         echo "status=${status}"
         echo "power_safe=${power_safe}"
+        echo "usb_detached=${usb_detached}"
+        echo "usb_managed=${usb_managed}"
         echo "age_seconds=${age_seconds}"
         echo "verify_drift=${verify_drift}"
         echo "snapshot=${snapshot}"
-        [ "${status}" = "success" ] && [ "${power_safe}" = "yes" ] && [ "${age_seconds}" -lt 129600 ]
+        [ "${status}" = "success" ] && [ "${power_safe}" = "yes" ] && [ "${age_seconds}" -lt 129600 ] && { [ "${usb_managed}" != yes ] || [ "${usb_detached}" = yes ]; }
       register: qnap_val_backup_runtime
       changed_when: false
       failed_when: false
@@ -625,7 +634,7 @@
 
     - name: "Record external backup runtime health check"
       ansible.builtin.set_fact:
-        validation_results: "{{ validation_results + [{'check': 'Latest external backup completed successfully within 36h and is power-safe', 'ok': (qnap_val_backup_runtime.rc | default(1)) == 0}] }}"
+        validation_results: "{{ validation_results + [{'check': 'Latest external backup completed successfully within 36h and is power-safe/USB-detached', 'ok': (qnap_val_backup_runtime.rc | default(1)) == 0}] }}"
       when: storage_qnap_backup_enabled | default(false) | bool
       tags: ["validate", "qnap", "backup"]
 

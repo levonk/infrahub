@@ -18,6 +18,18 @@
     success_msg: "QNAP variables validated."
   tags: ["always", "validate"]
 
+- name: Validate backup USB identity variables
+  ansible.builtin.assert:
+    that:
+      - not (storage_qnap_backup_usb_manage_enabled | default(false) | bool) or storage_qnap_backup_usb_vendor_id | length > 0
+      - not (storage_qnap_backup_usb_manage_enabled | default(false) | bool) or storage_qnap_backup_usb_product_id | length > 0
+      - not (storage_qnap_backup_usb_manage_enabled | default(false) | bool) or storage_qnap_backup_usb_serial | length > 0
+      - storage_qnap_backup_usb_attach_timeout_seconds | int > 0
+    fail_msg: "ERROR: backup USB management is enabled without a complete vendor/product/serial identity."
+    success_msg: "Backup USB identity variables validated."
+  when: storage_qnap_backup_enabled | default(false) | bool
+  tags: ["always", "validate", "backup"]
+
 - name: Ensure operator SSH public keys are authorized for QNAP admin
   ansible.builtin.raw: |
     tmp="/tmp/qnap-authorized-keys.$$"
@@ -1878,6 +1890,29 @@
   changed_when: "'DOWNLOADSTATION_DISABLE_CHANGED' in qnap_downloadstation_disable.stdout"
   when: not (storage_qnap_downloadstation_enabled | bool)
   tags: ["qnap", "downloadstation", "configure"]
+
+- name: Install external backup USB attach/detach helper
+  ansible.builtin.raw: |
+    script_path="{{ storage_qnap_backup_state_dir }}/bin/qnap-backup-usb.sh"
+    desired='{{ lookup("template", "qnap-backup-usb.sh.j2") | b64encode }}'
+    tmp_path="${script_path}.tmp.$$"
+    mkdir -p "$(dirname "${script_path}")" "{{ storage_qnap_backup_state_dir }}"
+    printf '%s' "${desired}" | base64 -d > "${tmp_path}" || exit 147
+    changed=0
+    if [ ! -f "${script_path}" ] || ! cmp -s "${tmp_path}" "${script_path}"; then
+      chmod 700 "${tmp_path}"
+      mv "${tmp_path}" "${script_path}"
+      changed=1
+    else
+      rm -f "${tmp_path}"
+    fi
+    [ -x "${script_path}" ] || exit 148
+    sh -n "${script_path}" || exit 149
+    [ "${changed}" -eq 1 ] && echo "BACKUP_USB_HELPER_CHANGED" || echo "BACKUP_USB_HELPER_CURRENT"
+  register: qnap_backup_usb_helper_install
+  changed_when: "'BACKUP_USB_HELPER_CHANGED' in qnap_backup_usb_helper_install.stdout"
+  when: storage_qnap_backup_enabled | bool
+  tags: ["qnap", "backup", "configure"]
 
 - name: Install external disk plain-snapshot backup automation
   ansible.builtin.raw: |

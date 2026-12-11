@@ -1,0 +1,33 @@
+---
+# Exercise the QNAP backup disk logical USB attach/detach lifecycle without
+# copying backup data. This is an operational mutation test: it deauthorizes
+# and reauthorizes the dedicated backup USB device, then leaves it detached.
+
+- name: "Test QNAP backup USB lifecycle"
+  hosts: qnap_hosts
+  gather_facts: false
+  become: false
+
+  tasks:
+    - name: "Run backup USB attach/detach cycle test"
+      ansible.builtin.raw: |
+        helper="{{ storage_qnap_backup_state_dir }}/bin/qnap-backup-usb.sh"
+        lock_dir="{{ storage_qnap_backup_state_dir }}/run.lock"
+        if [ ! -x "${helper}" ]; then
+          echo "ERROR: USB helper is missing or not executable: ${helper}" >&2
+          exit 50
+        fi
+        if [ -d "${lock_dir}" ]; then
+          pid="$(cat "${lock_dir}/pid" 2>/dev/null || true)"
+          if [ -n "${pid}" ] && [ -d "/proc/${pid}" ]; then
+            echo "ERROR: backup is running; refusing USB cycle test pid=${pid}" >&2
+            exit 51
+          fi
+        fi
+        "${helper}" cycle-test
+      register: qnap_backup_usb_cycle_test
+      changed_when: true
+      when:
+        - storage_qnap_backup_enabled | default(false) | bool
+        - storage_qnap_backup_usb_manage_enabled | default(false) | bool
+      tags: ["test", "qnap", "backup", "usb"]
