@@ -51,6 +51,32 @@
             model: "openai/kckinai-abliterated"
             api_base: "{{ ai_litellm_upstream_url }}"
             api_key: "sk-litellm-internal"
+        # Strict free+local combo (freellmapi + kckinai only — never paid cloud)
+        - model_name: "free"
+          litellm_params:
+            model: "openai/free"
+            api_base: "{{ ai_litellm_upstream_url }}"
+            api_key: "sk-litellm-internal"
+        # kckinai local inference host (vllm primary, abliterated fallback)
+        - model_name: "kckinai"
+          litellm_params:
+            model: "openai/kckinai"
+            api_base: "{{ ai_litellm_upstream_url }}"
+            api_key: "sk-litellm-internal"
+        # FreeLLMAPI free-tier aggregator leaf (no local models)
+        - model_name: "freellmapi"
+          litellm_params:
+            model: "openai/freellmapi/auto"
+            api_base: "{{ ai_litellm_upstream_url }}"
+            api_key: "sk-litellm-internal"
+{% if ai_litellm_openrouter_enabled | bool %}
+        # OpenRouter paid catalog (vault_openrouter_api_key present)
+        - model_name: "openrouter"
+          litellm_params:
+            model: "openai/openrouter"
+            api_base: "{{ ai_litellm_upstream_url }}"
+            api_key: "sk-litellm-internal"
+{% endif %}
         # Claude models
         - model_name: "claude-sonnet-4-20250514"  # project-lint: disable=magic-int  model identifier/version string, not an operational value
           litellm_params:

@@ -110,3 +110,29 @@ ai_omniroute_managed_freellmapi_weight: 12
 # Populated at runtime by the key-read task (not a default - leave empty)
 ai_omniroute_freellmapi_api_key: ""
 
+# ---------------------------------------------------------------------------
+# OpenRouter provider (paid catalog, key lives in the client vault as
+# vault_openrouter_api_key). Adding the key to the vault IS the opt-in: the
+# provider node + connection + `openrouter` combo are wired only when the key
+# is non-empty. Without a key, nothing OpenRouter-related is pushed.
+# Egress: OmniRoute -> openrouter.ai traverses iron-proxy (HTTPS_PROXY).
+# ---------------------------------------------------------------------------
+ai_omniroute_openrouter_api_key: "{{ vault_openrouter_api_key | default('') }}"
+ai_omniroute_openrouter_enabled: "{{ ai_omniroute_openrouter_api_key | length > 0 }}"
+ai_omniroute_openrouter_base_url: "https://openrouter.ai/api/v1"
+
+# Stable IDs for the openrouter provider node + connection + combo (must not
+# change between runs)
+ai_omniroute_managed_openrouter_node_id: "217c28fa-6dad-4b93-bc5f-82b04acdbfc0"
+ai_omniroute_managed_openrouter_connection_id: "82d23797-47d1-4514-8519-9d5886fef76f"
+ai_omniroute_managed_openrouter_combo_id: "3d63acc2-ac1b-40e4-83cd-ad6c09f5621d"
+# openrouter/auto is OpenRouter's own meta-router model. More models can be
+# added to the combo in the UI - managed config is partial upsert and
+# preserves UI additions.
+ai_omniroute_managed_openrouter_model: "openrouter/auto"
+
+# Stable IDs for the `free` (strict free+local) and `kckinai` (local host)
+# combos (must not change between runs)
+ai_omniroute_managed_free_combo_id: "81ab1614-9b25-47f1-b65c-139d4cba1f69"
+ai_omniroute_managed_kckinai_combo_id: "9405a6ed-b067-4672-ab62-2e974662563d"
+
