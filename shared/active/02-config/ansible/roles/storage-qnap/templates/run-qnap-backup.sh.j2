@@ -46,7 +46,7 @@ write_status() {
   now_epoch="$(date +%s)"
   now_utc="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   power_safe=yes
-  if [ -n "${MOUNTPOINT}" ] && is_mounted "${MOUNTPOINT}"; then
+  if [ -n "${PART}" ] && partition_is_mounted "${PART}"; then
     power_safe=no
   fi
   {
@@ -121,11 +121,11 @@ finish() {
     HEARTBEAT_PID=''
   fi
   sync
-  if [ -n "${MOUNTPOINT}" ]; then
-    if umount "${MOUNTPOINT}" 2>/dev/null; then
-      echo "unmounted ${MOUNTPOINT}; external power may now be switched off"
+  if [ -n "${PART}" ] && partition_is_mounted "${PART}"; then
+    if unmount_backup_partition "${PART}"; then
+      echo "unmounted ${PART}; external power may now be switched off"
     else
-      echo "WARNING: failed to unmount ${MOUNTPOINT}; do not power off the disk"
+      echo "WARNING: failed to unmount all backup filesystem mounts for ${PART}; do not power off the disk"
       RUN_STATUS='failure'
       RUN_MESSAGE="backup completed but unmount failed; disk is not safe to power off"
       [ "${RUN_RC}" -eq 0 ] && RUN_RC=30
@@ -133,7 +133,7 @@ finish() {
   fi
   if [ "${USB_MANAGE_ENABLED}" = yes ]; then
     usb_detach_failed=no
-    if [ -n "${MOUNTPOINT}" ] && is_mounted "${MOUNTPOINT}"; then
+    if [ -n "${PART}" ] && partition_is_mounted "${PART}"; then
       echo 'WARNING: skipping USB detach because the backup filesystem is still mounted'
       usb_detach_failed=yes
     elif [ ! -x "${USB_HELPER}" ]; then
@@ -202,6 +202,26 @@ mountpoint_for_partition() {
 
 is_mounted() {
   awk -v mp="$1" '$2 == mp {found=1} END {exit(found ? 0 : 1)}' /proc/mounts
+}
+
+partition_is_mounted() {
+  awk -v dev="$1" '$1 == dev {found=1} END {exit(found ? 0 : 1)}' /proc/mounts
+}
+
+unmount_backup_partition() {
+  part="$1"
+  failed=0
+  mps="$(awk -v dev="${part}" '$1 == dev {print $2}' /proc/mounts)"
+  for mp in ${mps}; do
+    echo "unmounting backup filesystem at ${mp}"
+    if ! umount "${mp}" 2>/dev/null; then
+      failed=1
+    fi
+  done
+  if partition_is_mounted "${part}"; then
+    return 1
+  fi
+  [ "${failed}" -eq 0 ]
 }
 
 acquire_lock

@@ -118,6 +118,13 @@ the drive. The script must not power off a smart plug directly unless a future
 locally authenticated, observable power-control integration has been designed
 and codified.
 
+QTS may automatically mount a newly authorized USB partition below
+`/share/external`. That behavior is expected. The backup run may use that
+existing correct mount or mount the partition itself, but completion unmounts
+every mount of the identified backup partition before USB deauthorization. The
+USB cycle test also removes QTS automatic mounts so the test does not require
+manual cleanup; mounts outside that QTS automount path remain a hard refusal.
+
 ### Power safety rules
 
 These rules are mandatory:
@@ -244,8 +251,10 @@ cat /share/CACHEDEV1_DATA/.backup/qnap-external/last-status.env
 /share/CACHEDEV1_DATA/.backup/qnap-external/bin/qnap-backup-usb.sh status
 ```
 
-Test the logical USB attach/detach cycle without copying backup data. This is
-safe only when the backup filesystem is unmounted and no backup is running:
+Test the logical USB attach/detach cycle without copying backup data. The
+test refuses to run while a backup is active or while the backup filesystem is
+mounted outside QTS's `/share/external` automount path. It unmounts QTS
+automounts before detaching and leaves the device logically detached:
 
 ```sh
 /share/CACHEDEV1_DATA/.backup/qnap-external/bin/qnap-backup-usb.sh cycle-test
