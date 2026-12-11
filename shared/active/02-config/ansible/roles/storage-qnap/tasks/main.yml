@@ -239,6 +239,13 @@
     fi
 
     enabled_before="$(/sbin/getcfg NFS Enable_NFS -u -d FALSE 2>/dev/null || true)"
+    versions_before=''
+    version_enabled_before=0
+    for key in Enable_V3 Enable_V4 Enable_V40 Enable_V41 Enable_V42; do
+      value="$(/sbin/getcfg NFS "${key}" -u -d FALSE 2>/dev/null || true)"
+      versions_before="${versions_before}${key}=${value} "
+      [ "${value}" = "TRUE" ] && version_enabled_before=1
+    done
     listeners_before="$(netstat -ln 2>/dev/null | grep -E ':(111|2049)[[:space:]]' || true)"
     exports_before="$(exportfs 2>/dev/null | sed -n '/^\//p' || true)"
     procs_before=""
@@ -252,10 +259,14 @@
     done
 
     changed=0
-    if [ "${enabled_before}" != "FALSE" ] || [ -n "${listeners_before}" ] || [ -n "${exports_before}" ] || [ "${process_running}" -eq 1 ]; then
+    if [ "${enabled_before}" != "FALSE" ] || [ "${version_enabled_before}" -eq 1 ] || [ -n "${listeners_before}" ] || [ -n "${exports_before}" ] || [ "${process_running}" -eq 1 ]; then
       /sbin/setcfg NFS Enable_NFS FALSE
       /sbin/setcfg NFS Enable FALSE
+      /sbin/setcfg NFS Enable_V3 FALSE
       /sbin/setcfg NFS Enable_V4 FALSE
+      /sbin/setcfg NFS Enable_V40 FALSE
+      /sbin/setcfg NFS Enable_V41 FALSE
+      /sbin/setcfg NFS Enable_V42 FALSE
       if [ -n "${listeners_before}" ] || [ -n "${exports_before}" ] || [ "${process_running}" -eq 1 ]; then
         /etc/init.d/nfs stop || {
           echo "ERROR: NFS service stop failed" >&2
@@ -266,6 +277,13 @@
     fi
 
     enabled_after="$(/sbin/getcfg NFS Enable_NFS -u -d FALSE 2>/dev/null || true)"
+    versions_after=''
+    version_enabled_after=0
+    for key in Enable_V3 Enable_V4 Enable_V40 Enable_V41 Enable_V42; do
+      value="$(/sbin/getcfg NFS "${key}" -u -d FALSE 2>/dev/null || true)"
+      versions_after="${versions_after}${key}=${value} "
+      [ "${value}" = "TRUE" ] && version_enabled_after=1
+    done
     listeners_after="$(netstat -ln 2>/dev/null | grep -E ':(111|2049)[[:space:]]' || true)"
     exports_after="$(exportfs 2>/dev/null | sed -n '/^\//p' || true)"
     procs_after=""
@@ -279,12 +297,14 @@
     done
 
     echo "nfs_enable_before=${enabled_before}"
+    echo "nfs_versions_before=${versions_before}"
     echo "nfs_enable_after=${enabled_after}"
+    echo "nfs_versions_after=${versions_after}"
     echo "nfs_listeners_after=$(printf '%s' "${listeners_after}" | tr '\n' ' ')"
     echo "nfs_exports_after=$(printf '%s' "${exports_after}" | tr '\n' ' ')"
     echo "nfs_processes_after=${procs_after}"
 
-    if [ "${enabled_after}" != "FALSE" ] || [ -n "${listeners_after}" ] || [ -n "${exports_after}" ] || [ "${process_running_after}" -eq 1 ]; then
+    if [ "${enabled_after}" != "FALSE" ] || [ "${version_enabled_after}" -eq 1 ] || [ -n "${listeners_after}" ] || [ -n "${exports_after}" ] || [ "${process_running_after}" -eq 1 ]; then
       echo "ERROR: NFS is still enabled, exported, or reachable after disablement" >&2
       exit 41
     fi
