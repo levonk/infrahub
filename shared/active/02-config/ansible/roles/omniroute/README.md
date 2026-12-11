@@ -84,7 +84,8 @@ The role performs the following tasks:
    - Healthcheck
 5. **Health Verification**: Waits for the service to become healthy
 6. **Managed Configuration**: Pushes a partial config (provider nodes,
-   connections, `kckinaicombo`, `kckinai-abliterated`) via
+   connections, and the `kckinaicombo`, `kckinai-abliterated`, `free`,
+   `kckinai`, `openrouter` combos) via
    `/api/settings/import-json`. Uses
    INSERT OR REPLACE - only entities in `managed-config.json.j2` are
    reconciled; UI changes to other entities are preserved. Disable with
@@ -115,9 +116,35 @@ config also adds a `kckinai-abliterated` openai-compatible provider node +
 connection pointing at `http://<inference-host>:8008/v1` (SGLang serving
 `huihui-ai/Huihui-Qwen3.8-27B-abliterated` via `model-abliterated.sh` in
 levonk-ai-playground), plus a dedicated `kckinai-abliterated` combo. The
-abliterated weights stay out of `kckinaicombo`'s general fallback pool —
-clients opt in by requesting the `kckinai-abliterated` combo. The endpoint
-is only reachable while the model script is running on kckinai.
+abliterated endpoint also participates in `kckinaicombo`, `free`, and
+`kckinai` at reduced weight — OmniRoute health-checks it out when the
+model script is not running, so the combos simply fall back to their other
+members. The endpoint is only reachable while the model script is running
+on kckinai.
+
+### Pipeline model combos
+
+The managed config maintains these combos:
+
+| Combo | Members | Purpose |
+|-------|---------|---------|
+| `kckinaicombo` | kckinai-vllm, kckinai-abliterated, freellmapi + UI-managed cloud providers | Broad weighted fallback pool (NOT strictly free — includes paid/subscription cloud) |
+| `kckinai-abliterated` | kckinai-abliterated only | Explicit opt-in for uncensored weights |
+| `free` | kckinai-vllm, kckinai-abliterated, freellmapi | Strict free+local pool — never paid cloud |
+| `kckinai` | kckinai-vllm (primary), kckinai-abliterated (fallback) | Local inference host only |
+| `openrouter` | openrouter/auto | Paid OpenRouter catalog; only pushed when the vault carries `vault_openrouter_api_key` |
+
+### OpenRouter wiring
+
+When the client vault contains a non-empty `vault_openrouter_api_key`, the
+role adds an `openrouter` openai-compatible provider node + connection
+(`https://openrouter.ai/api/v1`, key injected server-side from the vault —
+the key never leaves the server) and an `openrouter` combo serving
+`openrouter/auto`. When the vault key is absent/empty, no OpenRouter
+entities are pushed at all, so the feature is purely opt-in by key
+presence. OpenRouter egress traverses iron-proxy (warn mode logs and
+allows); if enforcement mode is later enabled, `openrouter.ai` must be
+added to the allowlist.
 
 ## Handlers
 
