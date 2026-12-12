@@ -107,7 +107,13 @@ cache_set() {  # <image-name> <hash>
 
 compute_ctxhash() {  # <context-path> → hash
   # Sort the file list + hashes for deterministic output across runs.
-  find "$1" -type f -exec sha256sum {} + 2>/dev/null | sort | sha256sum | cut -c1-12
+  local find_bin=find
+  if [ -x /usr/bin/find ]; then
+    find_bin=/usr/bin/find
+  elif [ -x /bin/find ]; then
+    find_bin=/bin/find
+  fi
+  "$find_bin" "$1" -type f -exec sha256sum {} + 2>/dev/null | sort | sha256sum | cut -c1-12
 }
 
 list_images() {
