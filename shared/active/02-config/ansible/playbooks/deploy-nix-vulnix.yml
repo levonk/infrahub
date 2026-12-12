@@ -79,7 +79,7 @@
 
     - name: Fetch latest scan artifacts to control machine
       ansible.builtin.fetch:
-        src: "{{ nix_vulnix_report_dir }}/{{ artifact_result.item }}"
+        src: "{{ nix_vulnix_report_dir }}/{{ artifact_result.artifact_name }}"
         dest: "{{ nix_vulnix_central_report_dir }}/{{ inventory_hostname }}/"
         flat: true
         fail_on_missing: true
@@ -87,7 +87,7 @@
       loop: "{{ nix_vulnix_central_artifact_stats.results | default([]) }}"
       loop_control:
         loop_var: artifact_result
-        label: "{{ artifact_result.item }}"
+        label: "{{ artifact_result.artifact_name }}"
       when:
         - nix_vulnix_collect_reports | bool
         - artifact_result.stat.exists
