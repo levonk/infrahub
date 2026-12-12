@@ -35,6 +35,12 @@ esac
 # vulnix shells out to nix-store/nix. Scheduled launchd/systemd/cron contexts
 # have sparse PATHs, so seed the standard multi-user Nix locations first.
 export PATH="/nix/var/nix/profiles/default/bin:/nix/var/nix/profiles/per-user/root/profile/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
+if [ -n "${NIX_CONFIG:-}" ]; then
+    export NIX_CONFIG="${NIX_CONFIG}
+experimental-features = nix-command flakes"
+else
+    export NIX_CONFIG="experimental-features = nix-command flakes"
+fi
 
 if ! mkdir -p "$report_dir" "$cache_dir" "$log_dir" 2>/dev/null; then
     echo "nix-vulnix: cannot create state directories under $state_dir" >&2
@@ -89,6 +95,9 @@ add_profile() {
         # and both paths otherwise match the glob patterns below. Resolve the
         # chain so aliases are scanned once rather than double-counted.
         resolved_profile_path=$(resolve_symlink_path "$profile_path")
+        if [ ! -e "$resolved_profile_path" ]; then
+            return 0
+        fi
         for existing_profile_path in "${profile_resolved_paths[@]}"; do
             if [ "$existing_profile_path" = "$resolved_profile_path" ]; then
                 return 0
