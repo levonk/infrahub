@@ -65,7 +65,8 @@ IMAGES=(
   "isolation-vm-base-kali|Dockerfile.base-kali|base/base-kali|"
   "isolation-vm-base-kalinix|Dockerfile.base-kalinix|base/base-kalinix|"
   "isolation-vm-hermes-agent|Dockerfile.hermes-agent|base/hermes-agent|"
-  "isolation-vm-nix-sidecar|Dockerfile.nix-sidecar|base/nix-sidecar|"
+  "isolation-vm-nix-sidecar|Dockerfile.nix-sidecar|base/nix-sidecar|linux/amd64"
+  "localnet-base-nix-sidecar|Dockerfile.nix-sidecar|base/nix-sidecar|linux/amd64"
   "localnet-ai-omniroute|docker/Dockerfile.omniroute|ai-services/omniroute|"
   "headroom|Dockerfile.headroom|ai-codeassist/headroom|"
   "localnet-ai-paperclip|Dockerfile|ai-codeassist/paperclip|"
@@ -106,7 +107,13 @@ cache_set() {  # <image-name> <hash>
 
 compute_ctxhash() {  # <context-path> → hash
   # Sort the file list + hashes for deterministic output across runs.
-  find "$1" -type f -exec sha256sum {} + 2>/dev/null | sort | sha256sum | cut -c1-12
+  local find_bin=find
+  if [ -x /usr/bin/find ]; then
+    find_bin=/usr/bin/find
+  elif [ -x /bin/find ]; then
+    find_bin=/bin/find
+  fi
+  "$find_bin" "$1" -type f -exec sha256sum {} + 2>/dev/null | sort | sha256sum | cut -c1-12
 }
 
 list_images() {
@@ -202,7 +209,7 @@ build_and_push() {  # <name> <dockerfile> <context> <platforms-override>
     buildx_cache_args+=(--pull)
   fi
 
-  docker buildx build \
+  if ! docker buildx build \
     --platform "$platforms" \
     --label "$label" \
     -t "$full_tag" \
@@ -210,7 +217,10 @@ build_and_push() {  # <name> <dockerfile> <context> <platforms-override>
     "${build_context_args[@]+"${build_context_args[@]}"}" \
     "${buildx_cache_args[@]+"${buildx_cache_args[@]}"}" \
     -f "$df_path" \
-    "$ctx_path"
+    "$ctx_path"; then
+    echo "ERROR: $name — docker buildx build/push failed" >&2
+    return 1
+  fi
   # Record the context hash of this successful push.
   cache_set "$name" "$ctx_hash"
   echo "DONE:  $name  (pushed $platforms → $full_tag)"

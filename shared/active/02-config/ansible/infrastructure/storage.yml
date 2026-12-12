@@ -248,6 +248,17 @@ infra_storage_n8n_config_dir: "{{ infra_storage_services_dir }}/n8n"
 infra_storage_nix_shared_store_volume: "localnet-base-nix-store-volume"
 infra_storage_nix_shared_config_volume: "localnet-base-nix-config-volume"
 infra_storage_nix_shared_cache_volume: "localnet-base-nix-cache-volume"
+# Dedicated vulnerability-scan state share. Kept separate from the shared Nix
+# store/config/cache volumes so scan evidence can be mounted or exported
+# independently. The layout is identical inside containers and on fleet hosts:
+#   <base>/reports — scan JSON/log/meta artifacts and latest-* symlinks
+#   <base>/cache   — vulnix NVD cache
+#   <base>/logs    — scheduler/wrapper operational logs
+infra_storage_nix_vulnix_reports_volume: "localnet-base-nix-vulnix-reports-volume"
+infra_storage_nix_vulnix_base_dir: "/var/lib/nix-vulnix"
+infra_storage_nix_vulnix_report_dir: "{{ infra_storage_nix_vulnix_base_dir }}/reports"
+infra_storage_nix_vulnix_cache_dir: "{{ infra_storage_nix_vulnix_base_dir }}/cache"
+infra_storage_nix_vulnix_log_dir: "{{ infra_storage_nix_vulnix_base_dir }}/logs"
 # nl: Harmonia-specific data volume (signing key, etc.)
 infra_storage_nix_harmonia_data_volume: "localnet-harmonia-data-volume"
 # nl: ncps-specific data volume (cached NARs + SQLite database)

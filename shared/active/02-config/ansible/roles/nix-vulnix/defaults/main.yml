@@ -1,0 +1,75 @@
+---
+# Cross-platform Nix vulnerability scanner defaults.
+# The same scanner script and artifact layout are used on Linux, macOS, and
+# inside the nix-sidecar container.
+
+nix_vulnix_enabled: true
+
+# Shared artifact contract:
+#   <state>/reports — scan JSON/log/meta artifacts and latest-* symlinks
+#   <state>/cache   — vulnix NVD cache
+#   <state>/logs    — scheduler/wrapper operational logs
+nix_vulnix_state_dir: "{{ infra_storage_nix_vulnix_base_dir | default('/var/lib/nix-vulnix') }}"
+nix_vulnix_report_dir: "{{ infra_storage_nix_vulnix_report_dir | default(nix_vulnix_state_dir + '/reports') }}"
+nix_vulnix_cache_dir: "{{ infra_storage_nix_vulnix_cache_dir | default(nix_vulnix_state_dir + '/cache') }}"
+nix_vulnix_log_dir: "{{ infra_storage_nix_vulnix_log_dir | default(nix_vulnix_state_dir + '/logs') }}"
+nix_vulnix_bin_dir: "{{ nix_vulnix_state_dir }}/bin"
+nix_vulnix_script: "{{ nix_vulnix_bin_dir }}/nix-vulnix-scan.sh"
+nix_vulnix_whitelist_file: "{{ nix_vulnix_state_dir }}/whitelist.toml"
+nix_vulnix_scanner_source: "{{ role_path }}/../../../../03-container/services/base/nix-sidecar/assets/static/nix-sidecar/nix-vulnix-scan.sh"
+
+# Scanner installation. Pin the same vulnix package revision used by the
+# sidecar where the platform is still supported upstream. nixpkgs 26.11
+# dropped x86_64-darwin, so Intel Macs use the final x86_64-darwin support
+# branch instead; that branch currently carries vulnix 1.12.4 rather than
+# 1.12.5 while exposing the same scan CLI used by this role.
+nix_vulnix_package_ref_upstream: "github:NixOS/nixpkgs/76bb45b14bcc7d50fb937313f06ed1cd047d343e#vulnix"
+nix_vulnix_package_ref_x86_64_darwin: "github:NixOS/nixpkgs/4f20addfa414fa0a4a02818ed93f9f0c755d257b#vulnix"
+nix_vulnix_package_ref: >-
+  {{ nix_vulnix_package_ref_x86_64_darwin
+     if ansible_facts['system'] | default('') == 'Darwin'
+        and ansible_facts['architecture'] | default('') == 'x86_64'
+     else nix_vulnix_package_ref_upstream }}
+nix_vulnix_profile: "/nix/var/nix/profiles/vulnix"
+nix_vulnix_binary: "{{ nix_vulnix_profile }}/bin/vulnix"
+nix_vulnix_nix_binary_candidates:
+  - "/nix/var/nix/profiles/default/bin/nix"
+  - "/run/current-system/sw/bin/nix"
+  - "/usr/local/bin/nix"
+  - "/usr/bin/nix"
+
+# Schedules are intentionally offset from the sidecar (06:15/07:15 UTC) so
+# fleet scans do not all pull NVD data at the same instant.
+nix_vulnix_active_on_calendar: "*-*-* 06:20:00"
+nix_vulnix_deep_on_calendar: "Sun *-*-* 07:20:00"
+nix_vulnix_timer_random_delay_sec: "900"
+nix_vulnix_macos_active_hour: "6"
+nix_vulnix_macos_active_minute: "20"
+nix_vulnix_macos_deep_hour: "7"
+nix_vulnix_macos_deep_minute: "20"
+nix_vulnix_macos_deep_weekday: "0"
+nix_vulnix_scan_modes:
+  - active
+  - deep
+nix_vulnix_artifact_names:
+  - latest-active.json
+  - latest-active.log
+  - latest-active.meta
+  - latest-deep.json
+  - latest-deep.log
+  - latest-deep.meta
+
+nix_vulnix_retention_days: "30"
+nix_vulnix_textfile_dir: "{{ infra_storage_monitoring_node_exporter_textfile_dir | default('/var/lib/node_exporter/textfile') }}"
+nix_vulnix_owner: "root"
+nix_vulnix_group: "{{ 'wheel' if ansible_facts['system'] | default('') == 'Darwin' else 'root' }}"
+nix_vulnix_launchd_label_prefix: "com.infrahub.nix-vulnix"
+
+# Optional TOML rules written into the managed whitelist file. Keep empty for
+# no exclusions. See README.md for the vulnix whitelist schema.
+nix_vulnix_whitelist_content: ""
+
+# First deployment normally has no report yet. Running an initial scan proves
+# the end-to-end path but can take several minutes because NVD data is large.
+# Operators can enable it deliberately during deployment.
+nix_vulnix_run_initial_scan: false

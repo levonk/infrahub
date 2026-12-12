@@ -1,0 +1,132 @@
+---
+# Deploy the shared Nix sidecar on Windows Docker Desktop.
+# The Windows host cannot run Unix Ansible Python modules, so all Docker
+# operations execute through the Docker CLI on the controller with DOCKER_HOST
+# pointing at the Windows Docker daemon over SSH.
+
+- name: Validate nix-sidecar variables
+  ansible.builtin.assert:
+    that:
+      - nix_sidecar_container_name is defined
+      - nix_sidecar_image_name is defined
+      - nix_sidecar_image_name | length > 0
+      - nix_sidecar_store_volume is defined
+      - nix_sidecar_config_volume is defined
+      - nix_sidecar_cache_volume is defined
+      - nix_sidecar_vulnix_volume is defined
+      - nix_sidecar_docker_host_windows is defined
+    fail_msg: "Missing required nix-sidecar variables. Load infrastructure storage/network/timing values first."
+    success_msg: "nix-sidecar variables are defined."
+  tags: ["always", "validate"]
+
+- name: Ensure nix-sidecar Docker volumes exist
+  ansible.builtin.shell: "docker volume inspect {{ volume_item }} >/dev/null 2>&1 || docker volume create {{ volume_item }}"
+  environment:
+    DOCKER_HOST: "{{ nix_sidecar_docker_host_windows }}"
+  delegate_to: localhost
+  changed_when: false
+  loop:
+    - "{{ nix_sidecar_store_volume }}"
+    - "{{ nix_sidecar_config_volume }}"
+    - "{{ nix_sidecar_cache_volume }}"
+    - "{{ nix_sidecar_vulnix_volume }}"
+  loop_control:
+    loop_var: volume_item
+    label: "{{ volume_item }}"
+  tags: ["deploy", "volume"]
+
+- name: Ensure nix-sidecar Docker network exists
+  ansible.builtin.shell: "docker network inspect {{ nix_sidecar_network_name }} >/dev/null 2>&1 || docker network create {{ nix_sidecar_network_name }}"
+  environment:
+    DOCKER_HOST: "{{ nix_sidecar_docker_host_windows }}"
+  delegate_to: localhost
+  changed_when: false
+  tags: ["deploy", "network"]
+
+- name: Pull nix-sidecar image
+  ansible.builtin.command: "docker pull {{ nix_sidecar_image_name }}:{{ nix_sidecar_image_tag }}"
+  environment:
+    DOCKER_HOST: "{{ nix_sidecar_docker_host_windows }}"
+  delegate_to: localhost
+  register: nix_sidecar_pull
+  changed_when: "'Downloaded newer image' in nix_sidecar_pull.stdout or 'Pull complete' in nix_sidecar_pull.stdout"
+  tags: ["deploy", "pull"]
+
+- name: Remove existing nix-sidecar container
+  ansible.builtin.shell: "docker rm -f {{ nix_sidecar_container_name }} 2>/dev/null || true"
+  environment:
+    DOCKER_HOST: "{{ nix_sidecar_docker_host_windows }}"
+  delegate_to: localhost
+  changed_when: false
+  tags: ["deploy", "container"]
+
+- name: Start nix-sidecar container
+  ansible.builtin.command: >-
+    docker run -d
+    --name {{ nix_sidecar_container_name }}
+    --restart unless-stopped
+    --privileged
+    --network {{ nix_sidecar_network_name }}
+    -v {{ nix_sidecar_store_volume }}:/nix:rw
+    -v {{ nix_sidecar_config_volume }}:/etc/nix:rw
+    -v {{ nix_sidecar_cache_volume }}:/root/.cache/nix:rw
+    -v {{ nix_sidecar_vulnix_volume }}:{{ nix_sidecar_vulnix_container_dir }}:rw
+    -e PUID={{ nix_sidecar_puid }}
+    -e PGID={{ nix_sidecar_pgid }}
+    -e TZ={{ nix_sidecar_timezone }}
+    -e USERNAME={{ nix_sidecar_username }}
+    --log-driver json-file
+    --log-opt max-size={{ nix_sidecar_log_max_size }}
+    --log-opt max-file={{ nix_sidecar_log_max_file }}
+    {{ nix_sidecar_image_name }}:{{ nix_sidecar_image_tag }}
+  environment:
+    DOCKER_HOST: "{{ nix_sidecar_docker_host_windows }}"
+  delegate_to: localhost
+  changed_when: true
+  tags: ["deploy", "container"]
+
+- name: Wait for nix-sidecar health
+  ansible.builtin.command: "docker inspect --format '{% raw %}{{.State.Health.Status}}{% endraw %}' {{ nix_sidecar_container_name }}"
+  environment:
+    DOCKER_HOST: "{{ nix_sidecar_docker_host_windows }}"
+  delegate_to: localhost
+  register: nix_sidecar_health
+  until: nix_sidecar_health.stdout == "healthy"
+  retries: "{{ nix_sidecar_health_retries | int }}"
+  delay: "{{ nix_sidecar_health_delay | int }}"
+  changed_when: false
+  tags: ["deploy", "verify"]
+
+- name: Verify vulnix is available in the sidecar scheduler environment
+  ansible.builtin.command: >-
+    docker exec {{ nix_sidecar_container_name }}
+    /nix/var/nix/profiles/vulnix/bin/vulnix --version
+  environment:
+    DOCKER_HOST: "{{ nix_sidecar_docker_host_windows }}"
+  delegate_to: localhost
+  register: nix_sidecar_vulnix_version
+  changed_when: false
+  tags: ["deploy", "verify"]
+
+- name: Run initial active vulnix scan when explicitly requested
+  ansible.builtin.command: >-
+    docker exec {{ nix_sidecar_container_name }}
+    /nix-sidecar/nix-vulnix-scan.sh active
+  environment:
+    DOCKER_HOST: "{{ nix_sidecar_docker_host_windows }}"
+  delegate_to: localhost
+  register: nix_sidecar_initial_scan
+  changed_when: true
+  when: nix_sidecar_run_initial_scan | bool
+  tags: ["deploy", "scan", "initial"]
+
+- name: Report nix-sidecar deployment status
+  ansible.builtin.debug:
+    msg: |
+      nix-sidecar deployed on {{ inventory_hostname }}:
+        - Container: {{ nix_sidecar_container_name }}
+        - Image: {{ nix_sidecar_image_name }}:{{ nix_sidecar_image_tag }}
+        - Report share: {{ nix_sidecar_vulnix_volume }} mounted at {{ nix_sidecar_vulnix_container_dir }}
+        - Active scan: daily 06:15 UTC; deep scan: weekly Sunday 07:15 UTC
+        - Scanner: {{ nix_sidecar_vulnix_version.stdout_lines | default(['unknown']) | join(' ') }}
+  tags: ["always", "info"]

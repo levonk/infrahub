@@ -1,0 +1,71 @@
+---
+# Deploy the shared Nix sidecar to the Windows Docker host (nl region).
+# The sidecar owns the shared container /nix store and writes vulnix scan
+# reports to a dedicated Docker volume.
+#
+# Prerequisites:
+#   1. Build and push the image on the control machine:
+#        devbox run -- scripts/build-and-push-images.sh localnet-base-nix-sidecar
+#   2. Docker Desktop on the Windows host trusts the local registry.
+#
+# Usage:
+#   ansible-playbook -i levonk/active/02-config/ansible/inventories/windows-docker.yml \
+#     shared/active/02-config/ansible/playbooks/deploy-nix-sidecar.yml \
+#     --vault-password-file ~/.ansible/vault_password
+
+- name: "Deploy shared Nix sidecar on Windows Docker host"
+  hosts: windows_docker_hosts
+  gather_facts: false
+  become: false
+
+  pre_tasks:
+    - name: "Load shared infrastructure storage defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/storage.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure network defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/networks.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure domain defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/domains.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure timing defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/timing.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure values defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/values.yml"
+      tags: ["always"]
+
+    - name: "Load client infrastructure domain overrides"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/domains.yml"
+      tags: ["always"]
+
+    - name: "Validate required nix-sidecar infrastructure variables"
+      ansible.builtin.assert:
+        that:
+          - infra_storage_nix_shared_store_volume is defined
+          - infra_storage_nix_shared_config_volume is defined
+          - infra_storage_nix_shared_cache_volume is defined
+          - infra_storage_nix_vulnix_reports_volume is defined
+          - infra_network_base_null_network_name is defined
+          - infra_tailscale_fqdn_windows_docker is defined
+          - infra_registry is defined
+        fail_msg: >-
+          Missing nix-sidecar infrastructure variables. Load storage.yml,
+          networks.yml, domains.yml, timing.yml, and client domain overrides.
+        success_msg: "nix-sidecar infrastructure variables are defined."
+      tags: ["always", "validate"]
+
+  roles:
+    - role: nix-sidecar
+      tags: ["deploy", "nix-sidecar"]
+      when: nix_sidecar_enabled | default(true) | bool

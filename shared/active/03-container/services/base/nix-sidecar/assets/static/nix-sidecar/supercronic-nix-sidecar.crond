@@ -37,6 +37,17 @@
 # Run as root to have proper permissions for store operations
 0 12 * * * /nix/var/nix/profiles/per-user/root/profile/bin/nix store verify --all --verbose
 
+
+# Vulnix Active Scan - Daily at 06:15 UTC
+# Scans the active system closure and active profiles in the shared store.
+# Findings do not fail the sidecar; artifacts land in /var/lib/nix-vulnix/reports.
+15 6 * * * /nix-sidecar/nix-vulnix-scan.sh active
+
+# Vulnix Deep Scan - Weekly on Sunday at 07:15 UTC
+# Scans all live GC roots, including dormant generations. This is intentionally
+# less frequent because it is broader and noisier than the active scan.
+15 7 * * 0 /nix-sidecar/nix-vulnix-scan.sh deep
+
 ## Not worth the risk for now
 ## Profile Cleanup (Safe) - Weekly on Sunday at 1 AM
 ## Only remove old profiles older than 90 days (safer for multi-container)

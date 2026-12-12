@@ -1,0 +1,50 @@
+---
+# Linux scheduling uses two systemd timers driving one instantiated oneshot
+# service. CVE findings do not fail the unit; scanner/runtime failure does.
+
+- name: Ensure node_exporter textfile directory exists
+  ansible.builtin.file:
+    path: "{{ nix_vulnix_textfile_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+  tags: ["deploy", "monitoring"]
+
+- name: Install nix-vulnix systemd service
+  ansible.builtin.template:
+    src: nix-vulnix@.service.j2
+    dest: /etc/systemd/system/nix-vulnix@.service
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  tags: ["deploy", "systemd"]
+
+- name: Install nix-vulnix systemd timers
+  ansible.builtin.template:
+    src: nix-vulnix.timer.j2
+    dest: "/etc/systemd/system/nix-vulnix-{{ scan_mode }}.timer"
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  loop: "{{ nix_vulnix_scan_modes }}"
+  loop_control:
+    loop_var: scan_mode
+    label: "{{ scan_mode }}"
+  tags: ["deploy", "systemd"]
+
+- name: Enable nix-vulnix systemd timers
+  ansible.builtin.systemd:
+    name: "nix-vulnix-{{ scan_mode }}.timer"
+    enabled: true
+    state: started
+    daemon_reload: true
+  become: true
+  loop: "{{ nix_vulnix_scan_modes }}"
+  loop_control:
+    loop_var: scan_mode
+    label: "{{ scan_mode }}"
+  tags: ["deploy", "systemd"]

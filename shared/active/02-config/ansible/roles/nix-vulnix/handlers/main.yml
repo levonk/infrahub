@@ -1,0 +1,15 @@
+---
+- name: reload nix vulnix launchd
+  ansible.builtin.shell: |
+    label='{{ nix_vulnix_launchd_label_prefix }}-{{ scan_mode }}'
+    plist='/Library/LaunchDaemons/{{ nix_vulnix_launchd_label_prefix }}-{{ scan_mode }}.plist'
+    /bin/launchctl bootout "system/$label" 2>/dev/null || true
+    /bin/launchctl bootstrap system "$plist"
+  args:
+    executable: /bin/sh
+  become: true
+  loop: "{{ nix_vulnix_scan_modes }}"
+  loop_control:
+    loop_var: scan_mode
+    label: "{{ scan_mode }}"
+  listen: reload nix vulnix launchd

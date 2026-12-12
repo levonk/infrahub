@@ -1,0 +1,50 @@
+---
+# macOS scheduling uses root LaunchDaemons. Root can read system/default/root
+# profiles and per-user profile metadata; scan output stays in the shared
+# /var/lib/nix-vulnix artifact layout.
+
+- name: Install nix-vulnix launchd plists
+  ansible.builtin.template:
+    src: nix-vulnix.launchd.plist.j2
+    dest: "/Library/LaunchDaemons/{{ nix_vulnix_launchd_label_prefix }}-{{ scan_mode }}.plist"
+    owner: root
+    group: wheel
+    mode: "0644"
+  become: true
+  loop: "{{ nix_vulnix_scan_modes }}"
+  loop_control:
+    loop_var: scan_mode
+    label: "{{ scan_mode }}"
+  notify: reload nix vulnix launchd
+  tags: ["deploy", "launchd"]
+
+- name: Bootstrap missing nix-vulnix launchd jobs
+  ansible.builtin.shell: |
+    label='{{ nix_vulnix_launchd_label_prefix }}-{{ scan_mode }}'
+    plist='/Library/LaunchDaemons/{{ nix_vulnix_launchd_label_prefix }}-{{ scan_mode }}.plist'
+    if /bin/launchctl print "system/$label" >/dev/null 2>&1; then
+      echo present
+    else
+      /bin/launchctl bootstrap system "$plist" && echo bootstrapped
+    fi
+  args:
+    executable: /bin/sh
+  become: true
+  loop: "{{ nix_vulnix_scan_modes }}"
+  loop_control:
+    loop_var: scan_mode
+    label: "{{ scan_mode }}"
+  register: nix_vulnix_launchd_bootstrap
+  changed_when: "'bootstrapped' in nix_vulnix_launchd_bootstrap.stdout"
+  tags: ["deploy", "launchd"]
+
+- name: Verify nix-vulnix launchd jobs are loaded
+  ansible.builtin.command: "/bin/launchctl print system/{{ nix_vulnix_launchd_label_prefix }}-{{ scan_mode }}"
+  become: true
+  loop: "{{ nix_vulnix_scan_modes }}"
+  loop_control:
+    loop_var: scan_mode
+    label: "{{ scan_mode }}"
+  register: nix_vulnix_launchd_state
+  changed_when: false
+  tags: ["deploy", "verify", "launchd"]

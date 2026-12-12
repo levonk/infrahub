@@ -1470,6 +1470,27 @@ services:
 # cno = oci-cloud-server (Linux, ARM64) — bind mounts /nix/store from host
 # ===========================================================================
 
+- name: "Nix Sidecar (nl)"
+  container: "localnet-base-nix-sidecar"
+  machine: "dtop202311"
+  category: "infra"
+  description: "Maintains the shared container /nix store and runs scheduled vulnix active/deep CVE scans. Docker health includes scan freshness, not CVE presence."
+  source_repo: "https://github.com/NixOS/nix"
+  network: "null-network"
+  storage:
+    - "localnet-base-nix-store-volume (shared nix store, rw)"
+    - "localnet-base-nix-config-volume (shared nix config, rw)"
+    - "localnet-base-nix-cache-volume (shared nix cache, rw)"
+    - "localnet-base-nix-vulnix-reports-volume (vulnerability scan reports/state, rw)"
+  health_endpoint: null
+  metrics_path: null
+  pipeline: "none"
+  pipeline_stage: "none"
+  alert_labels:
+    pipeline: "none"
+    stage: "infra"
+    service: "nix-sidecar"
+
 - name: "Nix Harmonia (nl)"
   container: "{{ infra_hostname_nix_harmonia_nl }}"
   machine: "dtop202311"
