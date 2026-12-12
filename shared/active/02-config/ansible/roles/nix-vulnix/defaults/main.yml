@@ -19,8 +19,17 @@ nix_vulnix_whitelist_file: "{{ nix_vulnix_state_dir }}/whitelist.toml"
 nix_vulnix_scanner_source: "{{ role_path }}/../../../../03-container/services/base/nix-sidecar/assets/static/nix-sidecar/nix-vulnix-scan.sh"
 
 # Scanner installation. Pin the same vulnix package revision used by the
-# sidecar so Linux/macOS hosts and the container scanner behave consistently.
-nix_vulnix_package_ref: "github:NixOS/nixpkgs/76bb45b14bcc7d50fb937313f06ed1cd047d343e#vulnix"
+# sidecar where the platform is still supported upstream. nixpkgs 26.11
+# dropped x86_64-darwin, so Intel Macs use the final x86_64-darwin support
+# branch instead; that branch currently carries vulnix 1.12.4 rather than
+# 1.12.5 while exposing the same scan CLI used by this role.
+nix_vulnix_package_ref_upstream: "github:NixOS/nixpkgs/76bb45b14bcc7d50fb937313f06ed1cd047d343e#vulnix"
+nix_vulnix_package_ref_x86_64_darwin: "github:NixOS/nixpkgs/4f20addfa414fa0a4a02818ed93f9f0c755d257b#vulnix"
+nix_vulnix_package_ref: >-
+  {{ nix_vulnix_package_ref_x86_64_darwin
+     if ansible_facts['system'] | default('') == 'Darwin'
+        and ansible_facts['architecture'] | default('') == 'x86_64'
+     else nix_vulnix_package_ref_upstream }}
 nix_vulnix_profile: "/nix/var/nix/profiles/vulnix"
 nix_vulnix_binary: "{{ nix_vulnix_profile }}/bin/vulnix"
 nix_vulnix_nix_binary_candidates:
