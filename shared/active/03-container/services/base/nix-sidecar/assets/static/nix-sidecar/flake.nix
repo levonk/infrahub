@@ -3,9 +3,17 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-23.11";
+    # Pin vulnix to a nixpkgs revision containing 1.12.5. The scanner needs
+    # the missing-deriver closure fixes from the 1.12.4+ line.
+    vulnixpkgs.url = "github:NixOS/nixpkgs/76bb45b14bcc7d50fb937313f06ed1cd047d343e";
   };
 
-  outputs = { self, nixpkgs }: {
+  outputs = { self, nixpkgs, vulnixpkgs }: {
+    # Concrete scanner package used by the Docker image build. Keeping this as
+    # a package output lets the image bake vulnix into the bootstrap /nix
+    # archive instead of evaluating/downloading it at every scheduled scan.
+    packages.x86_64-linux.vulnix = vulnixpkgs.legacyPackages.x86_64-linux.vulnix;
+
     devShell.x86_64-linux =
       let
         pkgs = import nixpkgs {

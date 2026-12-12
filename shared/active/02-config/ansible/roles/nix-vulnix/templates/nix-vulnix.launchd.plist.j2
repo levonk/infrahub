@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{{ nix_vulnix_launchd_label_prefix }}-{{ scan_mode }}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{ nix_vulnix_script }}</string>
+    <string>{{ scan_mode }}</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>NIX_VULNIX_STATE_DIR</key>
+    <string>{{ nix_vulnix_state_dir }}</string>
+    <key>NIX_VULNIX_REPORT_DIR</key>
+    <string>{{ nix_vulnix_report_dir }}</string>
+    <key>NIX_VULNIX_CACHE_DIR</key>
+    <string>{{ nix_vulnix_cache_dir }}</string>
+    <key>NIX_VULNIX_LOG_DIR</key>
+    <string>{{ nix_vulnix_log_dir }}</string>
+    <key>NIX_VULNIX_WHITELIST</key>
+    <string>{{ nix_vulnix_whitelist_file }}</string>
+    <key>NIX_VULNIX_RETENTION_DAYS</key>
+    <string>{{ nix_vulnix_retention_days }}</string>
+    <key>NIX_VULNIX_TEXTFILE_DIR</key>
+    <string>{{ nix_vulnix_textfile_dir }}</string>
+    <key>NIX_VULNIX_HOSTNAME</key>
+    <string>{{ inventory_hostname }}</string>
+    <key>XDG_CACHE_HOME</key>
+    <string>{{ nix_vulnix_cache_dir }}/xdg</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+{% if scan_mode == 'active' %}
+    <key>Hour</key>
+    <integer>{{ nix_vulnix_macos_active_hour }}</integer>
+    <key>Minute</key>
+    <integer>{{ nix_vulnix_macos_active_minute }}</integer>
+{% else %}
+    <key>Weekday</key>
+    <integer>{{ nix_vulnix_macos_deep_weekday }}</integer>
+    <key>Hour</key>
+    <integer>{{ nix_vulnix_macos_deep_hour }}</integer>
+    <key>Minute</key>
+    <integer>{{ nix_vulnix_macos_deep_minute }}</integer>
+{% endif %}
+  </dict>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>{{ nix_vulnix_log_dir }}/launchd-{{ scan_mode }}.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>{{ nix_vulnix_log_dir }}/launchd-{{ scan_mode }}.err.log</string>
+</dict>
+</plist>

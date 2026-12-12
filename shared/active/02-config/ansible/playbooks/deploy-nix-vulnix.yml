@@ -1,0 +1,100 @@
+---
+# Deploy local vulnix scanning to fleet machines that own a real /nix store.
+#
+# Targets:
+#   - macos_hosts     — nix-darwin/vanilla multi-user Nix installations
+#   - localnet_hosts  — Linux hosts with multi-user Nix
+#   - cloud_servers   — OCI host with native multi-user Nix
+#
+# The scan executes locally on every host because each host has an independent
+# Nix store. The control machine orchestrates deployment and collects latest
+# JSON/log/meta artifacts into .cache/nix-vulnix-reports/<inventory_hostname>/.
+# That .cache tree is intentionally git-ignored operational evidence, not a
+# committed artifact.
+#
+# Usage (all three inventories are intentionally passed together):
+#   ansible-playbook \
+#     -i levonk/active/02-config/ansible/inventories/macos-hosts.yml \
+#     -i levonk/active/02-config/ansible/inventories/localnet.yml \
+#     -i levonk/active/02-config/ansible/inventories/oci.yml \
+#     shared/active/02-config/ansible/playbooks/deploy-nix-vulnix.yml \
+#     --vault-password-file ~/.ansible/vault_password
+#
+# Optional first-run validation scan (can take several minutes while the NVD
+# cache is built):
+#   ... -e nix_vulnix_run_initial_scan=true
+
+- name: "Deploy vulnix scanning to fleet Nix hosts"
+  hosts: "macos_hosts:localnet_hosts:cloud_servers"
+  gather_facts: true
+  become: false
+
+  vars:
+    nix_vulnix_collect_reports: true
+    nix_vulnix_central_report_dir: "{{ playbook_dir }}/../../../../../.cache/nix-vulnix-reports"
+
+  pre_tasks:
+    - name: "Load shared infrastructure storage defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/storage.yml"
+      tags: ["always"]
+
+    - name: "Validate nix-vulnix infrastructure variables"
+      ansible.builtin.assert:
+        that:
+          - infra_storage_nix_vulnix_base_dir is defined
+          - infra_storage_nix_vulnix_report_dir is defined
+          - infra_storage_nix_vulnix_cache_dir is defined
+          - infra_storage_nix_vulnix_log_dir is defined
+        fail_msg: "Missing nix-vulnix storage variables. Load infrastructure/storage.yml first."
+        success_msg: "nix-vulnix storage variables are defined."
+      tags: ["always", "validate"]
+
+  roles:
+    - role: nix-vulnix
+      tags: ["deploy", "nix-vulnix"]
+      when: nix_vulnix_enabled | default(true) | bool
+
+  post_tasks:
+    - name: Create central per-host artifact directories
+      ansible.builtin.file:
+        path: "{{ nix_vulnix_central_report_dir }}/{{ inventory_hostname }}"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+      become: false
+      when: nix_vulnix_collect_reports | bool
+      tags: ["collect", "artifacts"]
+
+    - name: Stat latest scan artifacts on host
+      ansible.builtin.stat:
+        path: "{{ nix_vulnix_report_dir }}/{{ artifact_name }}"
+      loop: "{{ nix_vulnix_artifact_names }}"
+      loop_control:
+        loop_var: artifact_name
+        label: "{{ artifact_name }}"
+      register: nix_vulnix_central_artifact_stats
+      when: nix_vulnix_collect_reports | bool
+      tags: ["collect", "artifacts"]
+
+    - name: Fetch latest scan artifacts to control machine
+      ansible.builtin.fetch:
+        src: "{{ nix_vulnix_report_dir }}/{{ artifact_result.item }}"
+        dest: "{{ nix_vulnix_central_report_dir }}/{{ inventory_hostname }}/"
+        flat: true
+        fail_on_missing: true
+        validate_checksum: true
+      loop: "{{ nix_vulnix_central_artifact_stats.results | default([]) }}"
+      loop_control:
+        loop_var: artifact_result
+        label: "{{ artifact_result.item }}"
+      when:
+        - nix_vulnix_collect_reports | bool
+        - artifact_result.stat.exists
+      tags: ["collect", "artifacts"]
+
+    - name: Report central artifact location
+      ansible.builtin.debug:
+        msg: "Latest nix-vulnix artifacts for {{ inventory_hostname }} are collected under {{ nix_vulnix_central_report_dir }}/{{ inventory_hostname }}/"
+      when: nix_vulnix_collect_reports | bool
+      tags: ["collect", "artifacts", "info"]

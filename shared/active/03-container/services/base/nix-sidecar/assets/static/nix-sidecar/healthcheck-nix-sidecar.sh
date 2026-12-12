@@ -127,7 +127,7 @@ else
 fi
 
 # Check if supercronic is running (when container is running in scheduler mode)
-if [ -f /nix-sidecar/supercronic.crond ]; then
+if [ -f /nix-sidecar/supercronic-nix-sidecar.crond ]; then
     test "supercronic scheduler..."
     # Check if supercronic process is running
     if ! pgrep -f "supercronic" > /dev/null 2>&1; then
@@ -469,6 +469,50 @@ else
             success "$USERNAME_FOR_PUID (UID $PUID) is not in nixbld group (security isolation verified)"
         fi
     fi
+fi
+
+# Vulnix scan freshness. CVE findings themselves never affect health; scan
+# failure or a stale/missing active-scan report does. A 36-hour grace period
+# covers first boot while still catching a silently broken daily schedule.
+test "vulnix active-scan freshness..."
+vulnix_state_dir="${NIX_VULNIX_STATE_DIR:-/var/lib/nix-vulnix}"
+vulnix_report_dir="${NIX_VULNIX_REPORT_DIR:-$vulnix_state_dir/reports}"
+vulnix_active_max_age_seconds=129600
+
+if [ ! -d "$vulnix_report_dir" ]; then
+    error "vulnix report directory $vulnix_report_dir does not exist"
+    exit 1
+fi
+
+latest_active_meta=$(find "$vulnix_report_dir" -type f -name 'scan_*_active.meta' -print 2>/dev/null | sort | tail -n 1)
+now_epoch=$(date +%s)
+
+if [ -n "$latest_active_meta" ]; then
+    if ! grep -q '^scan_status=success$' "$latest_active_meta" 2>/dev/null; then
+        error "latest vulnix active scan did not complete successfully: $latest_active_meta"
+        exit 1
+    fi
+    meta_mtime=$(stat -c '%Y' "$latest_active_meta" 2>/dev/null || echo 0)
+    case "$meta_mtime" in
+        ''|*[!0-9]*) meta_mtime=0 ;;
+    esac
+    meta_age=$((now_epoch - meta_mtime))
+    if [ "$meta_age" -gt "$vulnix_active_max_age_seconds" ]; then
+        error "latest successful vulnix active scan is stale (${meta_age}s old)"
+        exit 1
+    fi
+    success "vulnix active scan is fresh (${meta_age}s old)"
+else
+    deployed_at=$(cat "$vulnix_state_dir/.scanner-deployed-at" 2>/dev/null || echo 0)
+    case "$deployed_at" in
+        ''|*[!0-9]*) deployed_at=0 ;;
+    esac
+    scanner_age=$((now_epoch - deployed_at))
+    if [ "$deployed_at" -eq 0 ] || [ "$scanner_age" -gt "$vulnix_active_max_age_seconds" ]; then
+        error "no vulnix active-scan report exists after the deployment grace period"
+        exit 1
+    fi
+    info "No vulnix active-scan report yet; within deployment grace period (${scanner_age}s old)"
 fi
 
 # Final success message

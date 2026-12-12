@@ -1,0 +1,28 @@
+[Unit]
+Description=Nix vulnerability scan (%I)
+Documentation=https://github.com/nix-community/vulnix
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart={{ nix_vulnix_script }} %i
+Environment=NIX_VULNIX_STATE_DIR={{ nix_vulnix_state_dir }}
+Environment=NIX_VULNIX_REPORT_DIR={{ nix_vulnix_report_dir }}
+Environment=NIX_VULNIX_CACHE_DIR={{ nix_vulnix_cache_dir }}
+Environment=NIX_VULNIX_LOG_DIR={{ nix_vulnix_log_dir }}
+Environment=NIX_VULNIX_WHITELIST={{ nix_vulnix_whitelist_file }}
+Environment=NIX_VULNIX_RETENTION_DAYS={{ nix_vulnix_retention_days }}
+Environment=NIX_VULNIX_TEXTFILE_DIR={{ nix_vulnix_textfile_dir }}
+Environment=XDG_CACHE_HOME={{ nix_vulnix_cache_dir }}/xdg
+Environment=NIX_VULNIX_HOSTNAME={{ inventory_hostname }}
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths={{ nix_vulnix_state_dir }} {{ nix_vulnix_textfile_dir }}

@@ -5,7 +5,7 @@ FROM nixpkgs/nix:latest AS busybox-builder
 
 # Enable modern Nix commands (required for flakes + nix build)
 RUN mkdir -p /etc/nix /src && \
-    echo "experimental-features = nix-command flakes" >> /etc/nix/nix.conf
+    printf "%s\n" "experimental-features = nix-command flakes" "filter-syscalls = false" >> /etc/nix/nix.conf
 
 WORKDIR /src
 
@@ -44,11 +44,19 @@ FROM nixpkgs/nix:latest AS bootstrap-builder
 
 # Enable modern Nix commands
 RUN mkdir -p /nix-sidecar/tmp /etc/nix && \
-    echo "experimental-features = nix-command flakes" >> /etc/nix/nix.conf
+    printf "%s\n" "experimental-features = nix-command flakes" "filter-syscalls = false" >> /etc/nix/nix.conf
 
 # Copy static busybox from Builder A to a temp location first
 COPY --from=busybox-builder /src/result/bin/busybox /tmp/busybox
 COPY --from=busybox-builder /busybox-root/bin/ /tmp/busybox-bin/
+
+# Build vulnix before archiving /nix so the scanner is present even when the
+# runtime /nix volume is initialized empty. The stable result symlink is copied
+# into the final image; the symlink target lives inside the bootstrap archive.
+COPY assets/static/nix-sidecar/flake.nix /sidecar-flake/flake.nix
+COPY assets/static/nix-sidecar/flake.lock /sidecar-flake/flake.lock
+RUN nix build /sidecar-flake#vulnix -o /nix-sidecar/vulnix && \
+    readlink /nix-sidecar/vulnix > /nix-sidecar/vulnix-out-path
 
 # Run tar BEFORE installing busybox to /bin (preserves /bin/sh from base image)
 RUN tar -C / -cf /nix-sidecar/tmp/bootstrap-slash-nix.tar nix bin etc/profile.d
@@ -86,6 +94,8 @@ COPY --from=bootstrap-builder /nix-sidecar/bin/tar /bin/tar
 
 # Copy bootstrap archive to restore nix environment when mounting new empty persistent volumes
 COPY --from=bootstrap-builder /nix-sidecar/tmp/bootstrap-slash-nix.tar /nix-sidecar/tmp/.
+COPY --from=bootstrap-builder /nix-sidecar/vulnix /nix-sidecar/vulnix
+COPY --from=bootstrap-builder /nix-sidecar/vulnix-out-path /nix-sidecar/vulnix-out-path
 
 COPY assets/templates/etc/nix/nix.conf /etc/nix/nix.conf
 

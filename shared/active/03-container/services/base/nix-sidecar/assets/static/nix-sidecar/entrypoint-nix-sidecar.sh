@@ -547,11 +547,63 @@ exec_as_user() {
     "
 }
 
+# Install the pinned scanner into a persistent profile. The image bootstrap
+# archive contains vulnix for fresh /nix volumes, but long-lived volumes created
+# before this change do not. A profile also creates a GC root so later store
+# cleanup cannot delete the scanner while the container is still using it.
+echo "🤖 Nix Sidecar: Ensuring pinned vulnix scanner profile..."
+VULNIX_PROFILE="/nix/var/nix/profiles/vulnix"
+VULNIX_DESIRED=""
+if [ -f "/nix-sidecar/vulnix-out-path" ]; then
+    VULNIX_DESIRED=$(cat /nix-sidecar/vulnix-out-path 2>/dev/null || true)
+fi
+if [ -z "$VULNIX_DESIRED" ] && [ -L "/nix-sidecar/vulnix" ]; then
+    VULNIX_DESIRED=$(readlink "/nix-sidecar/vulnix" 2>/dev/null || true)
+fi
+VULNIX_CURRENT_MATCHES=0
+if [ -n "$VULNIX_DESIRED" ] && [ -f "$VULNIX_PROFILE/manifest.json" ] && grep -F "$VULNIX_DESIRED" "$VULNIX_PROFILE/manifest.json" >/dev/null 2>&1; then
+    VULNIX_CURRENT_MATCHES=1
+fi
+if [ "$VULNIX_CURRENT_MATCHES" = "1" ] && [ -x "$VULNIX_PROFILE/bin/vulnix" ]; then
+    echo "✅ pinned vulnix scanner profile already current"
+else
+    if command -v nix >/dev/null 2>&1 && [ -f /nix-sidecar/flake.nix ]; then
+        mkdir -p /nix/var/nix/profiles 2>/dev/null || /bin/busybox mkdir -p /nix/var/nix/profiles
+        if nix profile install /nix-sidecar#vulnix --profile "$VULNIX_PROFILE"; then
+            echo "✅ pinned vulnix scanner profile ready at $VULNIX_PROFILE"
+        else
+            echo "❌ Nix Sidecar: failed to install pinned vulnix scanner profile"
+            exit 1
+        fi
+    else
+        echo "❌ Nix Sidecar: cannot install vulnix; nix command or /nix-sidecar/flake.nix missing"
+        exit 1
+    fi
+fi
+
+# Initialize vulnix scanner state. Reports live outside the Nix store volume
+# so cache consumers can mount or export scan evidence independently.
+echo "🤖 Nix Sidecar: Initializing vulnix scanner state..."
+VULNIX_STATE_DIR="${NIX_VULNIX_STATE_DIR:-/var/lib/nix-vulnix}"
+if command -v mkdir >/dev/null 2>&1; then
+    mkdir -p "$VULNIX_STATE_DIR/reports" "$VULNIX_STATE_DIR/cache" "$VULNIX_STATE_DIR/logs" 2>/dev/null || true
+elif [ -x "/bin/busybox" ]; then
+    /bin/busybox mkdir -p "$VULNIX_STATE_DIR/reports" "$VULNIX_STATE_DIR/cache" "$VULNIX_STATE_DIR/logs" 2>/dev/null || true
+fi
+if [ -d "$VULNIX_STATE_DIR/reports" ]; then
+    if [ ! -f "$VULNIX_STATE_DIR/.scanner-deployed-at" ]; then
+        date +%s > "$VULNIX_STATE_DIR/.scanner-deployed-at" 2>/dev/null || true
+    fi
+    echo "✅ vulnix scanner state ready at $VULNIX_STATE_DIR"
+else
+    echo "⚠️ vulnix scanner state directory is not writable at $VULNIX_STATE_DIR"
+fi
+
 # Insure proper execute permissions for manual call of scripts
 if command -v chmod >/dev/null 2>&1; then
-    chmod +x /nix-sidecar/healthcheck-nix-sidecar.sh /nix-sidecar/entrypoint-nix-sidecar.sh
+    chmod +x /nix-sidecar/healthcheck-nix-sidecar.sh /nix-sidecar/entrypoint-nix-sidecar.sh /nix-sidecar/nix-vulnix-scan.sh
 elif [ -x "/bin/busybox" ]; then
-    /bin/busybox chmod +x /nix-sidecar/healthcheck-nix-sidecar.sh /nix-sidecar/entrypoint-nix-sidecar.sh
+    /bin/busybox chmod +x /nix-sidecar/healthcheck-nix-sidecar.sh /nix-sidecar/entrypoint-nix-sidecar.sh /nix-sidecar/nix-vulnix-scan.sh
 else
     echo "❌ Nix Sidecar: Error: chmod command not found. Cannot set script permissions."
     exit 1

@@ -1,0 +1,41 @@
+---
+# nix-sidecar deployment defaults (Windows Docker Desktop / nl region)
+# The sidecar owns the shared container /nix store and its scheduled
+# maintenance/vulnerability scans. Deployments use the ssh-tunneled Docker
+# CLI pattern because Windows cannot execute Unix Ansible Python modules.
+
+nix_sidecar_enabled: true
+nix_sidecar_container_name: "localnet-base-nix-sidecar"
+nix_sidecar_image_name: "{{ infra_registry | default('') }}/localnet-base-nix-sidecar"
+nix_sidecar_image_tag: "latest"
+
+# Shared Nix volumes and the dedicated vulnix report/state share.
+nix_sidecar_store_volume: "{{ infra_storage_nix_shared_store_volume }}"
+nix_sidecar_config_volume: "{{ infra_storage_nix_shared_config_volume }}"
+nix_sidecar_cache_volume: "{{ infra_storage_nix_shared_cache_volume }}"
+nix_sidecar_vulnix_volume: "{{ infra_storage_nix_vulnix_reports_volume }}"
+nix_sidecar_vulnix_container_dir: "{{ infra_storage_nix_vulnix_base_dir | default('/var/lib/nix-vulnix') }}"
+
+# Network used by the existing localnet base container topology.
+nix_sidecar_network_name: "{{ infra_network_base_null_network_name | default('null-network') }}"
+
+# ssh-tunneled Docker endpoint on the Windows host.
+nix_sidecar_docker_host_windows: "ssh://ansible@{{ infra_tailscale_fqdn_windows_docker }}"
+
+# Container runtime identity/environment. The process starts as root because
+# it must bootstrap/repair the shared multi-user Nix store; service workloads
+# can still drop privileges internally via gosu.
+nix_sidecar_puid: "{{ infra_identity_puid | default('1000') }}"
+nix_sidecar_pgid: "{{ infra_identity_pgid | default('1000') }}"
+nix_sidecar_timezone: "{{ localnet_tz | default('UTC') }}"
+nix_sidecar_username: "cuser"
+
+# Logging and health polling.
+nix_sidecar_log_max_size: "{{ infra_log_max_size | default('10m') }}"
+nix_sidecar_log_max_file: "{{ infra_log_max_file | default('5') }}"
+nix_sidecar_health_retries: "{{ infra_retry_extended | default('30') }}"
+nix_sidecar_health_delay: "{{ infra_delay_long | default('10') }}"
+# First deployment normally relies on the daily schedule. Enable this during
+# controlled rollout to prove scan artifact production immediately; the first
+# scan can take several minutes while the NVD cache is initialized.
+nix_sidecar_run_initial_scan: false

@@ -1,0 +1,15 @@
+[Unit]
+Description=Scheduled {{ scan_mode }} Nix vulnerability scan
+
+[Timer]
+{% if scan_mode == 'active' %}
+OnCalendar={{ nix_vulnix_active_on_calendar }}
+{% else %}
+OnCalendar={{ nix_vulnix_deep_on_calendar }}
+{% endif %}
+RandomizedDelaySec={{ nix_vulnix_timer_random_delay_sec }}
+Persistent=true
+Unit=nix-vulnix@{{ scan_mode }}.service
+
+[Install]
+WantedBy=timers.target

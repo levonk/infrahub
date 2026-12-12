@@ -1,0 +1,164 @@
+---
+# Install and schedule vulnix scans of each host's own /nix store. The scan
+# itself always executes locally because remote/container scanners cannot see
+# this host's closures or profiles.
+
+- name: Validate nix-vulnix variables
+  ansible.builtin.assert:
+    that:
+      - nix_vulnix_state_dir is defined
+      - nix_vulnix_report_dir is defined
+      - nix_vulnix_cache_dir is defined
+      - nix_vulnix_log_dir is defined
+      - nix_vulnix_script is defined
+      - nix_vulnix_package_ref is defined
+      - nix_vulnix_scan_modes | length == 2
+    fail_msg: "Missing required nix-vulnix variables."
+    success_msg: "nix-vulnix variables are defined."
+  tags: ["always", "validate"]
+
+- name: Locate Nix binary on targeted host
+  ansible.builtin.stat:
+    path: "{{ nix_binary_candidate }}"
+    follow: true
+  loop: "{{ nix_vulnix_nix_binary_candidates }}"
+  loop_control:
+    loop_var: nix_binary_candidate
+    label: "{{ nix_binary_candidate }}"
+  register: nix_vulnix_nix_candidates_result
+  tags: ["nix", "validate"]
+
+- name: Resolve Nix binary path
+  ansible.builtin.set_fact:
+    nix_vulnix_nix_binary: >-
+      {{ (nix_vulnix_nix_candidates_result.results
+          | selectattr('stat.exists')
+          | map(attribute='item')
+          | list | first) | default('') }}
+  tags: ["nix", "validate"]
+
+- name: Require multi-user Nix on targeted hosts
+  ansible.builtin.fail:
+    msg: >-
+      No supported nix binary was found on {{ inventory_hostname }} in
+      {{ nix_vulnix_nix_binary_candidates | join(', ') }}.
+      The nix-vulnix role targets hosts with an existing multi-user Nix
+      installation. Remove the host from the nix scan target pattern or set
+      nix_vulnix_enabled=false for that host.
+  when: nix_vulnix_nix_binary | length == 0
+  tags: ["nix", "validate"]
+
+- name: Create nix-vulnix state directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ nix_vulnix_owner }}"
+    group: "{{ nix_vulnix_group }}"
+    mode: "0755"
+  become: true
+  loop:
+    - "{{ nix_vulnix_state_dir }}"
+    - "{{ nix_vulnix_bin_dir }}"
+    - "{{ nix_vulnix_report_dir }}"
+    - "{{ nix_vulnix_cache_dir }}"
+    - "{{ nix_vulnix_log_dir }}"
+  tags: ["deploy", "directories"]
+
+- name: Install shared nix-vulnix scanner script
+  ansible.builtin.copy:
+    src: "{{ nix_vulnix_scanner_source }}"
+    dest: "{{ nix_vulnix_script }}"
+    owner: "{{ nix_vulnix_owner }}"
+    group: "{{ nix_vulnix_group }}"
+    mode: "0755"
+  become: true
+  tags: ["deploy", "scanner"]
+
+- name: Deploy managed vulnix whitelist
+  ansible.builtin.template:
+    src: whitelist.toml.j2
+    dest: "{{ nix_vulnix_whitelist_file }}"
+    owner: "{{ nix_vulnix_owner }}"
+    group: "{{ nix_vulnix_group }}"
+    mode: "0644"
+  become: true
+  tags: ["deploy", "config", "whitelist"]
+
+- name: Install or update pinned vulnix package
+  ansible.builtin.shell: |
+    set -eu
+    nix_bin='{{ nix_vulnix_nix_binary }}'
+    profile='{{ nix_vulnix_profile }}'
+    ref='{{ nix_vulnix_package_ref }}'
+
+    desired=$("$nix_bin" --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths "$ref" 2>/dev/null)
+    if [ -z "$desired" ]; then
+      echo "could not resolve vulnix package output" >&2
+      exit 2
+    fi
+
+    current_matches=0
+    if [ -f "$profile/manifest.json" ] && grep -F "$desired" "$profile/manifest.json" >/dev/null 2>&1; then
+      current_matches=1
+    fi
+
+    if [ "$current_matches" = "1" ] && [ -x "$profile/bin/vulnix" ]; then
+      echo current
+      exit 0
+    fi
+
+    mkdir -p /nix/var/nix/profiles
+    "$nix_bin" --extra-experimental-features 'nix-command flakes' profile install --profile "$profile" "$ref" >/dev/null
+    echo installed
+  args:
+    executable: /bin/sh
+  become: true
+  register: nix_vulnix_install
+  changed_when: "'installed' in nix_vulnix_install.stdout"
+  tags: ["deploy", "package"]
+
+- name: Verify vulnix binary
+  ansible.builtin.command: "{{ nix_vulnix_binary }} --version"
+  become: true
+  register: nix_vulnix_version
+  changed_when: false
+  tags: ["deploy", "verify"]
+
+- name: Configure Linux systemd schedule
+  ansible.builtin.include_tasks: linux.yml
+  when: ansible_facts['system'] == 'Linux'
+  tags: ["deploy", "schedule", "linux"]
+
+- name: Configure macOS launchd schedule
+  ansible.builtin.include_tasks: darwin.yml
+  when: ansible_facts['system'] == 'Darwin'
+  tags: ["deploy", "schedule", "darwin"]
+
+- name: Run initial active scan when explicitly requested
+  ansible.builtin.command: "{{ nix_vulnix_script }} active"
+  environment:
+    NIX_VULNIX_STATE_DIR: "{{ nix_vulnix_state_dir }}"
+    NIX_VULNIX_REPORT_DIR: "{{ nix_vulnix_report_dir }}"
+    NIX_VULNIX_CACHE_DIR: "{{ nix_vulnix_cache_dir }}"
+    NIX_VULNIX_LOG_DIR: "{{ nix_vulnix_log_dir }}"
+    NIX_VULNIX_WHITELIST: "{{ nix_vulnix_whitelist_file }}"
+    NIX_VULNIX_RETENTION_DAYS: "{{ nix_vulnix_retention_days }}"
+    NIX_VULNIX_TEXTFILE_DIR: "{{ nix_vulnix_textfile_dir }}"
+    NIX_VULNIX_HOSTNAME: "{{ inventory_hostname }}"
+    XDG_CACHE_HOME: "{{ nix_vulnix_cache_dir }}/xdg"
+  become: true
+  register: nix_vulnix_initial_scan
+  changed_when: true
+  when: nix_vulnix_run_initial_scan | bool
+  tags: ["deploy", "scan", "initial"]
+
+- name: Report nix-vulnix deployment status
+  ansible.builtin.debug:
+    msg: |
+      nix-vulnix deployed on {{ inventory_hostname }}:
+        - Scanner: {{ nix_vulnix_version.stdout_lines | default(['unknown']) | join(' ') }}
+        - Script: {{ nix_vulnix_script }}
+        - Reports: {{ nix_vulnix_report_dir }}
+        - Whitelist: {{ nix_vulnix_whitelist_file }}
+        - Active scan: daily; deep scan: weekly
+  tags: ["always", "info"]
