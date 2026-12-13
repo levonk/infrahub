@@ -1,11 +1,11 @@
 ---
 workflow: "Host Package Update Lane (macOS, Linux, Windows)"
 slug: "infrahub-host-update-all"
-description: "Implementation lane for auditing and updating OS-level host packages — nixpkgs/nix-darwin and Homebrew on macOS, distro packages on Linux, winget on Windows — honoring a >=2-day release-age policy where the ecosystem exposes dates. This lane does not touch Docker containers and does not own fleet orchestration or the canonical merge gate."
+description: "Implementation lane for auditing and updating OS-level host packages — nixpkgs/nix-darwin and Homebrew on macOS, distro packages on Linux, winget on Windows — honoring a >=2-day release-age policy where the ecosystem exposes dates, except qualifying critical security patches. This lane does not touch Docker containers and does not own fleet orchestration or the canonical merge gate."
 use: "Use only when infrahub-fleet-update delegates host package work, or for narrowly scoped host-package-only maintenance. For fleet-wide updates or anything involving Docker images/containers, start with infrahub-fleet-update.md instead."
 date:
   created: "2026-11-18"
-  updated: "2026-12-12"
+  updated: "2026-12-13"
   last-used: "2026-12-06"
 see-also:
   - file: "infrahub-fleet-update.md"
@@ -54,8 +54,15 @@ containers or images.**
 
 ## Policy: Release Age Filter (>= 2 days)
 
-**Prefer package versions released at least 2 days ago.** Enforcement varies
-by ecosystem — apply the strictest mechanism each one offers:
+**Prefer package versions released at least 2 days ago.** Critical security
+patches are the only exception: if a patch meets the evidence-backed definition
+in `infrahub-fleet-update.md`'s "Critical Security Patch Auto-Deploy" policy,
+the two-day age gate does not apply and the patch should auto-deploy after the
+canonical merge gate, scoped validation, rollback evidence, and required safety
+checks. Routine updates and non-applicable security advisories do not qualify.
+
+Enforcement varies by ecosystem — apply the strictest mechanism each one
+offers:
 
 | Ecosystem | Date source | Enforcement |
 |-----------|-------------|-------------|
@@ -67,7 +74,9 @@ by ecosystem — apply the strictest mechanism each one offers:
 | Windows winget | **No publish-date API** | Cannot age-gate. Review `winget upgrade` list and skip anything released "today" only if the user flags it |
 
 **When an ecosystem cannot enforce the age filter, say so explicitly in the
-audit report** and let the user decide per-host whether to proceed.
+audit report** and let the user decide per-host whether to proceed. For a
+qualifying critical security patch, still document the age-verification limit,
+but do not use release age alone to block the Auto-Deploy policy.
 
 ## Policy: Git Checkpoint and Rollback Tags
 

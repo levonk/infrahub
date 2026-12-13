@@ -1,11 +1,11 @@
 ---
 workflow: "Upstream Container Image Lane"
 slug: "infrahub-update-all"
-description: "Implementation lane for auditing and updating upstream Docker images: compare running containers against registry releases (>=2 days old where available), update pinned Ansible variables, pull images, recreate containers, and verify health. This lane does not own host packages, locally built image refreshes, fleet inventory scope, or the canonical merge gate."
+description: "Implementation lane for auditing and updating upstream Docker images: compare running containers against registry releases (>=2 days old where available, except qualifying critical security patches), update pinned Ansible variables, pull images, recreate containers, and verify health. This lane does not own host packages, locally built image refreshes, fleet inventory scope, or the canonical merge gate."
 use: "Use only when infrahub-fleet-update delegates upstream container image work, or for narrowly scoped upstream-image-only maintenance. For fleet-wide updates, periodic maintenance, or any locally built image issue, start with infrahub-fleet-update.md instead."
 date:
   created: "2026-07-20"
-  updated: "2026-12-06"
+  updated: "2026-12-13"
   last-used: "2026-12-06"
 see-also:
   - file: "infrahub-fleet-update.md"
@@ -58,10 +58,19 @@ health.
 
 ## Policy: Release Age Filter
 
-**All image updates must target releases that are at least 2 days old.** Nothing
-younger. This avoids pulling brand-new releases that may be yanked or have
-undiscovered issues. Calculate the cutoff date as `today - 2 days` and reject
-any image whose tag was published after that date.
+**All routine image updates must target releases that are at least 2 days
+old.** Nothing younger. This avoids pulling brand-new releases that may be
+yanked or have undiscovered issues. Calculate the cutoff date as `today - 2
+days` and reject any routine image update whose tag was published after that
+date.
+
+Critical security patches are the only exception. If a patch meets the
+evidence-backed definition in `infrahub-fleet-update.md`'s "Critical Security
+Patch Auto-Deploy" policy, the two-day age gate does not apply and the patch
+should auto-deploy after the canonical merge gate, scoped validation, rollback
+evidence, and required safety checks. This exception does not apply to routine
+security-labeled updates, non-applicable advisories, unrelated drift, or
+unscoped changes.
 
 ## Policy: Git Checkpoint and Rollback Tags
 
@@ -347,20 +356,24 @@ docker manifest inspect <registry>/<repo>:<tag> 2>/dev/null | jq -r '.manifests[
 ### 2e. Apply Age Filter
 
 For each image that needs an update, check the latest tag's publication date.
-**Reject any tag published less than 2 days ago.** Record the age in the audit
-report.
+**Reject any routine update tag published less than 2 days ago.** Record the
+age in the audit report. Do not reject a tag solely for age when it is a
+critical security patch under the orchestrator's Auto-Deploy policy; record
+the qualifying security evidence instead.
 
 ### 2f. Generate Audit Report
 
 Categorize all services into:
 
 1. **Up to date** — running digest matches latest available
-2. **Needs update (latest >=2 days old)** — update now
-3. **Needs update (latest <2 days old)** — hold back, record for follow-up
+2. **Needs update (latest >=2 days old or critical-security-exempt)** — update now
+3. **Needs update (latest <2 days old, not critical-security-exempt)** — hold back, record for follow-up
 4. **Local build** — skip, note for build pipeline follow-up
 
 Present the report to the user and ask for confirmation before proceeding to
-Phase 3.
+Phase 3, except that qualifying critical security patches proceed under the
+orchestrator's Auto-Deploy policy without a separate production-impact
+confirmation once the canonical merge and validation gates pass.
 
 ## Phase 3: Update Pinned Variables and Deploy
 
@@ -800,8 +813,10 @@ present. Check before assuming they're fixed:
 - **Do not proceed to Phase 5 (commit) if Phase 4 (verify) failed** — the
   post-update tag marks a known-good state. If verification failed and rollback
   was performed, abort the workflow and generate a handoff.
-- **Do not update images younger than 2 days old** — wait until they pass the
-  age filter. Record them in the audit report for follow-up.
+- **Do not update routine images younger than 2 days old** — wait until they
+  pass the age filter unless they qualify as critical security patches under
+  the orchestrator's Auto-Deploy policy. Record held-back images in the audit
+  report for follow-up.
 - **Do not use docker compose on remote servers** — per AGENTS.md architectural
   invariants, all container management must use `community.docker` Ansible
   modules.

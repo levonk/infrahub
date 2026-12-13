@@ -5,7 +5,7 @@ description: "Single operator-facing workflow for fleet maintenance. Orchestrate
 use: "Use for any fleet-wide update, periodic maintenance, container refresh, host package refresh, local registry image refresh, or investigation of obsolete software running inside a container. This is the primary entrypoint; use lane documents only for implementation details or narrowly scoped single-lane work."
 date:
   created: "2026-12-06"
-  updated: "2026-12-12"
+  updated: "2026-12-13"
   last-used: "2026-12-06"
 see-also:
   - file: "infrahub-host-update-all.md"
@@ -70,6 +70,39 @@ this orchestrator wins.
    documents and root `AGENTS.md`.
 10. **No ad-hoc host mutation.** Use Ansible for host/container mutation unless
     the root Host Mutation Policy explicitly allows the action.
+
+## Policy: Critical Security Patch Auto-Deploy
+
+A **critical security patch** is an official vendor or upstream fix for a
+vulnerability that is applicable to the deployed artifact, version,
+configuration, and exposure, and for which the audit records evidence of
+either:
+
+- a Critical-severity CVE/vendor advisory; or
+- a High-severity CVE/vendor advisory with evidence of active exploitation or
+  a remote unauthenticated exploit path in the deployed configuration.
+
+A generic "security update" label, a scanner finding without applicability
+analysis, or an advisory whose vulnerable feature/provider/configuration is not
+deployed does not qualify.
+
+For a critical security patch:
+
+1. The routine two-day release-age gate does not apply.
+2. After the evidence-backed audit, source-of-truth validation, rollback
+   evidence, and Canonical Merge Gate pass, the patch should auto-deploy
+   without a separate production-impact user-confirmation step.
+3. Deployment must remain scoped or staged to the affected hosts/services and
+   must use the committed Ansible deployment path.
+4. Verification, post-deploy evidence, rollback instructions/tags, and final
+   reporting remain mandatory.
+5. This exception does not bypass authentication, branch protection/checks,
+   PR/merge requirements, secret-handling rules, or the prohibition on
+   unrelated drift and unscoped changes, and it does not authorize non-Ansible
+   host mutations.
+6. Auto-deploy covers installing the scoped patch; it does not automatically
+   authorize reboots or unrelated high-blast-radius actions, which still follow
+   their normal gates.
 
 ## Lane Ownership Matrix
 
@@ -207,7 +240,8 @@ Use the audit portions of `infrahub-host-update-all.md` for:
 - Ansible-managed host software (version pins and script-installed CLIs —
   section 2g/3e of the host lane).
 
-Record which ecosystems cannot enforce the two-day release-age policy.
+Record which ecosystems cannot enforce the two-day release-age policy for
+routine updates.
 
 ### 1b. Upstream container image lane
 
@@ -296,6 +330,16 @@ Get user confirmation for:
 - Windows Update installation;
 - changes with production impact;
 - any non-Ansible host mutation.
+
+Critical security patches that meet the Critical Security Patch Auto-Deploy
+policy are standing exceptions to the release-age and scoped patch-installation
+confirmation gates, including production-impact confirmation for the patch:
+once their evidence, validation, rollback evidence, and Canonical Merge Gate
+are complete, deploy them without another confirmation step. Still record the
+evidence and scope in the plan. This exception does not authorize unrelated
+drift, unscoped changes, or non-Ansible mutation. Auto-deploy covers patch
+installation only; reboots and other separate high-blast-radius actions still
+follow their normal gates.
 
 ## Phase 3: Implement Repo Changes Without Deploying
 
@@ -415,7 +459,10 @@ clean deployment worktree at `origin/master`.
 There are no exceptions for deployment-impacting changes. If no repo files were
 changed, still verify that local `master` and submodules are current before
 deploying. If an emergency requires bypassing this gate, stop and obtain
-explicit user approval for that exact bypass.
+explicit user approval for that exact bypass. Critical Security Patch
+Auto-Deploy is not an exception to this merge gate; it removes only the
+routine release-age and separate production-impact confirmation gates after
+the canonical state is merged and refreshed.
 
 ## Phase 5: Build and Publish Locally Built Images
 
@@ -457,7 +504,10 @@ shortcomings in the update report.
 
 ## Phase 6: Deploy Approved Updates
 
-Deploy only from the refreshed canonical `master` state.
+Deploy only from the refreshed canonical `master` state. Critical security
+patches that meet the Auto-Deploy policy count as approved once their required
+audit evidence, validation, rollback evidence, and Canonical Merge Gate are
+complete; do not pause them for a separate production-impact confirmation.
 
 ### 6a. Host packages
 
