@@ -1,0 +1,47 @@
+{# PowerShell string literal helper: single-quote and double embedded single quotes. #}
+{% macro psq(value) -%}
+'{{ value | string | replace("'", "''") }}'
+{%- endmacro -%}
+# Machine-wide application install — runs in the Ansible service account's
+# elevated context (no interactive session required, unlike desktop apps).
+# Desired-state only: presence-gated, never upgrades. Upgrades are handled by
+# the fleet-update winget lane. Entries with PinVersion get a winget gating
+# pin so `winget upgrade --all` holds them inside the pinned major line.
+$ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
+$log = 'C:\ProgramData\system-apps-winget.log'
+
+$apps = @(
+{% for app in windows_system_apps %}
+  @{
+    Name = {{ psq(app.name) }}
+    WingetId = {{ psq(app.winget_id) }}
+    Version = {{ psq(app.version | default('')) }}
+    PinVersion = {{ psq(app.pin_version | default('')) }}
+  }
+{% endfor %}
+)
+
+"=== system-apps install run $(Get-Date -Format o) ===" | Out-File $log -Append
+
+foreach ($app in $apps) {
+    $listed = winget list --id $app.WingetId --exact --accept-source-agreements --disable-interactivity 2>$null | Out-String
+    if ($listed -match [regex]::Escape($app.WingetId)) {
+        "PRESENT: $($app.WingetId)" | Out-File $log -Append
+    } else {
+        "INSTALLING: $($app.WingetId)" | Out-File $log -Append
+        $installArgs = @('install', '--id', $app.WingetId, '--exact', '--silent',
+            '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+        if ($app.Version) { $installArgs += @('--version', $app.Version) }
+        $out = winget @installArgs 2>&1 | Out-String
+        "OUT: $out" | Out-File $log -Append
+    }
+    # Gating pin is idempotent: `pin add` on an existing pin errors harmlessly;
+    # remove first so a changed pin_version in inventory converges.
+    if ($app.PinVersion) {
+        winget pin remove --id $app.WingetId --disable-interactivity 2>$null | Out-Null
+        $pinOut = winget pin add --id $app.WingetId --version $app.PinVersion --disable-interactivity 2>&1 | Out-String
+        "PIN $($app.WingetId) -> $($app.PinVersion): $pinOut" | Out-File $log -Append
+    }
+}
+"=== done ===" | Out-File $log -Append

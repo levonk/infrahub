@@ -241,8 +241,8 @@ client submodule — never just one repo:
 
 ```bash
 cd ~/p/gh/levonk/infrahub
-# Windows desktop apps (winget pins, exe_installer versions, script_installer entries)
-rg -n "windows_desktop_apps" -A2 levonk/active/02-config/ansible/inventories/ shared/active/02-config/ansible/
+# Windows system + desktop apps (winget pins, exe_installer versions, script_installer entries)
+rg -n "windows_system_apps|windows_desktop_apps" -A2 levonk/active/02-config/ansible/inventories/ shared/active/02-config/ansible/
 # Role-level version pins (orca desktop, sunshine, etc.)
 rg -n "_version:|_tag:|installer_sha256" shared/active/02-config/ansible/roles/*/defaults/main.yml \
   levonk/active/02-config/ansible/inventories/group_vars/*.yml
@@ -252,8 +252,9 @@ Classify each entry:
 
 | Type | Examples | Update mechanism |
 |------|----------|------------------|
-| `winget` app with `version` pin | `StablyAI.Orca` pinned in client inventory | Bump the pin (or remove it to float) after checking `winget show <id>` for the current version; age data unavailable — flag as unverifiable |
-| `winget` app without pin | `Microsoft.WindowsTerminal`, `Vencord.Vesktop` | Covered by the normal winget lane (2d); no repo edit needed |
+| `winget` app with `version` pin | an app pinned to an exact version in client inventory | Bump the pin (or remove it to float) after checking `winget show <id>` for the current version; age data unavailable — flag as unverifiable |
+| `winget` app without pin | `Microsoft.WindowsTerminal`, `Vencord.Vesktop`, system-lane apps (Steam, browsers, OBS) | Covered by the normal winget lane (2d); no repo edit needed. Self-updating apps (Steam/Epic/OBS) are intentionally dual-tracked — their in-app updaters and the winget lane both move them forward |
+| `winget` app with `pin_version` (gating pin) | `Audacity.Audacity` pinned to `3.*` | Do NOT report the held-back major upgrade as actionable drift — the pin is owner intent. Only audit within the pinned line (e.g. newer 3.x releases). To change the line, edit `pin_version` in inventory through the merge gate and re-run `--tags system-apps` |
 | `exe_installer` app | `rustyfiles` with pinned version + sha256 | Check upstream releases (GitHub API); if a newer age-approved release exists, download it, compute the new sha256, and update BOTH `version`/`installer_url` and `installer_sha256` in the same edit — never one without the other |
 | `script_installer` app | `devin-cli` (`static.devin.ai/cli/setup.ps1`), `pi` (`pi.dev/install.ps1`) | No pin exists — installs always fetch latest. Audit means: check the vendor release channel for the current version, compare with what is installed on the host (`<command> --version` over SSH), and re-run the desktop-apps install OR the vendor's own update mechanism if the host is behind. Record the vendor-version evidence in the report |
 | Role-default pins | `desktop_orca_version` (Linux), sunshine, media pins | Check upstream per project; bump the role default or client override through the canonical merge gate, then redeploy the owning playbook |

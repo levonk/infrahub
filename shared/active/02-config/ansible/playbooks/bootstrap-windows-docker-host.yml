@@ -17,6 +17,8 @@
 #   - Adds ansible user to docker-users group
 #   - Creates C:\localnet\services directory structure
 #   - Starts Docker Desktop and waits for it to be ready
+#   - Installs system apps (windows_system_apps) machine-wide via winget
+#     in the service account's elevated context (tags: system-apps)
 #   - Installs desktop apps (windows_desktop_apps) into the interactive
 #     user's session via winget (tags: desktop-apps)
 #
@@ -345,6 +347,45 @@
         - docker_config_update is changed
         - windows_registry_url is defined
       tags: ["registry", "wait"]
+
+    # ---------------------------------------------------------------------------
+    # System applications (machine-wide) — installed in the Ansible service
+    # account's elevated context. Unlike desktop apps, no interactive session
+    # is needed: these are machine-scope installers, services, and drivers.
+    # Presence-gated desired-state only; upgrades are handled by the
+    # fleet-update winget lane. Entries with pin_version get a winget gating
+    # pin so bulk upgrades hold them inside the pinned major line.
+    # ---------------------------------------------------------------------------
+    - name: "System apps — render install script"
+      ansible.windows.win_template:
+        src: "templates/install-system-apps.ps1.j2"
+        dest: "C:\\ProgramData\\install-system-apps.ps1"
+      when: windows_system_apps | default([]) | length > 0
+      tags: ["system-apps"]
+
+    - name: "System apps — install machine-wide applications"
+      ansible.windows.win_shell:
+        cmd: "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\ProgramData\\install-system-apps.ps1"
+      register: system_apps_install
+      changed_when: system_apps_install.rc == 0
+      when: windows_system_apps | default([]) | length > 0
+      tags: ["system-apps"]
+
+    - name: "System apps — show install log tail"
+      ansible.windows.win_shell:
+        cmd: "Get-Content C:\\ProgramData\\system-apps-winget.log -Tail 40 -ErrorAction SilentlyContinue"
+      register: system_apps_log
+      changed_when: false
+      when: windows_system_apps | default([]) | length > 0
+      tags: ["system-apps", "verify"]
+
+    - name: "System apps — report"
+      ansible.builtin.debug:
+        msg: "{{ system_apps_log.stdout_lines | default([]) }}"
+      when:
+        - windows_system_apps | default([]) | length > 0
+        - system_apps_log is defined
+      tags: ["system-apps", "verify"]
 
     # ---------------------------------------------------------------------------
     # Desktop applications — installed into the interactive user's session.
