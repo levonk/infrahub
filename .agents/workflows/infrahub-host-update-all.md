@@ -5,7 +5,7 @@ description: "Implementation lane for auditing and updating OS-level host packag
 use: "Use only when infrahub-fleet-update delegates host package work, or for narrowly scoped host-package-only maintenance. For fleet-wide updates or anything involving Docker images/containers, start with infrahub-fleet-update.md instead."
 date:
   created: "2026-11-18"
-  updated: "2026-12-06"
+  updated: "2026-12-12"
   last-used: "2026-12-06"
 see-also:
   - file: "infrahub-fleet-update.md"
@@ -233,7 +233,39 @@ cd <project> && devbox update --dry-run 2>/dev/null || devbox update
 `devbox update` bumps `devbox.json`/`devbox.lock` (nixpkgs pin). Check
 whether the project pins a dated nixpkgs ref for age filtering.
 
-### 2f. Generate Audit Report
+### 2f. Ansible-managed host software
+
+Software Ansible installs on hosts is only as current as its pins. Enumerate
+every pinned or script-installed package across BOTH the parent repo and each
+client submodule — never just one repo:
+
+```bash
+cd ~/p/gh/levonk/infrahub
+# Windows desktop apps (winget pins, exe_installer versions, script_installer entries)
+rg -n "windows_desktop_apps" -A2 levonk/active/02-config/ansible/inventories/ shared/active/02-config/ansible/
+# Role-level version pins (orca desktop, sunshine, etc.)
+rg -n "_version:|_tag:|installer_sha256" shared/active/02-config/ansible/roles/*/defaults/main.yml \
+  levonk/active/02-config/ansible/inventories/group_vars/*.yml
+```
+
+Classify each entry:
+
+| Type | Examples | Update mechanism |
+|------|----------|------------------|
+| `winget` app with `version` pin | `StablyAI.Orca` pinned in client inventory | Bump the pin (or remove it to float) after checking `winget show <id>` for the current version; age data unavailable — flag as unverifiable |
+| `winget` app without pin | `Microsoft.WindowsTerminal`, `Vencord.Vesktop` | Covered by the normal winget lane (2d); no repo edit needed |
+| `exe_installer` app | `rustyfiles` with pinned version + sha256 | Check upstream releases (GitHub API); if a newer age-approved release exists, download it, compute the new sha256, and update BOTH `version`/`installer_url` and `installer_sha256` in the same edit — never one without the other |
+| `script_installer` app | `devin-cli` (`static.devin.ai/cli/setup.ps1`), `pi` (`pi.dev/install.ps1`) | No pin exists — installs always fetch latest. Audit means: check the vendor release channel for the current version, compare with what is installed on the host (`<command> --version` over SSH), and re-run the desktop-apps install OR the vendor's own update mechanism if the host is behind. Record the vendor-version evidence in the report |
+| Role-default pins | `desktop_orca_version` (Linux), sunshine, media pins | Check upstream per project; bump the role default or client override through the canonical merge gate, then redeploy the owning playbook |
+
+The desktop-apps install script is presence-gated (`verify_command`,
+`--no-upgrade`, existing-exe checks): it will NOT upgrade anything on its own.
+Bumping a pin in the inventory is therefore a no-op until the upgrade path is
+also executed — for winget apps the winget lane covers it; for
+exe/script installers, plan the explicit upgrade (usually: vendor updater, or
+uninstall/reinstall) as part of the same change.
+
+### 2g. Generate Audit Report
 
 Per host × package-manager, categorize:
 
@@ -315,6 +347,35 @@ reboot-required, do not auto-install.
 ### 3d. devbox projects
 
 For each project: `devbox update`, review the `devbox.lock` diff, commit.
+
+### 3e. Ansible-managed host software
+
+After the canonical merge gate (pin bumps must already be merged — inventory
+edits are repo changes, not host mutations):
+
+```bash
+# Re-run the desktop-apps lane for winget/script/exe installer entries
+devbox run -- ansible-playbook \
+  -i levonk/active/02-config/ansible/inventories/windows-docker.yml \
+  shared/active/02-config/ansible/playbooks/bootstrap-windows-docker-host.yml \
+  --vault-password-file ~/.ansible/vault_password \
+  --tags desktop-apps
+```
+
+Notes per type:
+
+- **winget pins**: `--tags desktop-apps` reinstalls at the new pin. For unpinned
+  winget apps, the winget lane (3c) already upgraded them.
+- **exe_installer**: presence-gated by exe path — upgrading requires removing
+  the old exe first or a vendor upgrade path. Do NOT mass-uninstall without
+  user confirmation; report and plan per app.
+- **script_installer** (devin-cli, pi): presence-gated by `verify_command`.
+  To upgrade, prefer the vendor's own updater when one exists (e.g. devin
+  cli's built-in update mechanism); otherwise re-run the installer script on
+  the host over SSH — it fetches latest by design. Never disable the presence
+  gate in the shared template to force reinstalls.
+- **Role-default pins** (orca desktop on Linux, sunshine): redeploy the owning
+  playbook per its documentation.
 
 ## Phase 4: Verify
 
