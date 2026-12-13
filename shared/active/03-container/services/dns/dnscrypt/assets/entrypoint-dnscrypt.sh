@@ -63,22 +63,30 @@ sed_expressions=()
 # Enumerate env vars in a POSIX-compatible way and build sed expressions
 # Use 'env' (no -0) and read only on the first '=' to keep the full value
 while IFS='=' read -r name value; do
-  if [[ "$name" == DNS_* ]] || [[ "$name" == PROXY_SOCKS5_TOR_* ]] || [[ "$name" == DNSCRYPT_PROXY_* ]]; then
+  if [[ "$name" == DNS_* ]] || [[ "$name" == PROXY_TOR_SOCKS5_* ]] || [[ "$name" == DNSCRYPT_PROXY_* ]]; then
     # Escape for sed replacement: backslash, ampersand, and our '|' delimiter
     value_escaped=${value//\\/\\\\}
     value_escaped=${value_escaped//&/\\&}
     value_escaped=${value_escaped//|/\\|}
+    local_name=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
     echo "[ENTRYPOINT] Substituting ${name}=${value}" >&2
-    sed_expressions+=(-e "s|{${name}}|${value_escaped}|g")
+    sed_expressions+=(-e "s|{${name}}|${value_escaped}|g" -e "s|{{ ${local_name} }}|${value_escaped}|g")
   fi
 done < <(env)
 
-# Substitute all variables in one pass
-if [ ${#sed_expressions[@]} -gt 0 ]; then
-    # Use the array expansion "${sed_expressions[@]}" to pass arguments safely
-    sed "${sed_expressions[@]}" "$TEMPLATE_FILE" > "$DEST_CONFIG_FILE"
+# Substitute only when legacy runtime placeholders are present. Linux
+# deployments now render final configuration host-side; copying those files
+# verbatim makes the container consume exactly the artifact whose hash was
+# validated on the host.
+if grep -qE '\{(DNS|PROXY)_[A-Z0-9_]+\}|\{\{[[:space:]]*(dns|proxy)_[a-z0-9_]+[[:space:]]*\}\}' "$TEMPLATE_FILE"; then
+    if [ ${#sed_expressions[@]} -gt 0 ]; then
+        # Use the array expansion "${sed_expressions[@]}" to pass arguments safely
+        sed "${sed_expressions[@]}" "$TEMPLATE_FILE" > "$DEST_CONFIG_FILE"
+    else
+        cp "$TEMPLATE_FILE" "$DEST_CONFIG_FILE"
+    fi
 else
-    # Optional: Copy the file if no substitutions were made
+    echo "[ENTRYPOINT] Template is already host-rendered; copying verbatim" >&2
     cp "$TEMPLATE_FILE" "$DEST_CONFIG_FILE"
 fi
 

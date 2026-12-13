@@ -54,7 +54,9 @@ generate_and_add_hash() {
         fi
 
         echo "[ENTRYPOINT] Substitution: TEMPLATE PLACEHOLDER |${TEMPLATE_PLACEHOLDER}| set to hash." >&2
-        sed_expressions+=(-e "s|${TEMPLATE_PLACEHOLDER}|${HASHED_VALUE}|g")
+        local key_name
+        key_name=$(printf '%s' "$TEMPLATE_PLACEHOLDER" | tr -d '{}' | tr '[:upper:]' '[:lower:]')
+        sed_expressions+=(-e "s|${TEMPLATE_PLACEHOLDER}|${HASHED_VALUE}|g" -e "s|{{ ${key_name} }}|${HASHED_VALUE}|g")
     else
         echo "[ENTRYPOINT]WARNING: ENV_VAR_NAME |${ENV_VAR_NAME}| not set. Placeholder TEMPLATE_PLACEHOLDER |${TEMPLATE_PLACEHOLDER}| will be left un-substituted." >&2
     fi
@@ -79,8 +81,9 @@ while IFS='=' read -r name value; do
         value_escaped=${value//\\/\\\\}
         value_escaped=${value_escaped//&/\\&}
         value_escaped=${value_escaped//|/\\|}
+        local_name=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
         echo "[ENTRYPOINT] Substituting ${name}=${value}" >&2
-        sed_expressions_standard+=(-e "s|{${name}}|${value_escaped}|g")
+        sed_expressions_standard+=(-e "s|{${name}}|${value_escaped}|g" -e "s|{{ ${local_name} }}|${value_escaped}|g")
     fi
   fi
 done < <(env)
@@ -97,7 +100,7 @@ expand_templates() {
     # Process all files in source directory recursively
     find "$src_dir" -type f | while read -r src_file; do
         # Get relative path
-        local rel_path="${src_file#$src_dir/}"
+        local rel_path="${src_file#"$src_dir"/}"
         local dest_file="$dest_dir/$rel_path"
 
         # Create destination directory
@@ -107,8 +110,12 @@ expand_templates() {
         if [[ "$src_file" == *.template ]]; then
             # Remove .template extension
             dest_file="${dest_file%.template}"
-            echo "Expanding template: $src_file -> $dest_file"
-            envsubst < "$src_file" > "$dest_file"
+            echo "Copying template payload: $src_file -> $dest_file"
+            # Placeholder substitution is performed by the explicit sed logic
+            # below (or already performed host-side by Ansible). envsubst is
+            # intentionally not used here because it rewrites unrelated $VAR
+            # text and does not understand the legacy {DNS_*} placeholder form.
+            cp "$src_file" "$dest_file"
             chmod 644 "$dest_file"
         else
             # Copy non-template files directly
@@ -123,11 +130,17 @@ expand_templates() {
 echo "Expanding templates for dnsdist configuration..."
 expand_templates "/templates/etc/dnsdist" "/etc/dnsdist"
 
-# Substitute all variables in one pass
-if [ ${#all_sed_expressions[@]} -gt 0 ]; then
-    sed "${all_sed_expressions[@]}" "$TEMPLATE_FILE" > "$DEST_CONFIG_FILE" || true
+# Substitute only when legacy runtime placeholders are present. Linux
+# deployments now render final configuration host-side; expand_templates has
+# already copied that exact artifact into place, so no byte rewriting is needed.
+if grep -qE '\{(DNS|PROXY)_[A-Z0-9_]+\}|\{\{[[:space:]]*(dns|proxy)_[a-z0-9_]+[[:space:]]*\}\}' "$TEMPLATE_FILE"; then
+    if [ ${#all_sed_expressions[@]} -gt 0 ]; then
+        sed "${all_sed_expressions[@]}" "$TEMPLATE_FILE" > "$DEST_CONFIG_FILE" || true
+    else
+        cp "$TEMPLATE_FILE" "$DEST_CONFIG_FILE" || true
+    fi
 else
-    cp "$TEMPLATE_FILE" "$DEST_CONFIG_FILE" || true
+    echo "[ENTRYPOINT] Template is already host-rendered; copied verbatim" >&2
 fi
 
 # Verify config file exists

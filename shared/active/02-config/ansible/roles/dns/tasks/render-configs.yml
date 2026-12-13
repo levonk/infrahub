@@ -1,0 +1,111 @@
+---
+# Render final DNS configuration on the target host before containers start.
+# The files keep their historical .template names because existing container
+# entrypoints copy from those paths. After this task runs there are no
+# substitution placeholders left, so container startup is deterministic and
+# the effective config is inspectable/verifiable on the host.
+
+- name: Ensure AdGuard seed directory exists
+  ansible.builtin.file:
+    path: "{{ localnet_services_dir }}/dns/adguard/seed"
+    state: directory
+    mode: "0755"
+
+# AdGuard's desired configuration contains the admin password hash. Render it
+# on every deployment so the running service converges back to the declarative
+# configuration instead of only seeding an empty volume once.
+- name: Render AdGuard desired config
+  ansible.builtin.template:
+    src: "{{ role_path }}/../../../../03-container/services/dns/adguard/mounts/templates/opt/adguard_home/conf/AdGuardHome.yaml.template"
+    dest: "{{ localnet_services_dir }}/dns/adguard/seed/AdGuardHome.yaml"
+    mode: "0600"
+  register: dns_adguard_render
+
+- name: Render final DNS service templates on target
+  ansible.builtin.template:
+    src: "{{ role_path }}/../../../../03-container/services/dns/{{ item }}"
+    dest: "{{ localnet_services_dir }}/dns/{{ item }}"
+    mode: "{{ '0600' if item == 'dnsdist/mounts/templates/etc/dnsdist/dnsdist.conf.template' else '0644' }}"
+  loop: "{{ dns_rendered_template_files }}"
+  register: dns_rendered_templates
+
+- name: Fail if any operational template placeholder remains
+  ansible.builtin.shell: |
+    set -euo pipefail
+    cd "{{ localnet_services_dir }}/dns"
+    if grep -R -E '\{(DNS|PROXY)_[A-Z0-9_]+\}' \
+      coredns/mounts/templates \
+      dnscrypt/mounts/templates \
+      unbound/mounts/templates \
+      dnsdist/mounts/templates; then
+      echo "Unresolved DNS template placeholders found" >&2
+      exit 1
+    fi
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+- name: Calculate rendered DNS config sync hash
+  ansible.builtin.shell: |
+    set -euo pipefail
+    cd "{{ localnet_services_dir }}/dns"
+    {
+      find coredns/mounts/templates dnscrypt/mounts/templates unbound/mounts/templates dnsdist/mounts/templates -type f -print
+      printf '%s\n' adguard/seed/AdGuardHome.yaml
+    } | LC_ALL=C sort | xargs sha256sum | sha256sum | awk '{print $1}'
+  args:
+    executable: /bin/bash
+  register: dns_rendered_config_hash_result
+  changed_when: false
+
+- name: Write host DNS config sync manifest
+  ansible.builtin.copy:
+    dest: "{{ localnet_services_dir }}/dns/config-sync-manifest.yml"
+    mode: "0644"
+    content: |
+      schema_version: 1
+      inventory_hostname: {{ inventory_hostname | to_json }}
+      rendered_config_sha256: {{ dns_rendered_config_hash_result.stdout | trim | to_json }}
+      source_repo_commit: {{ lookup('pipe', 'git -C ' ~ (role_path | quote) ~ ' rev-parse HEAD 2>/dev/null || true') | trim | to_json }}
+      generated_at_utc: {{ ansible_facts['date_time']['iso8601'] | default(lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ')) | to_json }}
+
+- name: Set rendered-config changed fact
+  ansible.builtin.set_fact:
+    dns_rendered_config_changed: >-
+      {{
+        (dns_rendered_templates.results | selectattr('changed') | list | length > 0)
+        or (dns_adguard_render.changed | bool)
+        or (dns_static_mount_files_copy.results | default([]) | selectattr('changed') | list | length > 0)
+      }}
+
+- name: Ensure controller DNS sync cache exists
+  ansible.builtin.file:
+    path: "{{ dns_config_sync_controller_dir }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  become: false
+  when: dns_config_sync_publish | bool
+
+- name: Publish rendered config hash to controller cache
+  ansible.builtin.copy:
+    dest: "{{ dns_config_sync_controller_dir }}/rendered-config.sha256"
+    mode: "0600"
+    content: "{{ dns_rendered_config_hash_result.stdout | trim }}\n"
+  delegate_to: localhost
+  become: false
+  when: dns_config_sync_publish | bool
+
+- name: Publish rendered config manifest to controller cache
+  ansible.builtin.copy:
+    dest: "{{ dns_config_sync_controller_dir }}/rendered-config-manifest.yml"
+    mode: "0600"
+    content: |
+      schema_version: 1
+      publisher: {{ inventory_hostname | to_json }}
+      rendered_config_sha256: {{ dns_rendered_config_hash_result.stdout | trim | to_json }}
+      source_repo_commit: {{ lookup('pipe', 'git -C ' ~ (role_path | quote) ~ ' rev-parse HEAD 2>/dev/null || true') | trim | to_json }}
+      generated_at_utc: {{ ansible_facts['date_time']['iso8601'] | default(lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ')) | to_json }}
+  delegate_to: localhost
+  become: false
+  when: dns_config_sync_publish | bool

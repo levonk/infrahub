@@ -6,8 +6,8 @@
 #   2. Internal port (from Unbound) — runs the ordered fallback chain through tiers
 
 # External listener — receives queries from dnsdist
-.:{DNS_COREDNS_MAIN_CONTAINER_PORT} {
-    forward . {DNS_UNBOUND_VALIDATOR_IP}:{DNS_UNBOUND_VALIDATOR_CONTAINER_PORT} {
+.:{{ dns_coredns_main_container_port }} {
+    forward . {{ dns_unbound_validator_ip }}:{{ dns_unbound_validator_container_port }} {
         policy sequential
     }
     log
@@ -19,7 +19,7 @@
         prefetch 5 10s 80%
         serve_stale 8h verify
     }
-    health :{DNS_COREDNS_MAIN_HEALTH_CONTAINER_PORT} {
+    health :{{ dns_coredns_main_health_container_port }} {
         lameduck 2s
     }
 }
@@ -30,8 +30,8 @@
 # No third-party DNS resolvers (e.g. Quad9, Cloudflare) in this chain —
 # those are only used as bootstrap DNS in AdGuard resolver configuration to resolve
 # DoH/DoT/ODoH endpoint hostnames before encrypted DNS is available.
-.:{DNS_COREDNS_INTERNAL_CONTAINER_PORT} {
-    forward . {DNS_DNSCRYPT_ODOH_IP}:{DNS_DNSCRYPT_ODOH_CONTAINER_PORT} {DNS_DNSCRYPT_ANON_IP}:{DNS_DNSCRYPT_ANON_CONTAINER_PORT} {DNS_UNBOUND_TOR_IP}:{DNS_UNBOUND_TOR_CONTAINER_PORT} {DNS_DNSCRYPT_STD_IP}:{DNS_DNSCRYPT_STD_CONTAINER_PORT} {DNS_DNSCRYPT_DOH_IP}:{DNS_DNSCRYPT_DOH_CONTAINER_PORT} {DNS_DNSCRYPT_ENCRYPTED_IP}:{DNS_DNSCRYPT_ENCRYPTED_CONTAINER_PORT} {DNS_UNBOUND_ROOT_IP}:{DNS_UNBOUND_ROOT_CONTAINER_PORT} {DNS_DNSCRYPT_PLAINTEXT_IP}:{DNS_DNSCRYPT_PLAINTEXT_CONTAINER_PORT} {
+.:{{ dns_coredns_internal_container_port }} {
+    forward . {{ dns_dnscrypt_odoh_ip }}:{{ dns_dnscrypt_odoh_container_port }} {{ dns_dnscrypt_anon_ip }}:{{ dns_dnscrypt_anon_container_port }} {{ dns_unbound_tor_ip }}:{{ dns_unbound_tor_container_port }} {{ dns_dnscrypt_std_ip }}:{{ dns_dnscrypt_std_container_port }} {{ dns_dnscrypt_doh_ip }}:{{ dns_dnscrypt_doh_container_port }} {{ dns_dnscrypt_encrypted_ip }}:{{ dns_dnscrypt_encrypted_container_port }} {{ dns_unbound_root_ip }}:{{ dns_unbound_root_container_port }} {{ dns_dnscrypt_plaintext_ip }}:{{ dns_dnscrypt_plaintext_container_port }} {
         policy sequential
     }
     errors

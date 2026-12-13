@@ -5,7 +5,7 @@ setVerboseHealthChecks(true)
 
 -- Listen addresses - bind to all interfaces to accept queries from Docker network
 -- Using addLocal() to add to defaults rather than replace them
-addLocal("0.0.0.0:" .. "{DNS_DNSDIST_MAIN_CONTAINER_PORT}")
+addLocal("0.0.0.0:" .. "{{ dns_dnsdist_main_container_port }}")
 
 -- Server policy: least outstanding queries
 setServerPolicy(leastOutstanding)
@@ -50,7 +50,7 @@ addAction(MaxQPSIPRule(100), DropAction())
 -- When DNS services bind to :53, they intercept Docker's embedded DNS resolver (127.0.0.11:53)
 -- This breaks service discovery, so we must use static IPs assigned via ipv4_address in docker-compose
 -- CoreDNS now listens on port 15353 to avoid binding conflicts with host DNS
-newServer({address="{DNS_COREDNS_MAIN_IP}" .. ":" .. "{DNS_COREDNS_MAIN_CONTAINER_PORT}", name="coredns", pool="primary", checkInterval=5, maxCheckFailures=3})
+newServer({address="{{ dns_coredns_main_ip }}" .. ":" .. "{{ dns_coredns_main_container_port }}", name="coredns", pool="primary", checkInterval=5, maxCheckFailures=3})
 
 -- Server selection policy
 -- Try primary first, fallback if primary fails
@@ -72,8 +72,8 @@ addAction(AllRule(), PoolAction("primary"))
 -- Console and API configuration
 -- Listen on localhost only for security
 setConsoleACL({"127.0.0.1/8", "::1/128"})
-local control_port = "{DNS_DNSDIST_CONTROL_CONTAINER_PORT}"
-local hashed_control_password = "{DNS_DNSDIST_CONTROL_PASSWORD_HASH}"
+local control_port = "{{ dns_dnsdist_control_container_port }}"
+local hashed_control_password = "{{ dns_dnsdist_control_password_hash }}"
 if control_port ~= nil and control_port ~= "" and (string.find(control_port, "{", 1, true) == nil) and hashed_control_password ~= nil and hashed_control_password ~= "" and (string.find(hashed_control_password, "{", 1, true) == nil) then
     controlSocket("0.0.0.0:" .. control_port)
     setKey(hashed_control_password)
@@ -82,9 +82,9 @@ else
 end
 
 -- Webserver for metrics (Prometheus)
-local web_port = "{DNS_DNSDIST_WEB_CONTAINER_PORT}"
-local hashed_web_password = "{DNS_DNSDIST_WEB_PASSWORD_HASH}"
-local hashed_web_api_key = "{DNS_DNSDIST_WEB_API_KEY_HASH}"
+local web_port = "{{ dns_dnsdist_web_container_port }}"
+local hashed_web_password = "{{ dns_dnsdist_web_password_hash }}"
+local hashed_web_api_key = "{{ dns_dnsdist_web_api_key_hash }}"
 if web_port ~= nil and web_port ~= "" and (string.find(web_port, "{", 1, true) == nil) and hashed_web_api_key ~= nil and hashed_web_api_key ~= "" and (string.find(hashed_web_api_key, "{", 1, true) == nil) then
     webserver("0.0.0.0:" .. web_port)
     local web_cfg = { apiKey = hashed_web_api_key, acl = "192.0.2.0/8, !192.0.2.1" }

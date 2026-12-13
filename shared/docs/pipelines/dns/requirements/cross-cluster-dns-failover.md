@@ -154,9 +154,10 @@ run the DNS stack and listen on their Tailscale IPs.
 - **Split-brain DNS:** If both clusters are up but can't reach each other,
   they serve independently. This is acceptable — DNS is eventually
   consistent and both clusters resolve the same external domains.
-- **Config sync:** This doc covers failover only. Config synchronization
-  (blocklists, local zones) between clusters is a separate problem
-  addressed in the PRD (`prd-dns-server.md` FR-029).
+- **Config sync:** This doc covers failover only. Config and blocklist
+  synchronization between full-chain Linux DNS nodes is implemented through
+  the canonical publisher/controller-cache mechanism; see
+  `dns-config-sync.md` and PRD FR-029.
 
 ## Automated failover testing
 

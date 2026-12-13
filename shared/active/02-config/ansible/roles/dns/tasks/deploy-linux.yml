@@ -22,22 +22,38 @@
       - subnet: "{{ dns_network_subnet }}"
 
 # ============================================================================
-# Config Template Mounts
+# Config Mounts
 # ============================================================================
 # Linux containers bind-mount {{ localnet_services_dir }}/dns/<svc>/mounts/templates.
-# Copy the repo's mounts/ trees to the target (the Windows path seeds volumes
-# instead — see deploy-windows.yml).
-- name: Sync DNS config template mounts to target
-  ansible.builtin.copy:
-    src: "{{ role_path }}/../../../../03-container/services/dns/{{ item }}/mounts/"
-    dest: "{{ localnet_services_dir }}/dns/{{ item }}/mounts/"
-    mode: preserve
+# Do not recursively copy raw templates over the live mount directory: that
+# would reset every rendered file on each deployment and make change detection
+# meaningless. Static files are copied explicitly, while *.template files are
+# rendered host-side by render-configs.yml.
+- name: Ensure DNS config mount directories exist
+  ansible.builtin.file:
+    path: "{{ localnet_services_dir }}/dns/{{ item }}"
+    state: directory
+    mode: "{{ infra_mode_dir }}"
   loop:
-    - coredns
-    - dnscrypt
-    - unbound
-    - dnsdist
-    - adguard
+    - coredns/mounts/coredns-cache
+    - coredns/mounts/templates/etc/coredns
+    - dnscrypt/mounts/templates/etc/dnscrypt-proxy
+    - unbound/mounts/templates/etc/unbound
+    - dnsdist/mounts/templates/etc/dnsdist
+    - adguard/seed
+
+- name: Sync static DNS config mount files to target
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../../03-container/services/dns/{{ item }}"
+    dest: "{{ localnet_services_dir }}/dns/{{ item }}"
+    mode: "0644"
+  loop: "{{ dns_static_mount_files }}"
+  register: dns_static_mount_files_copy
+
+# Render the templates into their final host-side form and publish the
+# canonical config hash when this is the sync-primary node.
+- name: Render host-side DNS configuration
+  ansible.builtin.include_tasks: render-configs.yml
 
 # ============================================================================
 # Volume Management
@@ -48,7 +64,6 @@
     state: present
   loop:
     - localnet-dns-blocklist-archive-volume
-    - localnet-dns-blocklist-cdbs-volume
     - localnet-dns-coredns-cache-volume
     - localnet-dns-adguard-conf-volume
     - localnet-dns-adguard-work-volume
@@ -59,34 +74,44 @@
 # ============================================================================
 # Service Deployment (order matters — dependencies flow upward)
 # ============================================================================
-- ansible.builtin.include_tasks: blocklist-compiler.yml
-- ansible.builtin.include_tasks: tor-proxy.yml
-- ansible.builtin.include_tasks: dnscrypt-plaintext.yml
-- ansible.builtin.include_tasks: dnscrypt-tiers.yml
-- ansible.builtin.include_tasks: unbound.yml
-- ansible.builtin.include_tasks: coredns.yml
-- ansible.builtin.include_tasks: dnsdist.yml
+- name: Synchronize blocklist artifact
+  ansible.builtin.include_tasks: blocklist-compiler.yml
+- name: Deploy Tor proxy
+  ansible.builtin.include_tasks: tor-proxy.yml
+- name: Deploy plaintext dnscrypt tier
+  ansible.builtin.include_tasks: dnscrypt-plaintext.yml
+- name: Deploy dnscrypt privacy tiers
+  ansible.builtin.include_tasks: dnscrypt-tiers.yml
+- name: Deploy Unbound resolvers
+  ansible.builtin.include_tasks: unbound.yml
+- name: Deploy CoreDNS
+  ansible.builtin.include_tasks: coredns.yml
+- name: Deploy dnsdist
+  ansible.builtin.include_tasks: dnsdist.yml
 
 # ============================================================================
-# AdGuard config seed (first boot only)
+# AdGuard declarative config update
 # ============================================================================
 # AdGuard's upstream_dns must point at dnsdist or the chain is bypassed.
-# The .template file is Ansible-rendered (Jinja, not envsubst), then seeded
-# into the conf volume only when the volume is still empty — the `test -f`
-# guard makes this safe on hosts where AdGuard already owns its config.
-- name: Ensure AdGuard seed directory exists
-  ansible.builtin.file:
-    path: "{{ localnet_services_dir }}/dns/adguard/seed"
-    state: directory
-    mode: "0755"
+# render-configs.yml renders the desired AdGuardHome.yaml on every deployment.
+# Stop AdGuard briefly, copy that exact desired file into its config volume,
+# and then start it again. This intentionally reverts manual UI edits; the UI
+# is operational visibility, not the source of truth.
+- name: Inspect existing AdGuard container
+  community.docker.docker_container_info:
+    name: localnet-dns-adguard
+  register: dns_existing_adguard
+  failed_when: false
 
-- name: Render AdGuardHome.yaml seed config
-  ansible.builtin.template:
-    src: "{{ role_path }}/../../../../03-container/services/dns/adguard/mounts/templates/opt/adguard_home/conf/AdGuardHome.yaml.template"
-    dest: "{{ localnet_services_dir }}/dns/adguard/seed/AdGuardHome.yaml"
-    mode: "0644"
+- name: Stop AdGuard before declarative config update
+  community.docker.docker_container:
+    name: localnet-dns-adguard
+    state: stopped
+  when:
+    - dns_existing_adguard.container is defined
+    - dns_existing_adguard.container.State.Running | default(false)
 
-- name: Seed AdGuard conf volume if empty
+- name: Copy declarative AdGuard config into conf volume
   community.docker.docker_container:
     name: localnet-dns-adguard-seed
     image: "{{ dns_registry }}/localnet-base-alpine:latest"
@@ -94,10 +119,9 @@
     # script would swallow `command:` (it becomes args to the entrypoint).
     entrypoint: ["/bin/sh", "-c"]
     # command MUST be a single-element list — a string is split on
-    # whitespace into argv tokens (sh -c "test" -f /conf/...) and the
-    # copy never runs.
+    # whitespace into argv tokens and the copy does not run as intended.
     command:
-      - "test -f /conf/.localnet-seeded || { cp /seed/AdGuardHome.yaml /conf/AdGuardHome.yaml && touch /conf/.localnet-seeded; }"
+      - "cp /seed/AdGuardHome.yaml /conf/AdGuardHome.yaml && touch /conf/.localnet-seeded"
     volumes:
       - localnet-dns-adguard-conf-volume:/conf
       - "{{ localnet_services_dir }}/dns/adguard/seed:/seed:ro"
@@ -105,20 +129,20 @@
     restart_policy: "no"
     detach: false
   register: dns_adguard_seed
-  failed_when: false
 
 - name: Ensure seed container is removed
   community.docker.docker_container:
     name: localnet-dns-adguard-seed
     state: absent
 
-- ansible.builtin.include_tasks: adguard.yml
+- name: Deploy AdGuard
+  ansible.builtin.include_tasks: adguard.yml
 
-- name: Restart AdGuard to load seeded config
-  community.docker.docker_container:
-    name: localnet-dns-adguard
-    restart: true
-  when: dns_adguard_seed is defined and dns_adguard_seed.changed | default(false)
+# Config-consuming containers carry DNS_CONFIG_SYNC_SHA256 in their
+# environment, so a changed rendered config makes docker_container recreate
+# them through each service task's normal deploy + health-check path. dnsdist
+# also carries DNS_BLOCKLIST_ARTIFACT_SHA256 so exact artifact updates converge
+# the blocklist consumer without a separate unverified restart step.
 
 # ============================================================================
 # Status Report

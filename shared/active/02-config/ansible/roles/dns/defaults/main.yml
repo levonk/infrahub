@@ -54,6 +54,15 @@ dns_dnsdist_main_container_port: "{{ infra_port_dns_dnsdist_main_container | def
 dns_dnsdist_metrics_host_port: "{{ infra_port_dns_dnsdist_metrics_host | default(infra_port_dns_adguard_web_host) }}"
 dns_dnsdist_metrics_container_port: "{{ infra_port_dns_dnsdist_metrics_container | default(infra_port_dns_adguard_web_host) }}"
 
+# Optional dnsdist control/web interfaces. Empty values keep both interfaces
+# disabled, preserving the historical template behavior when no secrets are
+# configured. Set these through client inventory/vault to enable them.
+dns_dnsdist_control_container_port: ""
+dns_dnsdist_control_password_hash: ""
+dns_dnsdist_web_container_port: ""
+dns_dnsdist_web_password_hash: ""
+dns_dnsdist_web_api_key_hash: ""
+
 dns_coredns_main_host_port: "{{ infra_port_dns_coredns_main_host | default(infra_port_vpn_netbird_data_alt_host) }}"
 dns_coredns_main_container_port: "{{ infra_port_dns_coredns_main_container | default(infra_port_vpn_netbird_data_host) }}"
 dns_coredns_main_metrics_host_port: "{{ infra_port_dns_coredns_main_metrics_host | default(infra_port_dns_coredns_prometheus_host) }}"
@@ -122,6 +131,81 @@ dns_dnscrypt_plaintext_tor_enabled: false
 dns_unbound_validator_enabled: true
 dns_unbound_tor_enabled: true
 dns_unbound_root_enabled: true
+
+
+# ============================================================================
+# DNS configuration/artifact synchronization
+# ============================================================================
+# The canonical publisher is selected deterministically from an explicit
+# dns_full_chain_hosts group when present, otherwise cloud_servers, otherwise
+# localnet_hosts. It publishes a rendered-config hash and the exact compiled
+# blocklist artifact to the Ansible controller cache. Override
+# dns_config_sync_primary_host in inventory when a different Linux full-chain
+# node should be canonical, especially when inventories are deployed in
+# separate Ansible runs.
+dns_config_sync_primary_host: >-
+  {{
+    (
+      groups.get('dns_full_chain_hosts', [])
+      or groups.get('cloud_servers', [])
+      or groups.get('localnet_hosts', [])
+    ) | sort | first | default('')
+  }}
+dns_config_sync_publish: "{{ dns_config_sync_primary_host | length > 0 and inventory_hostname == dns_config_sync_primary_host }}"
+dns_config_sync_controller_dir: "{{ lookup('env', 'HOME') }}/.cache/infrahub/dns-config-sync"
+
+# Non-secret hashes injected into container environments. Changing either hash
+# makes community.docker recreate the affected container through the normal
+# deployment/health-check path instead of requiring an unverified post-deploy
+# restart. Empty values are used when task files are included standalone.
+dns_config_sync_hash_env: >-
+  {{ (dns_rendered_config_hash_result.stdout | trim) if dns_rendered_config_hash_result is defined else '' }}
+dns_blocklist_artifact_sha256_env: >-
+  {{
+    dns_blocklist_effective_stat.stat.checksum
+    if dns_blocklist_effective_stat is defined and dns_blocklist_effective_stat.stat.exists
+    else ''
+  }}
+
+# Templates rendered on the target before containers start. Files keep their
+# historical .template names because existing container entrypoints copy files
+# from those paths; after Ansible rendering there are no substitutions left.
+dns_rendered_template_files:
+  - coredns/mounts/templates/etc/coredns/Corefile.template
+  - dnscrypt/mounts/templates/etc/dnscrypt-proxy/dnscrypt-proxy-anon.toml.template
+  - dnscrypt/mounts/templates/etc/dnscrypt-proxy/dnscrypt-proxy-doh.toml.template
+  - dnscrypt/mounts/templates/etc/dnscrypt-proxy/dnscrypt-proxy-encrypted.toml.template
+  - dnscrypt/mounts/templates/etc/dnscrypt-proxy/dnscrypt-proxy-odoh.toml.template
+  - dnscrypt/mounts/templates/etc/dnscrypt-proxy/dnscrypt-proxy-plaintext.toml.template
+  - dnscrypt/mounts/templates/etc/dnscrypt-proxy/dnscrypt-proxy-std.toml.template
+  - dnscrypt/mounts/templates/etc/dnscrypt-proxy/dnscrypt-proxy-tor.toml.template
+  - unbound/mounts/templates/etc/unbound/unbound-root.conf.template
+  - unbound/mounts/templates/etc/unbound/unbound-tor.conf.template
+  - unbound/mounts/templates/etc/unbound/unbound-validator.conf.template
+  - dnsdist/mounts/templates/etc/dnsdist/dnsdist.conf.template
+  - dnsdist/mounts/templates/etc/dnsdist/query.acl.template
+
+# Static non-template files copied as-is to the host-side config mounts. Keep
+# this list explicit so raw *.template sources never overwrite rendered files
+# and change detection remains idempotent.
+dns_static_mount_files:
+  - coredns/mounts/coredns-cache/.keep
+  - dnscrypt/mounts/templates/etc/dnscrypt-proxy/allowed-ips.txt
+  - dnscrypt/mounts/templates/etc/dnscrypt-proxy/allowed-names.txt
+  - dnscrypt/mounts/templates/etc/dnscrypt-proxy/blocked-names.txt
+  - dnscrypt/mounts/templates/etc/dnscrypt-proxy/captive-portals.txt
+  - dnscrypt/mounts/templates/etc/dnscrypt-proxy/cloaking-rules.txt
+  - dnscrypt/mounts/templates/etc/dnscrypt-proxy/dnscrypt-proxy.toml.md
+  - dnscrypt/mounts/templates/etc/dnscrypt-proxy/forwarding-rules.txt
+
+# Exact blocklist artifact distribution. The canonical publisher compiles and
+# publishes blocklist.cdb on each deployment, preserving the role's historical
+# update cadence while making one artifact authoritative. Replicas copy that
+# artifact from the controller cache. If no cached artifact exists and a
+# replica has no prior artifact, a bootstrap compile is allowed so first
+# deployment does not deadlock; the next canonical publish replaces it.
+dns_blocklist_compile_primary: "{{ dns_config_sync_publish | bool }}"
+dns_blocklist_allow_bootstrap_compile: true
 
 # Local temp directory for legacy/deprecated Windows config seeding
 dns_windows_temp_dir: "/tmp/dns-config-{{ inventory_hostname }}"
