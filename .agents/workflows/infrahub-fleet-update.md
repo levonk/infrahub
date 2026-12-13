@@ -5,7 +5,7 @@ description: "Single operator-facing workflow for fleet maintenance. Orchestrate
 use: "Use for any fleet-wide update, periodic maintenance, container refresh, host package refresh, local registry image refresh, or investigation of obsolete software running inside a container. This is the primary entrypoint; use lane documents only for implementation details or narrowly scoped single-lane work."
 date:
   created: "2026-12-06"
-  updated: "2026-12-06"
+  updated: "2026-12-12"
   last-used: "2026-12-06"
 see-also:
   - file: "infrahub-host-update-all.md"
@@ -79,6 +79,7 @@ this orchestrator wins.
 | Linux host packages | `infrahub-host-update-all.md` | apt, dnf, unattended security updates |
 | Windows host packages | `infrahub-host-update-all.md` | winget, Docker Desktop, Windows Update review |
 | devbox projects | `infrahub-host-update-all.md` | `devbox.json`, `devbox.lock` |
+| Ansible-managed host software | `infrahub-host-update-all.md` | version-pinned desktop apps, script-installed CLIs, pinned role software |
 | Upstream images | `infrahub-update-all.md` | `traefik`, `authelia`, `tailscale`, `postgres` |
 | Floating upstream tags | `infrahub-update-all.md` | `:latest` upstream images with registry digest comparison |
 | Locally built images | `infrahub-local-image-builds.md` | `localnet-proxy-tor`, `localnet-base-alpine`, `localnet-dns-*` |
@@ -202,7 +203,9 @@ Use the audit portions of `infrahub-host-update-all.md` for:
 - macOS nixpkgs/nix-darwin/Homebrew;
 - Linux apt/dnf;
 - Windows winget;
-- devbox lockfiles.
+- devbox lockfiles;
+- Ansible-managed host software (version pins and script-installed CLIs —
+  section 2g/3e of the host lane).
 
 Record which ecosystems cannot enforce the two-day release-age policy.
 

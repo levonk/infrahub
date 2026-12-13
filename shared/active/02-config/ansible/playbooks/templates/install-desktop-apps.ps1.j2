@@ -20,6 +20,7 @@ $apps = @(
     Version = {{ psq(app.version | default('')) }}
     InstallerUrl = {{ psq(app.installer_url | default('')) }}
     InstallerSha256 = {{ psq(app.installer_sha256 | default('')) }}
+    VerifyCommand = {{ psq(app.verify_command | default('')) }}
     InstallerArgs = {{ psarray(app.installer_args | default([])) }}
     ExeRelativePath = {{ psq(app.exe_relative_path | default('')) }}
     SettingsJsonRelativePath = {{ psq(app.settings_json_relative_path | default('')) }}
@@ -144,6 +145,61 @@ function Install-ExeInstallerApp {
         throw "$($App.Name) executable not found after install: $exe"
     }
     return $exe
+}
+
+function Update-SessionPath {
+    # Installers typically append to the user PATH in the registry; the
+    # running session does not see that until refresh. Rebuild PATH from
+    # the registry so presence checks reflect what a new shell would see.
+    $machinePath = [System.Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $userPath = [System.Environment]::GetEnvironmentVariable('Path', 'User')
+    $env:Path = $machinePath + ';' + $userPath
+}
+
+function Test-VerifyCommand {
+    param([string]$Command)
+    Update-SessionPath
+    return ($null -ne (Get-Command $Command -ErrorAction SilentlyContinue))
+}
+
+function Install-ScriptInstallerApp {
+    param([hashtable]$App)
+
+    if ([string]::IsNullOrWhiteSpace($App.InstallerUrl)) {
+        throw "InstallerUrl is required for $($App.Name)"
+    }
+    if ([string]::IsNullOrWhiteSpace($App.VerifyCommand)) {
+        throw "VerifyCommand is required for script_installer app $($App.Name)"
+    }
+
+    if (Test-VerifyCommand -Command $App.VerifyCommand) {
+        Write-AppLog "$($App.Name) already installed (command '$($App.VerifyCommand)' found)"
+        return
+    }
+
+    # Vendor-published installer scripts are mutable, so no hash pinning is
+    # possible (unlike exe_installer apps). Downloaded over HTTPS from the
+    # vendor domain and executed in a child powershell process, matching the
+    # vendor-documented irm|iex flow while keeping the script inspectable
+    # in the log path on failure.
+    $scriptPath = Join-Path $env:TEMP ($App.Name + '-install.ps1')
+    Write-AppLog "Downloading $($App.Name) installer script from $($App.InstallerUrl)"
+    Invoke-WebRequest -Uri $App.InstallerUrl -OutFile $scriptPath -UseBasicParsing
+    Write-AppLog "Running $($App.Name) installer script"
+    $process = Start-Process -FilePath 'powershell.exe' `
+        -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $scriptPath) `
+        -Wait -PassThru -NoNewWindow `
+        -RedirectStandardOutput (Join-Path $env:TEMP ($App.Name + '-install-out.log')) `
+        -RedirectStandardError (Join-Path $env:TEMP ($App.Name + '-install-err.log'))
+    if ($process.ExitCode -ne 0) {
+        throw "$($App.Name) installer script exited with code $($process.ExitCode)"
+    }
+    Remove-Item $scriptPath -Force -ErrorAction SilentlyContinue
+
+    if (-not (Test-VerifyCommand -Command $App.VerifyCommand)) {
+        throw "$($App.Name) command '$($App.VerifyCommand)' not found after install"
+    }
+    Write-AppLog "$($App.Name) installed; command '$($App.VerifyCommand)' is available"
 }
 
 function Set-JsonSettings {
@@ -365,6 +421,8 @@ foreach ($app in $apps) {
             $noApplicableUpgrade = -1978335189  # project-lint: disable=magic-int  winget APPINSTALLER_CLI_ERROR_NO_APPLICABLE_UPGRADE
             $alreadyInstalled = -1978335135  # project-lint: disable=magic-int  winget APPINSTALLER_CLI_ERROR_PACKAGE_ALREADY_INSTALLED
             if ($code -ne 0 -and $code -ne $noApplicableUpgrade -and $code -ne $alreadyInstalled) { throw "winget install failed for $($app.Name) with exit code $code" }
+        } elseif ($app.Type -eq 'script_installer') {
+            Install-ScriptInstallerApp -App $app
         } elseif ($app.Type -eq 'exe_installer') {
             $exe = Install-ExeInstallerApp -App $app
 
