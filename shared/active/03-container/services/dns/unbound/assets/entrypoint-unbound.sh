@@ -27,11 +27,19 @@ echo "[ENTRYPOINT] Rendering config from ${TEMPLATE_FILE}" >&2
 cp "$TEMPLATE_FILE" "$DEST_CONFIG_FILE"
 chmod 644 "$DEST_CONFIG_FILE"
 
-# Substitute all DNS_ and PROXY_ environment variables
-for env_var in $(env | grep -E '^(DNS_|PROXY_)' | cut -d= -f1); do
-  env_value="${!env_var}"
-  sed -i "s|{${env_var}}|${env_value}|g" "$DEST_CONFIG_FILE"
-done
+# Substitute only when legacy runtime placeholders are present. Linux
+# deployments now render final configuration host-side; the initial copy above
+# is then already the exact artifact whose hash was validated on the host.
+if grep -qE '\{(DNS|PROXY)_[A-Z0-9_]+\}|\{\{[[:space:]]*(dns|proxy)_[a-z0-9_]+[[:space:]]*\}\}' "$TEMPLATE_FILE"; then
+  for env_var in $(env | grep -E '^(DNS_|PROXY_)' | cut -d= -f1); do
+    env_value="${!env_var}"
+    local_name=$(printf '%s' "$env_var" | tr '[:upper:]' '[:lower:]')
+    sed -i "s|{${env_var}}|${env_value}|g" "$DEST_CONFIG_FILE"
+    sed -i "s|{{ ${local_name} }}|${env_value}|g" "$DEST_CONFIG_FILE"
+  done
+else
+  echo "[ENTRYPOINT] Template is already host-rendered; copied verbatim" >&2
+fi
 
 echo "[ENTRYPOINT] Config rendered, starting Unbound..." >&2
 

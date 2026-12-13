@@ -145,6 +145,14 @@ DNS only to Linux hosts. Use `deploy-dns-lite.yml` for the Raspberry Pi's
 reduced chain and `dns-stack.yml` only for capable Linux hosts/OCI. See
 `shared/docs/pipelines/dns/requirements/windows-docker-desktop-dns-constraint.md`.
 
+**DNS config/artifact sync:** the Linux full-chain `dns` role renders effective
+configs host-side, converges AdGuard declaratively, distributes one exact
+canonical `blocklist.cdb`, and validates drift in `validate-dns.yml`. Do not
+reintroduce runtime-only config rendering or first-boot-only AdGuard seeding.
+When adding DNS config files, update `dns_rendered_template_files` or
+`dns_static_mount_files` in `roles/dns/defaults/main.yml`. See
+`shared/docs/pipelines/dns/requirements/dns-config-sync.md`.
+
 ## QNAP External Backup Rules
 
 QNAP external backup behavior is Ansible-managed through the `storage-qnap`

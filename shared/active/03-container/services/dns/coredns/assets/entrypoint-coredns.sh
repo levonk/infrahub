@@ -38,17 +38,25 @@ while IFS='=' read -r name value; do
     value_escaped=${value//\\/\\\\}
     value_escaped=${value_escaped//&/\\&}
     value_escaped=${value_escaped//|/\\|}
+    local_name=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
     echo "[ENTRYPOINT] Substituting ${name}=${value}" >&2
-    sed_expressions+=(-e "s|{${name}}|${value_escaped}|g")
+    sed_expressions+=(-e "s|{${name}}|${value_escaped}|g" -e "s|{{ ${local_name} }}|${value_escaped}|g")
   fi
 done < <(env)
 
-# Substitute all variables in one pass
-if [ ${#sed_expressions[@]} -gt 0 ]; then
-    # Use the array expansion "${sed_expressions[@]}" to pass arguments safely
-    sed "${sed_expressions[@]}" "$TEMPLATE_FILE"  | iconv -f us-ascii -t utf-8 > "$DEST_CONFIG_FILE"
+# Substitute only when legacy runtime placeholders are present. Linux
+# deployments now render final configuration host-side; copying those files
+# verbatim avoids comment mangling and makes the container consume exactly the
+# artifact whose hash was validated on the host.
+if grep -qE '\{(DNS|PROXY)_[A-Z0-9_]+\}|\{\{[[:space:]]*(dns|proxy)_[a-z0-9_]+[[:space:]]*\}\}' "$TEMPLATE_FILE"; then
+    if [ ${#sed_expressions[@]} -gt 0 ]; then
+        # Use the array expansion "${sed_expressions[@]}" to pass arguments safely
+        sed "${sed_expressions[@]}" "$TEMPLATE_FILE" > "$DEST_CONFIG_FILE"
+    else
+        cp "$TEMPLATE_FILE" "$DEST_CONFIG_FILE"
+    fi
 else
-    # Optional: Copy the file if no substitutions were made
+    echo "[ENTRYPOINT] Template is already host-rendered; copying verbatim" >&2
     cp "$TEMPLATE_FILE" "$DEST_CONFIG_FILE"
 fi
 

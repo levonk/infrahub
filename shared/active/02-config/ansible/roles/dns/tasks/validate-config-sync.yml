@@ -1,0 +1,119 @@
+---
+# Read-only DNS configuration/artifact drift validation.
+# Compares the target's host-rendered desired config and blocklist artifact
+# with the canonical hashes published to the Ansible controller cache by the
+# sync-primary deployment.
+
+- name: Calculate target rendered DNS config hash
+  ansible.builtin.shell: |
+    set -euo pipefail
+    cd "{{ localnet_services_dir }}/dns"
+    {
+      find coredns/mounts/templates dnscrypt/mounts/templates unbound/mounts/templates dnsdist/mounts/templates -type f -print
+      printf '%s\n' adguard/seed/AdGuardHome.yaml
+    } | LC_ALL=C sort | xargs sha256sum | sha256sum | awk '{print $1}'
+  args:
+    executable: /bin/bash
+  register: dns_validate_rendered_hash
+  failed_when: false
+  changed_when: false
+  tags: ["validate", "dns", "dns-config-sync"]
+
+- name: Check target rendered configs for unresolved placeholders
+  ansible.builtin.shell: |
+    set -euo pipefail
+    cd "{{ localnet_services_dir }}/dns"
+    if grep -R -E '\{(DNS|PROXY)_[A-Z0-9_]+\}' \
+      coredns/mounts/templates \
+      dnscrypt/mounts/templates \
+      unbound/mounts/templates \
+      dnsdist/mounts/templates; then
+      exit 1
+    fi
+  args:
+    executable: /bin/bash
+  register: dns_validate_placeholders
+  failed_when: false
+  changed_when: false
+  tags: ["validate", "dns", "dns-config-sync"]
+
+- name: Check canonical rendered-config reference on controller
+  ansible.builtin.stat:
+    path: "{{ dns_config_sync_controller_dir }}/rendered-config.sha256"
+  delegate_to: localhost
+  become: false
+  register: dns_validate_controller_config_stat
+  tags: ["validate", "dns", "dns-config-sync"]
+
+- name: Read canonical rendered-config hash from controller
+  ansible.builtin.slurp:
+    src: "{{ dns_config_sync_controller_dir }}/rendered-config.sha256"
+  delegate_to: localhost
+  become: false
+  register: dns_validate_controller_config_slurp
+  when: dns_validate_controller_config_stat.stat.exists
+  tags: ["validate", "dns", "dns-config-sync"]
+
+- name: Read canonical blocklist checksum from controller
+  ansible.builtin.stat:
+    path: "{{ dns_config_sync_controller_dir }}/blocklist.cdb"
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  become: false
+  register: dns_validate_controller_blocklist_stat
+  tags: ["validate", "dns", "dns-config-sync"]
+
+- name: Read target blocklist checksum
+  ansible.builtin.stat:
+    path: "{{ localnet_services_dir }}/dns/blocklists/compiled/blocklist.cdb"
+    checksum_algorithm: sha256
+  register: dns_validate_host_blocklist_stat
+  tags: ["validate", "dns", "dns-config-sync"]
+
+- name: Record DNS config-sync validation results
+  ansible.builtin.set_fact:
+    dns_config_sync_validation:
+      rendered_config_hash_calculated: "{{ dns_validate_rendered_hash.rc == 0 }}"
+      rendered_config_no_unresolved_placeholders: "{{ dns_validate_placeholders.rc == 0 }}"
+      controller_rendered_reference_present: "{{ dns_validate_controller_config_stat.stat.exists }}"
+      rendered_config_matches_controller: >-
+        {{
+          dns_validate_rendered_hash.rc == 0
+          and dns_validate_controller_config_stat.stat.exists
+          and (dns_validate_rendered_hash.stdout | trim) == ((dns_validate_controller_config_slurp.content | default('') | b64decode) | trim)
+        }}
+      controller_blocklist_reference_present: "{{ dns_validate_controller_blocklist_stat.stat.exists }}"
+      host_blocklist_present: "{{ dns_validate_host_blocklist_stat.stat.exists }}"
+      blocklist_matches_controller: >-
+        {{
+          dns_validate_controller_blocklist_stat.stat.exists
+          and dns_validate_host_blocklist_stat.stat.exists
+          and dns_validate_controller_blocklist_stat.stat.checksum == dns_validate_host_blocklist_stat.stat.checksum
+        }}
+  tags: ["validate", "dns", "dns-config-sync"]
+
+- name: Display DNS config-sync validation summary
+  ansible.builtin.debug:
+    msg: |
+      ========================================
+      DNS Config Sync Validation — {{ inventory_hostname }}
+      ========================================
+      rendered config hash calculated: {{ dns_config_sync_validation.rendered_config_hash_calculated }}
+      no unresolved placeholders:      {{ dns_config_sync_validation.rendered_config_no_unresolved_placeholders }}
+      controller config reference:     {{ dns_config_sync_validation.controller_rendered_reference_present }}
+      rendered config matches:         {{ dns_config_sync_validation.rendered_config_matches_controller }}
+      controller blocklist reference:  {{ dns_config_sync_validation.controller_blocklist_reference_present }}
+      host blocklist present:          {{ dns_config_sync_validation.host_blocklist_present }}
+      blocklist artifact matches:      {{ dns_config_sync_validation.blocklist_matches_controller }}
+      target rendered hash:            {{ dns_validate_rendered_hash.stdout | default('unavailable') | trim }}
+      target blocklist hash:           {{ dns_validate_host_blocklist_stat.stat.checksum | default('unavailable') }}
+      ========================================
+  tags: ["validate", "dns", "dns-config-sync"]
+
+- name: Fail on DNS config-sync drift
+  ansible.builtin.fail:
+    msg: "DNS config-sync validation failed checks: {{ failed_checks | join(', ') }}"
+  vars:
+    failed_checks: "{{ dns_config_sync_validation | dict2items | selectattr('value', 'equalto', false) | map(attribute='key') | list }}"
+  when: failed_checks | length > 0
+  tags: ["validate", "dns", "dns-config-sync"]

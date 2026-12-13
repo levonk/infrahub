@@ -25,8 +25,10 @@
       - "{{ dns_port_prefix }}{{ dns_dnsdist_metrics_host_port }}:{{ dns_dnsdist_metrics_container_port }}/tcp"
     volumes:
       - "{{ localnet_services_dir }}/dns/dnsdist/mounts/templates:/templates:ro"
-      - localnet-dns-blocklist-cdbs-volume:/etc/dnsdist/blocklists:ro
+      - "{{ localnet_services_dir }}/dns/blocklists/compiled:/etc/dnsdist/blocklists:ro"
     env:
+      DNS_CONFIG_SYNC_SHA256: "{{ dns_config_sync_hash_env | string }}"
+      DNS_BLOCKLIST_ARTIFACT_SHA256: "{{ dns_blocklist_artifact_sha256_env | string }}"
       DNS_DNSDIST_MAIN_CONTAINER_PORT: "{{ dns_dnsdist_main_container_port | string }}"
       DNS_COREDNS_MAIN_IP: "{{ dns_coredns_main_ip | string }}"
       DNS_COREDNS_MAIN_CONTAINER_PORT: "{{ dns_coredns_main_container_port | string }}"
