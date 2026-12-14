@@ -1,0 +1,108 @@
+---
+# Prometheus Pushgateway deployment.
+# Receives batch-job metrics from scanners and other ephemeral jobs, persists
+# them across restarts, and exposes them for Prometheus to scrape.
+
+# ============================================================================
+# Validation
+# ============================================================================
+- name: Validate required Pushgateway variables
+  ansible.builtin.assert:
+    that:
+      - monitoring_pushgateway_container_name is defined
+      - monitoring_pushgateway_image_name is defined
+      - monitoring_pushgateway_image_tag is defined
+      - monitoring_pushgateway_host_port is defined
+      - monitoring_pushgateway_container_port is defined
+      - monitoring_pushgateway_bind_ip is defined
+      - monitoring_pushgateway_bind_ip | length > 0
+      - monitoring_pushgateway_volume is defined
+      - monitoring_pushgateway_network is defined
+    fail_msg: >-
+      Missing required Pushgateway monitoring variables. Check
+      infra_hostname_monitoring_pushgateway,
+      infra_port_monitoring_pushgateway_host/container,
+      infra_tailscale_ip_cloud_server,
+      infra_storage_monitoring_pushgateway_volume, and
+      infra_network_proxy_traefik_network_name.
+    success_msg: "All required Pushgateway variables are defined."
+  tags: ["always", "validate"]
+
+# ============================================================================
+# Volume management
+# ============================================================================
+- name: Ensure Pushgateway data volume exists
+  community.docker.docker_volume:
+    name: "{{ monitoring_pushgateway_volume }}"
+    state: present
+
+# ============================================================================
+# Image pull
+# ============================================================================
+- name: Pull Pushgateway image
+  community.docker.docker_image:
+    name: "{{ monitoring_pushgateway_image_name }}:{{ monitoring_pushgateway_image_tag }}"
+    source: pull
+    state: present
+  notify: restart monitoring-pushgateway
+
+# ============================================================================
+# Container deployment
+# ============================================================================
+- name: Deploy Pushgateway container
+  community.docker.docker_container:
+    name: "{{ monitoring_pushgateway_container_name }}"
+    image: "{{ monitoring_pushgateway_image_name }}:{{ monitoring_pushgateway_image_tag }}"
+    state: started
+    restart_policy: unless-stopped
+    networks:
+      - name: "{{ monitoring_pushgateway_network }}"
+    published_ports:
+      - "{{ monitoring_pushgateway_bind_ip }}:{{ monitoring_pushgateway_host_port }}:{{ monitoring_pushgateway_container_port }}/tcp"
+    command:
+      - "--web.listen-address=0.0.0.0:{{ monitoring_pushgateway_container_port }}"  # project-lint: disable=all  bind address inside container
+      - "--persistence.file=/pushgateway/metrics.bin"
+      - "--persistence.interval={{ monitoring_pushgateway_persistence_interval }}"
+    volumes:
+      - "{{ monitoring_pushgateway_volume }}:/pushgateway:rw"
+    env:
+      TZ: "{{ localnet_tz | default('UTC') }}"
+    log_driver: json-file
+    log_options:
+      max-size: "{{ infra_log_max_size }}"
+      max-file: "{{ infra_log_max_file }}"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://localhost:{{ monitoring_pushgateway_container_port }}{{ monitoring_pushgateway_health_endpoint }} || exit 1"]
+      interval: "{{ monitoring_pushgateway_healthcheck_interval }}"
+      timeout: "{{ monitoring_pushgateway_healthcheck_timeout }}"
+      retries: "{{ monitoring_pushgateway_healthcheck_retries }}"
+      start_period: "{{ monitoring_pushgateway_healthcheck_start_period }}"
+  notify: restart monitoring-pushgateway
+  tags: ["deploy", "monitoring", "pushgateway"]
+
+# ============================================================================
+# Health verification
+# ============================================================================
+- name: Wait for Pushgateway health endpoint
+  ansible.builtin.uri:
+    url: "http://{{ monitoring_pushgateway_bind_ip }}:{{ monitoring_pushgateway_host_port }}{{ monitoring_pushgateway_health_endpoint }}"
+    status_code: "{{ infra_http_status_ok }}"
+  register: pushgateway_health
+  until: pushgateway_health.status == (infra_http_status_ok | int)
+  retries: "{{ infra_retry_long }}"
+  delay: "{{ infra_delay_default }}"
+  when:
+    - monitoring_pushgateway_verify_health | bool
+  tags: ["deploy", "monitoring", "pushgateway", "verify"]
+
+# ============================================================================
+# Status report
+# ============================================================================
+- name: Report Pushgateway status
+  ansible.builtin.debug:
+    msg: |
+      Pushgateway deployed successfully:
+      - Tailnet ingest: http://{{ monitoring_pushgateway_bind_ip }}:{{ monitoring_pushgateway_host_port }}
+      - Container scrape endpoint: {{ monitoring_pushgateway_container_name }}:{{ monitoring_pushgateway_container_port }}
+      - Persistence volume: {{ monitoring_pushgateway_volume }}
+  tags: ["deploy", "monitoring", "pushgateway"]

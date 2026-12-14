@@ -96,6 +96,18 @@ groups:
           summary: 'Blackbox exporter is down'
           description: 'All probe_success signals stop when blackbox_exporter is down.'
 
+      - alert: PushgatewayDown
+        expr: up{job="pushgateway"} == 0
+        for: 1m  # project-lint: disable=magic-unitnum  duration
+        labels:
+          pipeline: 'infra'
+          stage: 'monitoring'
+          service: 'pushgateway'
+          severity: 'critical'
+        annotations:
+          summary: 'Pushgateway is down'
+          description: 'Batch-job scan metrics cannot be scraped; vulnix dead-man and degradation alerts lose their signal source.'
+
       - alert: GrafanaDown
         expr: up{job="grafana"} == 0
         for: 1m  # project-lint: disable=magic-unitnum  duration

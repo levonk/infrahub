@@ -53,7 +53,7 @@ inhibit_rules:
       - severity="critical"
     target_matchers:
       - pipeline=~"ai|dns|web"
-      - alert=~".*Degraded|.*SyntheticProbeFailed|.*CantComplete"
+      - alertname=~".*Degraded|.*SyntheticProbeFailed|.*CantComplete"
     equal: ['client']
 
   # ── Cross-pipeline: DNS is root cause ──
@@ -63,7 +63,7 @@ inhibit_rules:
       - severity="critical"
     target_matchers:
       - pipeline="web"
-      - alert=~".*Degraded|.*SyntheticProbeFailed|.*CantComplete"
+      - alertname=~".*Degraded|.*SyntheticProbeFailed|.*CantComplete"
     equal: ['client']
 
   # ── DNS pipeline: internal chain inhibition ──
@@ -76,7 +76,7 @@ inhibit_rules:
     target_matchers:
       - pipeline="dns"
       - stage=~"filter|router"
-      - alert=~".*Degraded|.*CantComplete"
+      - alertname=~".*Degraded|.*CantComplete"
     equal: ['client']
 
   # ── AI pipeline: walk from Omnigent downward ──
@@ -91,7 +91,7 @@ inhibit_rules:
     target_matchers:
       - pipeline="ai"
       - stage=~"agent|gateway|compression|routing|iron-proxy|synthetic-probe"
-      - alert=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
+      - alertname=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
     equal: ['client']
 
   # Iron-Proxy is root cause → suppress everything upstream of it
@@ -102,7 +102,7 @@ inhibit_rules:
     target_matchers:
       - pipeline="ai"
       - stage=~"agent|gateway|compression|routing|synthetic-probe"
-      - alert=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
+      - alertname=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
     equal: ['client']
 
   # OmniRoute (routing) is root cause → suppress everything upstream of it
@@ -113,7 +113,7 @@ inhibit_rules:
     target_matchers:
       - pipeline="ai"
       - stage=~"agent|gateway|compression|synthetic-probe"
-      - alert=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
+      - alertname=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
     equal: ['client']
 
   # Headroom (compression) is root cause → suppress everything upstream of it
@@ -124,7 +124,7 @@ inhibit_rules:
     target_matchers:
       - pipeline="ai"
       - stage=~"agent|gateway|synthetic-probe"
-      - alert=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
+      - alertname=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
     equal: ['client']
 
   # LiteLLM (gateway) is root cause → suppress everything upstream of it
@@ -135,7 +135,7 @@ inhibit_rules:
     target_matchers:
       - pipeline="ai"
       - stage=~"agent|synthetic-probe"
-      - alert=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
+      - alertname=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
     equal: ['client']
 
   # Pi (agent) is root cause → suppress Omnigent "can't complete" + synthetic probe
@@ -148,7 +148,7 @@ inhibit_rules:
       - pipeline="ai"
       - stage="agent"
       - service="omnigent"
-      - alert=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
+      - alertname=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
     equal: ['client']
 
   # ── Web proxy pipeline: walk from MITM downward ──
@@ -160,7 +160,7 @@ inhibit_rules:
     target_matchers:
       - pipeline="web"
       - stage=~"interception|filtering|cache|synthetic-probe"
-      - alert=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
+      - alertname=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
     equal: ['client']
 
   # Varnish (cache) is root cause → suppress MITM/Privoxy "can't complete" + probe
@@ -171,7 +171,7 @@ inhibit_rules:
     target_matchers:
       - pipeline="web"
       - stage=~"interception|filtering|synthetic-probe"
-      - alert=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
+      - alertname=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
     equal: ['client']
 
   # Privoxy (filtering) is root cause → suppress MITM "can't complete" + probe
@@ -182,7 +182,7 @@ inhibit_rules:
     target_matchers:
       - pipeline="web"
       - stage=~"interception|synthetic-probe"
-      - alert=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
+      - alertname=~".*Degraded|.*CantComplete|.*SyntheticProbeFailed"
     equal: ['client']
 
   # ── Infrastructure: Traefik and Authelia are root cause for all UI services ──
@@ -191,7 +191,7 @@ inhibit_rules:
       - service="traefik"
       - severity="critical"
     target_matchers:
-      - alert=~"ServiceDown|HttpError|.*Degraded|.*CantComplete"
+      - alertname=~"ServiceDown|HttpError|.*Degraded|.*CantComplete"
       - service!~"traefik|prometheus|loki|grafana|alertmanager|uptime-kuma"
     equal: ['client']
 
@@ -200,7 +200,7 @@ inhibit_rules:
       - service="authelia"
       - severity="critical"
     target_matchers:
-      - alert=~"AuthFailure|AuthTimeout|.*CantComplete"
+      - alertname=~"AuthFailure|AuthTimeout|.*CantComplete"
     equal: ['client']
 
   # ── Per-node root-cause: suppress synthetic probe failures for the same pipeline ──
@@ -209,5 +209,21 @@ inhibit_rules:
   - source_matchers:
       - severity="critical"
     target_matchers:
-      - alert=~".*SyntheticProbeFailed"
+      - alertname=~".*SyntheticProbeFailed"
     equal: ['client', 'pipeline']
+  # ── Security scan observability ──
+  # A missing/stale scan is the root dead-man condition; suppress older scan
+  # failure/degradation state for the same host+mode instead of paging twice.
+  - source_matchers:
+      - alertname=~"VulnixActiveScanStale|VulnixDeepScanStale|VulnixActiveScanCoverageMissing|VulnixDeepScanCoverageMissing"
+    target_matchers:
+      - alertname=~"VulnixScanFailed|VulnixScanDegraded"
+    equal: ['client', 'instance', 'mode']
+
+  # If Pushgateway itself is down, batch metrics disappear wholesale. The
+  # monitoring infrastructure alert is the root cause, not every vulnix scan.
+  - source_matchers:
+      - alertname="PushgatewayDown"
+    target_matchers:
+      - service="vulnix-scan"
+    equal: ['client']

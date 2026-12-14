@@ -52,18 +52,39 @@ canonical history.
 
 ## Monitoring
 
-On Linux the scanner writes Prometheus textfile metrics when the configured
-node_exporter textfile directory exists:
+The primary health path is the monitoring stack's Prometheus Pushgateway.
+After every scan, the wrapper pushes a small batch metric set for its
+`inventory_hostname` and scan mode. Ansible also seeds a missing grouping with
+`nix_vulnix_scan_last_run_timestamp_seconds=0` without overwriting existing
+scan timestamps, so a host whose scheduler never runs is visible to the
+dead-man alert instead of being silently absent.
 
-- `nix_vulnix_scan_success{mode=...}`
-- `nix_vulnix_scan_last_run_timestamp_seconds{mode=...}`
-- `nix_vulnix_scan_affected_derivations{mode=...}`
+Pushed metrics include:
 
-Alert on scan failure or staleness, not on the mere presence of CVEs. The
-affected-derivation count is useful context in an alert or dashboard but is
-not itself a scanner health signal. On macOS the same metrics are written if a
-compatible textfile directory is configured; otherwise the launchd job state
-and report metadata remain the health evidence.
+- `nix_vulnix_scan_expected`
+- `nix_vulnix_scan_success`
+- `nix_vulnix_scan_degraded`
+- `nix_vulnix_scan_last_run_timestamp_seconds`
+- `nix_vulnix_scan_duration_seconds`
+- `nix_vulnix_scan_affected_derivations`
+- `nix_vulnix_scan_affected_derivations_delta`
+- `nix_vulnix_scan_targets`
+- `nix_vulnix_scan_target_failures`
+
+Prometheus alerts live in `monitoring-prometheus/templates/rules/vulnix.yml.j2`:
+active scans are stale after 30 hours, deep scans after 8 days, scanner failure
+is `scan_success=0`, and degradation is `scan_degraded=1`. A scan-to-scan
+affected-derivation jump over 100 produces an informational Alertmanager-visible
+signal only while the scan result is fresh; it is intentionally not per-CVE
+noise. Alertmanager inhibits older failure/degradation state when the fresher
+root signal is that the scan has gone stale.
+
+On Linux the scanner still writes equivalent node_exporter textfile metrics
+when the configured textfile directory exists. That is a host-local
+compatibility signal, not the fleet-wide collection path; most scanner hosts do
+not run a Prometheus-scraped node_exporter. Metric pushes are best-effort and
+never convert an otherwise successful vulnerability scan into a scan failure;
+loss of pushes is detected through timestamp staleness.
 
 The systemd service runs with `ProtectSystem=strict`, `ProtectHome=read-only`,
 `PrivateTmp`, and `NoNewPrivileges`; only the scan state and textfile metric

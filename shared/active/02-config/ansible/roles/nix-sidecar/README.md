@@ -39,7 +39,16 @@ devbox run -- ansible-playbook \
 
 ## Monitoring
 
-This service has no HTTP endpoint or Prometheus metrics port. Monitoring is
-container-health based: the Docker healthcheck verifies basic Nix operation
-and active-scan freshness. Scan artifacts in the dedicated report volume are
-the durable evidence source for downstream collection/alerting.
+This service has no HTTP endpoint or Prometheus metrics port. Its scanner
+pushes batch health metrics to the monitoring stack's Prometheus Pushgateway
+using instance `<inventory_hostname>-nix-sidecar` and mode `active` or `deep`.
+The deployment role copies the current scanner script into the recreated
+container, passes the Pushgateway configuration as container environment, and
+seeds missing dead-man metric groups without overwriting real scan state.
+
+Prometheus evaluates those pushed metrics with the shared vulnix rules:
+active scans stale after 30 hours, deep scans after 8 days, scanner failure
+`scan_success=0`, degradation `scan_degraded=1`, and an informational fresh
+scan-to-scan affected-derivation jump over 100. Container health remains a
+separate local service-liveness signal; scan artifacts in the dedicated report
+volume remain the durable diagnostic evidence.
