@@ -215,10 +215,27 @@ inhibit_rules:
   # A missing/stale scan is the root dead-man condition; suppress older scan
   # failure/degradation state for the same host+mode instead of paging twice.
   - source_matchers:
-      - alertname=~"VulnixActiveScanStale|VulnixDeepScanStale|VulnixActiveScanCoverageMissing|VulnixDeepScanCoverageMissing"
+      - alertname=~"VulnixActiveScanStale|VulnixDeepScanStale"
     target_matchers:
       - alertname=~"VulnixScanFailed|VulnixScanDegraded"
     equal: ['client', 'instance', 'mode']
+
+  # Coverage alerts are global rather than per-host, so they cannot equality-
+  # match instance labels. Suppress same-mode failure/degradation noise for
+  # the catastrophic empty-coverage case separately.
+  - source_matchers:
+      - alertname="VulnixActiveScanCoverageMissing"
+    target_matchers:
+      - alertname=~"VulnixScanFailed|VulnixScanDegraded"
+      - mode="active"
+    equal: ['client']
+
+  - source_matchers:
+      - alertname="VulnixDeepScanCoverageMissing"
+    target_matchers:
+      - alertname=~"VulnixScanFailed|VulnixScanDegraded"
+      - mode="deep"
+    equal: ['client']
 
   # If Pushgateway itself is down, batch metrics disappear wholesale. The
   # monitoring infrastructure alert is the root cause, not every vulnix scan.
