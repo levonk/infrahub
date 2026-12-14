@@ -5,7 +5,7 @@ voice chat relay in Local Watch Party.
 
 ## Container
 
-- **Image**: `coturn/coturn:4.17.2-alpine` (upstream, multi-arch)
+- **Image**: `coturn/coturn:4.19.2-alpine` (upstream, multi-arch)
 - **STUN/TURN port**: 3487 (host) → 3478 (container) — 3478 is taken by NetBird
 - **Relay port range**: 49000-49050 UDP (50 ports, sufficient for 5-10 users)
 - **Config**: `/opt/localnet/config/coturn/turnserver.conf`
