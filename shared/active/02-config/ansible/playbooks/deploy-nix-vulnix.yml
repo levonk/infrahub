@@ -34,9 +34,21 @@
     nix_vulnix_central_report_dir: "{{ playbook_dir }}/../../../../../.cache/nix-vulnix-reports"
 
   pre_tasks:
-    - name: "Load shared infrastructure storage defaults"
+    - name: "Load shared infrastructure defaults needed by scan observability"
       ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../infrastructure/storage.yml"
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - domains.yml
+        - ports.yml
+        - storage.yml
+      tags: ["always"]
+
+    - name: "Load client infrastructure overrides needed by scan observability"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - domains.yml
+        - ports.yml
       tags: ["always"]
 
     - name: "Validate nix-vulnix infrastructure variables"

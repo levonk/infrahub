@@ -26,10 +26,16 @@ log_dir="${NIX_VULNIX_LOG_DIR:-$state_dir/logs}"
 whitelist_file="${NIX_VULNIX_WHITELIST:-$state_dir/whitelist.toml}"
 retention_days="${NIX_VULNIX_RETENTION_DAYS:-30}"
 metrics_dir="${NIX_VULNIX_TEXTFILE_DIR:-}"
+pushgateway_url="${NIX_VULNIX_PUSHGATEWAY_URL:-}"
+pushgateway_job="${NIX_VULNIX_PUSHGATEWAY_JOB:-nix-vulnix-scan}"
+pushgateway_timeout="${NIX_VULNIX_PUSHGATEWAY_TIMEOUT:-10}"
 use_closure="${NIX_VULNIX_CLOSURE:-1}"
 
 case "$retention_days" in
     ''|*[!0-9]*) retention_days=30 ;;
+esac
+case "$pushgateway_timeout" in
+    ''|*[!0-9]*) pushgateway_timeout=10 ;;
 esac
 
 # vulnix shells out to nix-store/nix. Scheduled launchd/systemd/cron contexts
@@ -42,8 +48,94 @@ else
     export NIX_CONFIG="experimental-features = nix-command flakes"
 fi
 
+scan_hostname="${NIX_VULNIX_HOSTNAME:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)}"
+scan_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+start_epoch=$(date +%s)
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+artifact_base="scan_${stamp}_${mode}"
+tmp_report="$report_dir/.${artifact_base}.json.tmp"
+tmp_log="$report_dir/.${artifact_base}.log.tmp"
+tmp_meta="$report_dir/.${artifact_base}.meta.tmp"
+scan_error=""
+scan_status=failed
+scan_exit_code=127
+scan_degraded=0
+affected_count=0
+affected_delta=0
+scan_target_count=0
+scan_targets_succeeded=0
+scan_targets_failed=0
+duration_seconds=0
+
+push_scan_metrics() {
+    # Pushgateway is the batch-job collection point in the existing Prometheus
+    # stack. Metric delivery is deliberately best-effort: a monitoring outage
+    # must not make the vulnerability scan itself fail. If pushes stop, the
+    # timestamp metric goes stale and the dead-man alert fires.
+    [ -n "$pushgateway_url" ] || return 0
+
+    push_payload=$(cat <<METRICS
+# HELP nix_vulnix_scan_expected Expected vulnix scan series for dead-man detection.
+# TYPE nix_vulnix_scan_expected gauge
+nix_vulnix_scan_expected 1
+# HELP nix_vulnix_scan_success Whether the most recent vulnix scan completed and emitted valid JSON.
+# TYPE nix_vulnix_scan_success gauge
+nix_vulnix_scan_success $1
+# HELP nix_vulnix_scan_degraded Whether the most recent scan had partial target failures or another non-fatal scan error.
+# TYPE nix_vulnix_scan_degraded gauge
+nix_vulnix_scan_degraded $2
+# HELP nix_vulnix_scan_last_run_timestamp_seconds Unix timestamp of the most recent vulnix scan completion.
+# TYPE nix_vulnix_scan_last_run_timestamp_seconds gauge
+nix_vulnix_scan_last_run_timestamp_seconds $3
+# HELP nix_vulnix_scan_duration_seconds Duration of the most recent vulnix scan.
+# TYPE nix_vulnix_scan_duration_seconds gauge
+nix_vulnix_scan_duration_seconds $4
+# HELP nix_vulnix_scan_affected_derivations Number of affected derivations in the most recent vulnix report.
+# TYPE nix_vulnix_scan_affected_derivations gauge
+nix_vulnix_scan_affected_derivations $5
+# HELP nix_vulnix_scan_affected_derivations_delta Signed change in affected derivations since the previous scan in this mode.
+# TYPE nix_vulnix_scan_affected_derivations_delta gauge
+nix_vulnix_scan_affected_derivations_delta $8
+# HELP nix_vulnix_scan_targets Number of scan targets discovered for the most recent scan.
+# TYPE nix_vulnix_scan_targets gauge
+nix_vulnix_scan_targets $6
+# HELP nix_vulnix_scan_target_failures Number of scan targets that failed after per-target fallback.
+# TYPE nix_vulnix_scan_target_failures gauge
+nix_vulnix_scan_target_failures $7
+METRICS
+)
+    # The text exposition format requires a trailing line feed. Command
+    # substitution strips it, so append it explicitly for both curl and wget.
+    push_payload="$push_payload
+"
+    push_target="${pushgateway_url%/}/metrics/job/${pushgateway_job}/instance/${scan_hostname}/mode/${mode}"
+
+    if command -v curl >/dev/null 2>&1; then
+        if ! printf '%s' "$push_payload" | curl -fsS -m "$pushgateway_timeout" \
+            -H 'Content-Type: text/plain; version=0.0.4; charset=utf-8' \
+            --data-binary @- "$push_target" >/dev/null 2>&1; then
+            echo "nix-vulnix: warning: pushgateway metric push failed for $mode scan" >&2
+        fi
+    elif command -v wget >/dev/null 2>&1; then
+        if ! wget -q -T "$pushgateway_timeout" -O /dev/null --post-data "$push_payload" "$push_target" 2>/dev/null; then
+            echo "nix-vulnix: warning: pushgateway metric push failed for $mode scan" >&2
+        fi
+    elif [ -x /bin/busybox ]; then
+        if ! /bin/busybox wget -q -T "$pushgateway_timeout" -O /dev/null --post-data "$push_payload" "$push_target" 2>/dev/null; then
+            echo "nix-vulnix: warning: pushgateway metric push failed for $mode scan" >&2
+        fi
+    else
+        echo "nix-vulnix: warning: neither curl nor wget is available for pushgateway metric push" >&2
+    fi
+}
+
 if ! mkdir -p "$report_dir" "$cache_dir" "$log_dir" 2>/dev/null; then
-    echo "nix-vulnix: cannot create state directories under $state_dir" >&2
+    scan_error="cannot create state directories under $state_dir"
+    scan_finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    end_epoch=$(date +%s)
+    duration_seconds=$((end_epoch - start_epoch))
+    push_scan_metrics 0 "$scan_degraded" "$end_epoch" "$duration_seconds" "$affected_count" "$scan_target_count" "$scan_targets_failed" "$affected_delta"
+    echo "nix-vulnix: $scan_error" >&2
     exit 1
 fi
 
@@ -185,21 +277,6 @@ fi
 # at this stable location without changing the scanner script.
 scan_args+=(--whitelist "$whitelist_file")
 
-scan_hostname="${NIX_VULNIX_HOSTNAME:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)}"
-scan_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-start_epoch=$(date +%s)
-stamp=$(date -u +%Y%m%dT%H%M%SZ)
-artifact_base="scan_${stamp}_${mode}"
-tmp_report="$report_dir/.${artifact_base}.json.tmp"
-tmp_log="$report_dir/.${artifact_base}.log.tmp"
-tmp_meta="$report_dir/.${artifact_base}.meta.tmp"
-scan_error=""
-scan_status=failed
-scan_exit_code=127
-affected_count=0
-scan_target_count=0
-scan_targets_succeeded=0
-scan_targets_failed=0
 
 valid_scan_json() {
     candidate_file="$1"
@@ -471,6 +548,22 @@ fi
 scan_finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 end_epoch=$(date +%s)
 duration_seconds=$((end_epoch - start_epoch))
+if [ "$scan_status" = "success" ] && { [ -n "$scan_error" ] || [ "$scan_targets_failed" -gt 0 ]; }; then
+    scan_degraded=1
+fi
+
+# Compare against the report that is still linked as latest-* before the
+# symlink is advanced below. This produces a scan-to-scan delta instead of a
+# wall-clock gauge delta, which is the meaningful vulnerability jump signal.
+if [ "$scan_status" = "success" ] && [ -r "$report_dir/latest-${mode}.json" ]; then
+    previous_affected_count=$(grep -o '"affected_by"' "$report_dir/latest-${mode}.json" 2>/dev/null | wc -l | tr -d ' ')
+    case "$previous_affected_count" in
+        ''|*[!0-9]*) previous_affected_count="" ;;
+    esac
+    if [ -n "$previous_affected_count" ]; then
+        affected_delta=$((affected_count - previous_affected_count))
+    fi
+fi
 
 final_report="$report_dir/${artifact_base}.json"
 final_log="$report_dir/${artifact_base}.log"
@@ -511,18 +604,40 @@ if [ -n "$metrics_dir" ] && [ -d "$metrics_dir" ]; then
 # HELP nix_vulnix_scan_success Whether the most recent vulnix scan completed and emitted valid JSON.
 # TYPE nix_vulnix_scan_success gauge
 nix_vulnix_scan_success{mode="$mode"} $([ "$scan_status" = "success" ] && echo 1 || echo 0)
+# HELP nix_vulnix_scan_degraded Whether the most recent scan had partial target failures or another non-fatal scan error.
+# TYPE nix_vulnix_scan_degraded gauge
+nix_vulnix_scan_degraded{mode="$mode"} $scan_degraded
 # HELP nix_vulnix_scan_last_run_timestamp_seconds Unix timestamp of the most recent vulnix scan completion.
 # TYPE nix_vulnix_scan_last_run_timestamp_seconds gauge
 nix_vulnix_scan_last_run_timestamp_seconds{mode="$mode"} $end_epoch
+# HELP nix_vulnix_scan_duration_seconds Duration of the most recent vulnix scan.
+# TYPE nix_vulnix_scan_duration_seconds gauge
+nix_vulnix_scan_duration_seconds{mode="$mode"} $duration_seconds
 # HELP nix_vulnix_scan_affected_derivations Number of affected derivations in the most recent vulnix report.
 # TYPE nix_vulnix_scan_affected_derivations gauge
 nix_vulnix_scan_affected_derivations{mode="$mode"} $affected_count
+# HELP nix_vulnix_scan_affected_derivations_delta Signed change in affected derivations since the previous scan in this mode.
+# TYPE nix_vulnix_scan_affected_derivations_delta gauge
+nix_vulnix_scan_affected_derivations_delta{mode="$mode"} $affected_delta
+# HELP nix_vulnix_scan_targets Number of scan targets discovered for the most recent scan.
+# TYPE nix_vulnix_scan_targets gauge
+nix_vulnix_scan_targets{mode="$mode"} $scan_target_count
 # HELP nix_vulnix_scan_target_failures Number of scan targets that failed after per-target fallback.
 # TYPE nix_vulnix_scan_target_failures gauge
 nix_vulnix_scan_target_failures{mode="$mode"} $scan_targets_failed
 METRICS
     mv "$metrics_tmp" "$metrics_dir/nix-vulnix-${mode}.prom" 2>/dev/null || rm -f "$metrics_tmp"
 fi
+
+push_scan_metrics \
+    "$([ "$scan_status" = "success" ] && echo 1 || echo 0)" \
+    "$scan_degraded" \
+    "$end_epoch" \
+    "$duration_seconds" \
+    "$affected_count" \
+    "$scan_target_count" \
+    "$scan_targets_failed" \
+    "$affected_delta"
 
 # Prune scan artifacts without following latest-* symlinks. Failure to prune
 # must not convert an otherwise successful scan into a failed scan.

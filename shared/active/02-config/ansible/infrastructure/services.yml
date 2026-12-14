@@ -1842,6 +1842,32 @@ services:
       label: "Metrics"
   network: "traefik-network"
 
+- name: "Pushgateway"
+  container: "{{ infra_hostname_monitoring_pushgateway }}"
+  machine: "oci-cloud-server"
+  category: "passive"
+  description: "Batch-job metrics gateway for ephemeral fleet jobs (vulnix scans and future scheduled jobs)"
+  source_repo: "https://github.com/prometheus/pushgateway"
+  ports:
+    - host: "infra_port_monitoring_pushgateway_host"
+      container: "infra_port_monitoring_pushgateway_container"
+      label: "Push ingest / Metrics"
+  network: "traefik-network"
+  health_endpoint: "/-/healthy"
+  pipeline: "infra"
+  pipeline_stage: "monitoring"
+  probe:
+    # Host publishing is tailnet-only; blackbox reaches the container directly
+    # on traefik-network instead of through host.docker.internal.
+    target: "{{ infra_hostname_monitoring_pushgateway }}:{{ infra_port_monitoring_pushgateway_container }}"
+    path: "/-/healthy"
+  alert_labels:
+    pipeline: "infra"
+    stage: "monitoring"
+    service: "pushgateway"
+  storage:
+    - "infra_storage_monitoring_pushgateway_volume (persisted pushed metrics)"
+
 # ---------------------------------------------------------------------------
 # treg — Tool Registry (OpenRouter for agent tools)
 # Credential-injecting proxy + tool registry for AI agents.

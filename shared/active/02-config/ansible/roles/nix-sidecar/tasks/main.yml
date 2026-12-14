@@ -15,7 +15,8 @@
       - nix_sidecar_cache_volume is defined
       - nix_sidecar_vulnix_volume is defined
       - nix_sidecar_docker_host_windows is defined
-    fail_msg: "Missing required nix-sidecar variables. Load infrastructure storage/network/timing values first."
+      - not nix_sidecar_pushgateway_enabled | bool or nix_sidecar_pushgateway_url | length > 0
+    fail_msg: "Missing required nix-sidecar variables or Pushgateway endpoint configuration. Load infrastructure storage/network/timing/ports/domain values first."
     success_msg: "nix-sidecar variables are defined."
   tags: ["always", "validate"]
 
@@ -75,6 +76,10 @@
     -e PGID={{ nix_sidecar_pgid }}
     -e TZ={{ nix_sidecar_timezone }}
     -e USERNAME={{ nix_sidecar_username }}
+    -e NIX_VULNIX_HOSTNAME={{ nix_sidecar_scan_instance }}
+    -e NIX_VULNIX_PUSHGATEWAY_URL={{ nix_sidecar_pushgateway_url if nix_sidecar_pushgateway_enabled | bool else '' }}
+    -e NIX_VULNIX_PUSHGATEWAY_JOB={{ nix_sidecar_pushgateway_job }}
+    -e NIX_VULNIX_PUSHGATEWAY_TIMEOUT={{ nix_sidecar_pushgateway_timeout }}
     --log-driver json-file
     --log-opt max-size={{ nix_sidecar_log_max_size }}
     --log-opt max-file={{ nix_sidecar_log_max_file }}
@@ -84,6 +89,19 @@
   delegate_to: localhost
   changed_when: true
   tags: ["deploy", "container"]
+
+
+- name: Copy current vulnix scanner script into nix-sidecar
+  community.docker.docker_container_copy_into:
+    container: "{{ nix_sidecar_container_name }}"
+    docker_host: "{{ nix_sidecar_docker_host_windows }}"
+    use_ssh_client: true
+    path: "{{ nix_sidecar_scanner_source }}"
+    container_path: "/nix-sidecar/nix-vulnix-scan.sh"
+    mode: "0755"
+    mode_parse: modern
+  delegate_to: localhost
+  tags: ["deploy", "scanner"]
 
 - name: Wait for nix-sidecar health
   ansible.builtin.command: "docker inspect --format '{% raw %}{{.State.Health.Status}}{% endraw %}' {{ nix_sidecar_container_name }}"
@@ -110,7 +128,12 @@
 
 - name: Run initial active vulnix scan when explicitly requested
   ansible.builtin.command: >-
-    docker exec {{ nix_sidecar_container_name }}
+    docker exec
+    -e NIX_VULNIX_HOSTNAME={{ nix_sidecar_scan_instance }}
+    -e NIX_VULNIX_PUSHGATEWAY_URL={{ nix_sidecar_pushgateway_url if nix_sidecar_pushgateway_enabled | bool else '' }}
+    -e NIX_VULNIX_PUSHGATEWAY_JOB={{ nix_sidecar_pushgateway_job }}
+    -e NIX_VULNIX_PUSHGATEWAY_TIMEOUT={{ nix_sidecar_pushgateway_timeout }}
+    {{ nix_sidecar_container_name }}
     /nix-sidecar/nix-vulnix-scan.sh active
   environment:
     DOCKER_HOST: "{{ nix_sidecar_docker_host_windows }}"
@@ -120,6 +143,69 @@
   when: nix_sidecar_run_initial_scan | bool
   tags: ["deploy", "scan", "initial"]
 
+
+- name: Query existing sidecar scan metric groups in Pushgateway
+  ansible.builtin.uri:
+    url: "{{ nix_sidecar_pushgateway_base_url }}/api/v1/metrics"
+    method: GET
+    return_content: true
+    timeout: "{{ nix_sidecar_pushgateway_timeout | int }}"
+  delegate_to: localhost
+  register: nix_sidecar_pushgateway_metrics
+  failed_when: false
+  when:
+    - nix_sidecar_pushgateway_enabled | bool
+    - nix_sidecar_pushgateway_seed_on_deploy | bool
+  tags: ["deploy", "monitoring", "pushgateway"]
+
+- name: Warn when Pushgateway cannot be inspected for sidecar scan seeding
+  ansible.builtin.debug:
+    msg: >-
+      Pushgateway at {{ nix_sidecar_pushgateway_base_url }} is not reachable
+      from the control machine (status {{ nix_sidecar_pushgateway_metrics.status | default('connection-error') }}).
+      Sidecar scan pushes will retry after every scheduled scan; deploy or
+      repair the monitoring stack to activate vulnix scan observability.
+  when:
+    - nix_sidecar_pushgateway_enabled | bool
+    - nix_sidecar_pushgateway_seed_on_deploy | bool
+    - nix_sidecar_pushgateway_metrics.status | default(0) | int != 200
+  tags: ["deploy", "monitoring", "pushgateway"]
+
+- name: Seed missing sidecar scan dead-man metric groups
+  ansible.builtin.uri:
+    url: "{{ nix_sidecar_pushgateway_base_url }}/metrics/job/{{ nix_sidecar_pushgateway_job }}/instance/{{ nix_sidecar_scan_instance | urlencode }}/mode/{{ scan_mode | urlencode }}"
+    method: POST
+    body_format: raw
+    body: |
+      # HELP nix_vulnix_scan_expected Expected vulnix scan series for dead-man detection.
+      # TYPE nix_vulnix_scan_expected gauge
+      nix_vulnix_scan_expected 1
+      # HELP nix_vulnix_scan_last_run_timestamp_seconds Unix timestamp of the most recent vulnix scan completion.
+      # TYPE nix_vulnix_scan_last_run_timestamp_seconds gauge
+      nix_vulnix_scan_last_run_timestamp_seconds 0
+    headers:
+      Content-Type: "text/plain; version=0.0.4; charset=utf-8"
+    status_code: [200, 202]
+    timeout: "{{ nix_sidecar_pushgateway_timeout | int }}"
+  delegate_to: localhost
+  loop:
+    - active
+    - deep
+  loop_control:
+    loop_var: scan_mode
+    label: "{{ scan_mode }}"
+  when:
+    - nix_sidecar_pushgateway_enabled | bool
+    - nix_sidecar_pushgateway_seed_on_deploy | bool
+    - nix_sidecar_pushgateway_metrics.status | default(0) | int == 200
+    - >-
+      (nix_sidecar_pushgateway_metrics.json.data | default([])
+       | selectattr('labels.job', 'equalto', nix_sidecar_pushgateway_job)
+       | selectattr('labels.instance', 'equalto', nix_sidecar_scan_instance)
+       | selectattr('labels.mode', 'equalto', scan_mode)
+       | list | length) == 0
+  tags: ["deploy", "monitoring", "pushgateway"]
+
 - name: Report nix-sidecar deployment status
   ansible.builtin.debug:
     msg: |
@@ -128,5 +214,7 @@
         - Image: {{ nix_sidecar_image_name }}:{{ nix_sidecar_image_tag }}
         - Report share: {{ nix_sidecar_vulnix_volume }} mounted at {{ nix_sidecar_vulnix_container_dir }}
         - Active scan: daily 06:15 UTC; deep scan: weekly Sunday 07:15 UTC
+        - Scan metrics instance: {{ nix_sidecar_scan_instance }}
+        - Pushgateway: {{ nix_sidecar_pushgateway_base_url if nix_sidecar_pushgateway_enabled | bool else 'disabled' }}
         - Scanner: {{ nix_sidecar_vulnix_version.stdout_lines | default(['unknown']) | join(' ') }}
   tags: ["always", "info"]

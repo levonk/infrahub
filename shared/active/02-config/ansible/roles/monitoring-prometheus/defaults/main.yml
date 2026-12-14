@@ -76,6 +76,22 @@ monitoring_prometheus_retention_time: "30d"
 monitoring_prometheus_retention_size: "10GB"
 
 # ---------------------------------------------------------------------------
+# Nix vulnix batch-scan alert thresholds
+# Active scans are scheduled daily with up to 15 minutes of random delay; the
+# dead-man threshold is 30 hours. Deep scans are scheduled weekly; the dead-man
+# threshold is 8 days. The large-jump rule is informational only and compares
+# scan-to-scan deltas emitted by the scanner, then suppresses itself after one
+# hour so Pushgateway persistence does not create a stale noisy signal.
+# ---------------------------------------------------------------------------
+monitoring_vulnix_scan_job_name: "nix-vulnix-scan"
+monitoring_vulnix_active_stale_seconds: 108000  # project-lint: disable=magic-int  30 hours in seconds
+monitoring_vulnix_deep_stale_seconds: 691200  # project-lint: disable=magic-int  8 days in seconds
+monitoring_vulnix_scan_failed_for: "5m"
+monitoring_vulnix_scan_degraded_for: "10m"
+monitoring_vulnix_jump_window_seconds: 3600  # project-lint: disable=magic-int  1 hour in seconds
+monitoring_vulnix_jump_delta_threshold: 100  # project-lint: disable=magic-int  large informational jump
+
+# ---------------------------------------------------------------------------
 # Healthcheck (Docker duration strings — require unit suffix)
 # ---------------------------------------------------------------------------
 monitoring_prometheus_healthcheck_interval: "{{ infra_healthcheck_interval }}"

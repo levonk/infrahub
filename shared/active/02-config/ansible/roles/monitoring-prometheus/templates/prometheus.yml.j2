@@ -155,6 +155,32 @@ scrape_configs:
           stage: 'host'
           service: 'node-exporter'
 
+  # Pushgateway is the batch-job metrics collection point. honor_labels is
+  # required: scanners push their own job/instance/mode grouping labels, and
+  # those labels identify which fleet scan is stale, failed, or degraded.
+  - job_name: 'pushgateway'
+    metrics_path: '/metrics'
+    honor_labels: true
+    metric_relabel_configs:
+      # Target-level pipeline labels classify Pushgateway itself. Reclassify
+      # only the batch scan series so Grafana/rule evaluation can distinguish
+      # scan health from the health of the monitoring transport that carried it.
+      - source_labels: [__name__]
+        regex: 'nix_vulnix_scan_.*'
+        target_label: service
+        replacement: 'vulnix-scan'
+      - source_labels: [__name__]
+        regex: 'nix_vulnix_scan_.*'
+        target_label: stage
+        replacement: 'security-scan'
+    static_configs:
+      - targets:
+          - '{{ infra_hostname_monitoring_pushgateway }}:{{ infra_port_monitoring_pushgateway_container }}'
+        labels:
+          pipeline: 'infra'
+          stage: 'monitoring'
+          service: 'pushgateway'
+
   - job_name: 'loki'
     metrics_path: '/metrics'
     static_configs:

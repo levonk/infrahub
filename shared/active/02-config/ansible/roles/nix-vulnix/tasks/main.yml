@@ -13,7 +13,8 @@
       - nix_vulnix_script is defined
       - nix_vulnix_package_ref is defined
       - nix_vulnix_scan_modes | length == 2
-    fail_msg: "Missing required nix-vulnix variables."
+      - not nix_vulnix_pushgateway_enabled | bool or nix_vulnix_pushgateway_url | length > 0
+    fail_msg: "Missing required nix-vulnix variables or Pushgateway endpoint configuration."
     success_msg: "nix-vulnix variables are defined."
   tags: ["always", "validate"]
 
@@ -144,6 +145,9 @@
     NIX_VULNIX_WHITELIST: "{{ nix_vulnix_whitelist_file }}"
     NIX_VULNIX_RETENTION_DAYS: "{{ nix_vulnix_retention_days }}"
     NIX_VULNIX_TEXTFILE_DIR: "{{ nix_vulnix_textfile_dir }}"
+    NIX_VULNIX_PUSHGATEWAY_URL: "{{ nix_vulnix_pushgateway_url if nix_vulnix_pushgateway_enabled | bool else '' }}"
+    NIX_VULNIX_PUSHGATEWAY_JOB: "{{ nix_vulnix_pushgateway_job }}"
+    NIX_VULNIX_PUSHGATEWAY_TIMEOUT: "{{ nix_vulnix_pushgateway_timeout }}"
     NIX_VULNIX_HOSTNAME: "{{ inventory_hostname }}"
     XDG_CACHE_HOME: "{{ nix_vulnix_cache_dir }}/xdg"
   become: true
@@ -151,6 +155,65 @@
   changed_when: true
   when: nix_vulnix_run_initial_scan | bool
   tags: ["deploy", "scan", "initial"]
+
+
+- name: Query existing vulnix scan metric groups in Pushgateway
+  ansible.builtin.uri:
+    url: "{{ nix_vulnix_pushgateway_base_url }}/api/v1/metrics"
+    method: GET
+    return_content: true
+    timeout: "{{ nix_vulnix_pushgateway_timeout | int }}"
+  register: nix_vulnix_pushgateway_metrics
+  failed_when: false
+  when:
+    - nix_vulnix_pushgateway_enabled | bool
+    - nix_vulnix_pushgateway_seed_on_deploy | bool
+  tags: ["deploy", "monitoring", "pushgateway"]
+
+- name: Warn when Pushgateway cannot be inspected for scan metric seeding
+  ansible.builtin.debug:
+    msg: >-
+      Pushgateway at {{ nix_vulnix_pushgateway_base_url }} is not reachable
+      from {{ inventory_hostname }} (status {{ nix_vulnix_pushgateway_metrics.status | default('connection-error') }}).
+      Scan pushes will retry after every scheduled scan; deploy or repair the
+      monitoring stack to activate vulnix scan observability.
+  when:
+    - nix_vulnix_pushgateway_enabled | bool
+    - nix_vulnix_pushgateway_seed_on_deploy | bool
+    - nix_vulnix_pushgateway_metrics.status | default(0) | int != 200
+  tags: ["deploy", "monitoring", "pushgateway"]
+
+- name: Seed missing vulnix scan dead-man metric groups
+  ansible.builtin.uri:
+    url: "{{ nix_vulnix_pushgateway_base_url }}/metrics/job/{{ nix_vulnix_pushgateway_job }}/instance/{{ inventory_hostname | urlencode }}/mode/{{ scan_mode | urlencode }}"
+    method: POST
+    body_format: raw
+    body: |
+      # HELP nix_vulnix_scan_expected Expected vulnix scan series for dead-man detection.
+      # TYPE nix_vulnix_scan_expected gauge
+      nix_vulnix_scan_expected 1
+      # HELP nix_vulnix_scan_last_run_timestamp_seconds Unix timestamp of the most recent vulnix scan completion.
+      # TYPE nix_vulnix_scan_last_run_timestamp_seconds gauge
+      nix_vulnix_scan_last_run_timestamp_seconds 0
+    headers:
+      Content-Type: "text/plain; version=0.0.4; charset=utf-8"
+    status_code: [200, 202]
+    timeout: "{{ nix_vulnix_pushgateway_timeout | int }}"
+  loop: "{{ nix_vulnix_scan_modes }}"
+  loop_control:
+    loop_var: scan_mode
+    label: "{{ scan_mode }}"
+  when:
+    - nix_vulnix_pushgateway_enabled | bool
+    - nix_vulnix_pushgateway_seed_on_deploy | bool
+    - nix_vulnix_pushgateway_metrics.status | default(0) | int == 200
+    - >-
+      (nix_vulnix_pushgateway_metrics.json.data | default([])
+       | selectattr('labels.job', 'equalto', nix_vulnix_pushgateway_job)
+       | selectattr('labels.instance', 'equalto', inventory_hostname)
+       | selectattr('labels.mode', 'equalto', scan_mode)
+       | list | length) == 0
+  tags: ["deploy", "monitoring", "pushgateway"]
 
 - name: Report nix-vulnix deployment status
   ansible.builtin.debug:

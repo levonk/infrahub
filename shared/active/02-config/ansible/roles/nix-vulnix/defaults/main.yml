@@ -61,6 +61,25 @@ nix_vulnix_artifact_names:
 
 nix_vulnix_retention_days: "30"
 nix_vulnix_textfile_dir: "{{ infra_storage_monitoring_node_exporter_textfile_dir | default('/var/lib/node_exporter/textfile') }}"
+
+# Push scan batch metrics to the monitoring stack's Pushgateway over Tailscale.
+# This is the fleet-wide observability path; node_exporter textfiles remain a
+# host-local compatibility signal and are not required on scanner hosts.
+nix_vulnix_pushgateway_enabled: true
+nix_vulnix_pushgateway_scheme: "http"
+nix_vulnix_pushgateway_host: "{{ infra_tailscale_ip_cloud_server | default('') }}"
+nix_vulnix_pushgateway_port: "{{ infra_port_monitoring_pushgateway_host | default('') }}"
+nix_vulnix_pushgateway_url: >-
+  {{ nix_vulnix_pushgateway_scheme ~ '://' ~ nix_vulnix_pushgateway_host ~ ':' ~ nix_vulnix_pushgateway_port
+     if nix_vulnix_pushgateway_host | length > 0 and nix_vulnix_pushgateway_port | length > 0
+     else '' }}
+nix_vulnix_pushgateway_base_url: "{{ nix_vulnix_pushgateway_url | regex_replace('/+$', '') }}"
+nix_vulnix_pushgateway_job: "nix-vulnix-scan"
+nix_vulnix_pushgateway_timeout: "10"
+# Seed an expected+timestamp-zero grouping only when no grouping exists. This
+# makes a host that never scans alert as stale without overwriting real scan
+# timestamps on redeployment.
+nix_vulnix_pushgateway_seed_on_deploy: true
 nix_vulnix_owner: "root"
 nix_vulnix_group: "{{ 'wheel' if ansible_facts['system'] | default('') == 'Darwin' else 'root' }}"
 nix_vulnix_launchd_label_prefix: "com.infrahub.nix-vulnix"

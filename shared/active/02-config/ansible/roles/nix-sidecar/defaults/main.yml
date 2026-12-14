@@ -35,6 +35,24 @@ nix_sidecar_log_max_size: "{{ infra_log_max_size | default('10m') }}"
 nix_sidecar_log_max_file: "{{ infra_log_max_file | default('5') }}"
 nix_sidecar_health_retries: "{{ infra_retry_extended | default('30') }}"
 nix_sidecar_health_delay: "{{ infra_delay_long | default('10') }}"
+
+# Push scan batch metrics to the monitoring stack's Pushgateway over Tailscale.
+# The sidecar scans the shared container Nix store, so its instance label is
+# distinct from the Windows host's own hostname.
+nix_sidecar_scan_instance: "{{ inventory_hostname }}-nix-sidecar"
+nix_sidecar_pushgateway_enabled: true
+nix_sidecar_pushgateway_scheme: "http"
+nix_sidecar_pushgateway_host: "{{ infra_tailscale_ip_cloud_server | default('') }}"
+nix_sidecar_pushgateway_port: "{{ infra_port_monitoring_pushgateway_host | default('') }}"
+nix_sidecar_pushgateway_url: >-
+  {{ nix_sidecar_pushgateway_scheme ~ '://' ~ nix_sidecar_pushgateway_host ~ ':' ~ nix_sidecar_pushgateway_port
+     if nix_sidecar_pushgateway_host | length > 0 and nix_sidecar_pushgateway_port | length > 0
+     else '' }}
+nix_sidecar_pushgateway_base_url: "{{ nix_sidecar_pushgateway_url | regex_replace('/+$', '') }}"
+nix_sidecar_pushgateway_job: "nix-vulnix-scan"
+nix_sidecar_pushgateway_timeout: "10"
+nix_sidecar_pushgateway_seed_on_deploy: true
+nix_sidecar_scanner_source: "{{ role_path }}/../../../../03-container/services/base/nix-sidecar/assets/static/nix-sidecar/nix-vulnix-scan.sh"
 # First deployment normally relies on the daily schedule. Enable this during
 # controlled rollout to prove scan artifact production immediately; the first
 # scan can take several minutes while the NVD cache is initialized.
