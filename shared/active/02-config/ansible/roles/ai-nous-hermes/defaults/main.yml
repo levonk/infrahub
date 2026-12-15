@@ -1,0 +1,67 @@
+---
+# Nous Hermes Agent user-level installation.
+#
+# This role is intentionally disabled unless a host opts in. That makes the
+# deployment playbook safe to run against the whole macOS inventory while only
+# converging hosts explicitly marked ready for Hermes.
+nous_hermes_enabled: false
+# Read-only validation mode used by validate-nous-hermes.yml. In this mode the
+# role performs its input/path checks and post-install verification but skips
+# every install, provisioning, and configuration write task.
+nous_hermes_validate_only: false
+
+# The desktop/agent user that owns the installation. On macOS this should be
+# the GUI/daily-use account (for levonk normally macos_gui_user), not the
+# headless Ansible admin account.
+nous_hermes_user: "{{ macos_gui_user | default(ansible_user | default('')) }}"
+# Optional override. Empty means <nous_hermes_macos_users_dir>/<user> on macOS.
+nous_hermes_user_home: ""
+nous_hermes_macos_users_dir: "/Users"
+
+# Pinned upstream stable release. The installer is fetched from this exact
+# commit and is independently SHA256-verified before execution.
+nous_hermes_version: "v1.0.3"  # project-lint: disable=magic-dotted  upstream release identifier, not an operational value
+nous_hermes_commit: "0d1146454c1f98757ec420f14ab480c29dc8367e"
+nous_hermes_installer_sha256: "834210f073bf44b46d7831cb909287a5582de9dcad322c76e8fd7a70339faa39"
+nous_hermes_channel: "stable"
+# Matches cli-config.yaml.example at nous_hermes_commit.
+nous_hermes_config_version: 58  # project-lint: disable=magic-int  upstream config schema version, not an operational value
+
+# Install-time feature selection. Browser automation is useful to Hermes and
+# is installed by default; computer-use and the background gateway service are
+# higher-impact and therefore opt-in.
+nous_hermes_skip_browser: false
+nous_hermes_skip_computer_use: true
+nous_hermes_install_gateway_service: false
+nous_hermes_include_desktop: false
+nous_hermes_force_reinstall: false
+nous_hermes_install_timeout: 3600  # project-lint: disable=magic-int  first install can include large browser/runtime downloads
+nous_hermes_install_poll_interval: 30  # project-lint: disable=magic-int  async installer progress polling interval in seconds
+
+# OpenAI-compatible model endpoint. The deployment playbook loads the shared
+# and client infrastructure domain catalogs before the role, so this normally
+# resolves to https://<LiteLLM API domain>/v1 without hardcoding a client domain.
+nous_hermes_model_default: "auto"
+nous_hermes_model_provider: "custom"
+nous_hermes_model_base_url: "{{ 'https://' + infra_domain_ai_litellm_api + '/v1' if infra_domain_ai_litellm_api is defined else '' }}"
+nous_hermes_model_key_env: "HERMES_MODEL_API_KEY"
+
+# Per-host LiteLLM virtual key material. The secret value belongs in the
+# client vault and is normally bound in client host_vars to a host-specific
+# vault variable such as vault_nous_hermes_litellm_api_key_<hostname>.
+nous_hermes_litellm_api_key: ""
+nous_hermes_litellm_master_key: "{{ vault_litellm_master_key | default('') }}"
+nous_hermes_litellm_provision_key: true
+nous_hermes_litellm_admin_base_url: "{{ nous_hermes_model_base_url | regex_replace('/+$', '') | regex_replace('/v1$', '') }}"
+nous_hermes_litellm_validate_certs: true
+nous_hermes_litellm_api_timeout: 30  # project-lint: disable=magic-int  HTTP timeout in seconds
+nous_hermes_litellm_http_not_found: 404
+nous_hermes_litellm_models:
+  - auto
+# Conservative per-host monthly budget cap. Override per client/host when a
+# different operating allowance is desired.
+nous_hermes_litellm_max_budget: 50  # project-lint: disable=magic-int  default monthly USD budget cap
+nous_hermes_litellm_budget_duration: "1mo"
+
+# Read-only post-install endpoint verification.
+nous_hermes_verify_endpoint: true
