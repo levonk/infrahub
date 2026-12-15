@@ -12,13 +12,23 @@ artifact_registry_host_port: "{{ infra_port_registry_host }}"
 artifact_registry_container_port: "{{ infra_port_registry_container }}"
 
 # Empty bind IP preserves the historical behavior of publishing on all host
-# interfaces. LAN deployments should set a tailnet IP in client inventory so
-# the plain-HTTP API is not exposed on untrusted physical interfaces.
+# interfaces. Linux LAN deployments may bind a tailnet IP; Docker Desktop on
+# Windows cannot be assumed to support per-interface published-port binding, so
+# the LAN registry publishes broadly there while clients still use the stable
+# tailnet endpoint.
 artifact_registry_bind_ip: ""
 
 # Optional host:port endpoint operators should use. Empty means derive it
 # from the effective health-check host and host port.
 artifact_registry_endpoint: ""
+
+# Container modules normally execute on the inventory host against its local
+# Docker socket. Windows Docker Desktop deployments override these values so
+# the modules execute on the controller and connect to Docker over the same
+# SSH endpoint used by the other Windows container roles.
+artifact_registry_delegate_to: "{{ inventory_hostname }}"
+artifact_registry_docker_host: "unix:///var/run/docker.sock"
+artifact_registry_use_ssh_client: false
 
 artifact_registry_delete_enabled: true
 artifact_registry_restart_policy: "unless-stopped"

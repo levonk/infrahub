@@ -1,17 +1,22 @@
 # artifact-registry
 
 Deploys a [Docker distribution registry](https://github.com/distribution/distribution)
-on a Linux Docker host with `community.docker` modules.
+on a Linux Docker host or Windows Docker Desktop with `community.docker` modules.
+Windows Docker Desktop execution is delegated to the controller and connects to
+the daemon over the inventory SSH Docker endpoint.
 
 The role is intentionally deployment-location agnostic:
 
 - `deploy-local-registry.yml` uses it for the canonical cloud registry.
 - `deploy-lan-registry.yml` uses it for a LAN-local satellite registry.
 
-Client inventory controls the bind address and advertised endpoint. LAN
-deployments should bind the registry to the host's tailnet IP; Tailscale then
-uses the direct LAN path between neighboring hosts while keeping the plain
-HTTP registry API off physical network interfaces.
+Client inventory controls the bind address and advertised endpoint. Linux LAN
+deployments may bind the registry to the host's tailnet IP. Windows Docker
+Desktop deployments normally leave the bind empty because per-interface port
+forwarding is not portable there; clients still use the stable tailnet endpoint
+and Tailscale normally uses the direct LAN path between neighboring hosts.
+Only hosts approved for transient-path storage services may run a LAN registry
+(see the owner placement rule in the repository-root `AGENTS.md`).
 
 ## Important variables
 
@@ -24,6 +29,9 @@ HTTP registry API off physical network interfaces.
 | `artifact_registry_container_port` | `{{ infra_port_registry_container }}` | Container port |
 | `artifact_registry_bind_ip` | `""` | Optional host bind IP; empty publishes on all interfaces |
 | `artifact_registry_endpoint` | `""` | Optional advertised `host:port` endpoint |
+| `artifact_registry_delegate_to` | `{{ inventory_hostname }}` | Where container modules execute |
+| `artifact_registry_docker_host` | `unix:///var/run/docker.sock` | Docker API endpoint used by the modules |
+| `artifact_registry_use_ssh_client` | `false` | Use system SSH for SSH Docker endpoints |
 
 
 ## Monitoring
@@ -38,4 +46,7 @@ Prometheus metrics endpoint in this deployment, so `metrics_path` is null.
 
 The plain-HTTP registry must only be exposed on trusted tailnet/LAN paths.
 Docker clients still need the endpoint in their daemon `insecure-registries`
-configuration unless they pull through localhost.
+configuration unless they pull through localhost. On Windows Docker Desktop a
+broad publish can also expose the API on the physical LAN; that is acceptable
+only for a trusted LAN service and must be reconsidered before storing secret
+material in image layers.

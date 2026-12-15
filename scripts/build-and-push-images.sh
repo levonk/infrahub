@@ -13,7 +13,7 @@
 #   scripts/build-and-push-images.sh --check headroom  # exit 0 if up-to-date, 1 if stale/missing
 #   FORCE_REBUILD=1 scripts/build-and-push-images.sh headroom  # force rebuild one
 #   PLATFORMS=linux/amd64 scripts/build-and-push-images.sh localnet-p2p-freenet  # override platforms
-#   LAN_REGISTRY=100.120.164.114:5000 scripts/build-and-push-images.sh localnet-base-nix-sidecar
+#   LAN_REGISTRY=100.81.103.34:5000 scripts/build-and-push-images.sh localnet-base-nix-sidecar
 #       # also push the same build manifest to the LAN satellite registry (default)
 #   MIRROR_REGISTRIES=off scripts/build-and-push-images.sh headroom  # disable mirror pushes
 #   MIRROR_REQUIRED=1 scripts/build-and-push-images.sh headroom      # fail if a mirror is unreachable
@@ -45,7 +45,7 @@
 set -euo pipefail
 
 REGISTRY="${REGISTRY:-100.90.22.85:5000}"
-LAN_REGISTRY="${LAN_REGISTRY-100.120.164.114:5000}"
+LAN_REGISTRY="${LAN_REGISTRY-100.81.103.34:5000}"
 MIRROR_REGISTRIES="${MIRROR_REGISTRIES-$LAN_REGISTRY}"
 MIRROR_REQUIRED="${MIRROR_REQUIRED:-0}"
 case "${MIRROR_REGISTRIES}" in
