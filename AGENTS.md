@@ -268,6 +268,25 @@ All cloud server deployments must include a final security audit playbook (`fina
 - Update images regularly to include security patches
 - Pin to specific tags for production, not just `latest`
 
+### Transient-Path Storage Service Placement (Owner Rule)
+
+**Owner rule:** `lzkmm2026` and `kckinai` must never host transient-path local
+network services — Docker registries, pull-through caches, package/binary
+caches, artifact mirrors, build caches, or similar high-churn storage roles.
+More generally, do not place those services on any machine whose storage is
+onboard, integrated, or not easily replaceable, including flash/digital disk.
+Only hosts with spinning, easily replaceable disks are acceptable. On the
+current levonk LAN, `dtop202311` is the only approved host for this class of
+service. Very old end-of-life machines with spinning disks may be exceptions
+only with explicit owner approval.
+
+This rule governs **hosting** transient-path services, not consuming them:
+`kckinai`, Macs, and other flash-disk machines may still pull from registries
+or caches hosted on approved storage. Before assigning inventory groups such
+as `lan_registry_hosts` or designing a new cache/mirror, verify the target's
+disk replacement class instead of choosing a host only because it is fast,
+always-on, or has large free capacity.
+
 ## IP and Port Configuration Rules
 
 ### CRITICAL: All IP Addresses and Ports Must Be Variables

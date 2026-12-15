@@ -2,31 +2,36 @@
 # Deploy LAN-Local Docker Registry
 # Location: shared/active/02-config/ansible/playbooks/deploy-lan-registry.yml
 #
-# Deploys a satellite Docker registry on an always-on LAN host. LAN Docker
-# consumers pull locally-built fleet images from this registry instead of
-# crossing a relayed or slow tailnet path to the canonical cloud registry.
+# Deploys a satellite Docker registry on the approved LAN storage host. LAN
+# Docker consumers pull locally-built fleet images from this registry instead
+# of crossing a relayed or slow tailnet path to the canonical cloud registry.
 #
 # The target inventory group is `lan_registry_hosts`. Client inventory should:
-#   - place the selected Linux Docker host in that group
-#   - set artifact_registry_bind_ip to the host's tailnet IP
+#   - place only replaceable/spinning-disk hosts approved for transient-path
+#     storage services in that group (currently dtop202311 for levonk)
 #   - set artifact_registry_endpoint to the advertised host:port endpoint
+#   - optionally set artifact_registry_bind_ip on Linux hosts that support
+#     per-interface Docker publishing; Windows Docker Desktop uses the default
+#     broad publish because per-interface forwarding is not portable there
+#
+# Windows Docker Desktop prerequisite: bootstrap-windows-docker-host.yml owns
+# the interactive user's insecure-registries daemon.json configuration. The
+# registry container itself is pulled from Docker Hub and does not depend on
+# that configuration.
 #
 # Usage:
-#   ansible-playbook -i levonk/active/02-config/ansible/inventories/localnet.yml \
+#   ansible-playbook -i levonk/active/02-config/ansible/inventories/windows-docker.yml \
 #     shared/active/02-config/ansible/playbooks/deploy-lan-registry.yml \
 #     --vault-password-file ~/.ansible/vault_password
 
 - name: "Deploy LAN-local Docker Registry"
   hosts: lan_registry_hosts
-  become: true
-  gather_facts: true
+  become: false
+  # dtop202311 has no usable Python. Fact gathering would dispatch the dead
+  # interpreter path and hang or fail. Every Docker task is delegated.
+  gather_facts: false
 
   pre_tasks:
-    - name: "Gather ansible_facts"
-      ansible.builtin.setup:
-        gather_subset: ["all"]
-      tags: ["always"]
-
     - name: "Load shared infrastructure port, storage, and timing defaults"
       ansible.builtin.include_vars:
         file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
@@ -51,28 +56,35 @@
           - infra_port_registry_container is defined
           - infra_storage_registry_volume is defined
           - infra_registry is defined
-          - artifact_registry_bind_ip is defined
-          - artifact_registry_bind_ip | length > 0
           - artifact_registry_endpoint is defined
           - artifact_registry_endpoint | length > 0
-          - ansible_facts['default_ipv4']['address'] is defined
+          - ansible_host is defined
+          - ansible_user is defined
         fail_msg: >-
           Missing LAN registry variables. Put the target in lan_registry_hosts
-          and set artifact_registry_bind_ip plus artifact_registry_endpoint in
-          client inventory group_vars.
+          and set artifact_registry_endpoint in client inventory group_vars.
         success_msg: "LAN registry variables OK."
       tags: ["always", "validate"]
 
   roles:
-    # The registry host is also a potential consumer of fleet images. Configure
+    # Linux registry hosts are also potential consumers of fleet images. Configure
     # dockerd for both the LAN and canonical HTTP endpoints without imposing the
-    # broader docker-engine daemon policy on this pre-existing host.
+    # broader docker-engine daemon policy on a pre-existing host. Windows Docker
+    # Desktop daemon.json is owned by bootstrap-windows-docker-host.yml instead.
     - role: docker-insecure-registry
+      become: true
       vars:
         docker_insecure_registry_endpoints:
           - "{{ artifact_registry_endpoint }}"
           - "{{ infra_registry }}"
+      # Inventory sets ansible_shell_type before facts exist. Windows Docker
+      # Desktop daemon.json is owned by bootstrap-windows-docker-host.yml.
+      when: ansible_shell_type | default('') != 'powershell'
       tags: ["configure", "registry"]
 
     - role: artifact-registry
+      vars:
+        artifact_registry_delegate_to: "localhost"
+        artifact_registry_docker_host: "ssh://{{ ansible_user }}@{{ ansible_host }}"
+        artifact_registry_use_ssh_client: true
       tags: ["deploy", "registry"]

@@ -1,5 +1,6 @@
 ---
-# Deploy a Docker distribution registry on a Linux Docker host.
+# Deploy a Docker distribution registry on a Linux Docker host or, when the
+# play delegates to localhost, on Windows Docker Desktop over SSH.
 
 - name: Validate artifact-registry variables
   ansible.builtin.assert:
@@ -22,13 +23,33 @@
     success_msg: "artifact-registry variables are defined."
   tags: ["always", "validate"]
 
-- name: Compute registry publish and health-check settings
+- name: Compute registry publish settings
   ansible.builtin.set_fact:
     artifact_registry_publish_spec: >-
       {{ (artifact_registry_bind_ip | default('') | length > 0) | ternary(artifact_registry_bind_ip ~ ':', '') ~
          artifact_registry_host_port ~ ':' ~ artifact_registry_container_port ~ '/tcp' }}
-    artifact_registry_health_host: >-
-      {{ (artifact_registry_bind_ip | default('') | length > 0) | ternary(artifact_registry_bind_ip, ansible_facts['default_ipv4']['address']) }}
+  tags: ["always", "validate"]
+
+- name: Use explicit bind IP as health-check host when present
+  ansible.builtin.set_fact:
+    artifact_registry_health_host: "{{ artifact_registry_bind_ip | trim }}"
+  when: artifact_registry_bind_ip | default('') | length > 0
+  tags: ["always", "validate"]
+
+- name: Use advertised endpoint host as health-check host when present
+  ansible.builtin.set_fact:
+    artifact_registry_health_host: "{{ artifact_registry_endpoint.split(':') | first }}"
+  when:
+    - artifact_registry_bind_ip | default('') | length == 0
+    - artifact_registry_endpoint | default('') | length > 0
+  tags: ["always", "validate"]
+
+- name: Use inventory connection host as health-check fallback
+  ansible.builtin.set_fact:
+    artifact_registry_health_host: "{{ ansible_host }}"
+  when:
+    - artifact_registry_bind_ip | default('') | length == 0
+    - artifact_registry_endpoint | default('') | length == 0
   tags: ["always", "validate"]
 
 - name: Compute registry advertised endpoint
@@ -42,6 +63,9 @@
   community.docker.docker_volume:
     name: "{{ artifact_registry_volume }}"
     state: present
+    docker_host: "{{ artifact_registry_docker_host }}"
+    use_ssh_client: "{{ artifact_registry_use_ssh_client | bool }}"
+  delegate_to: "{{ artifact_registry_delegate_to }}"
   tags: ["deploy", "volume"]
 
 - name: Deploy artifact registry container
@@ -50,6 +74,8 @@
     image: "{{ artifact_registry_image_name }}:{{ artifact_registry_image_tag }}"
     state: started
     restart_policy: "{{ artifact_registry_restart_policy }}"
+    docker_host: "{{ artifact_registry_docker_host }}"
+    use_ssh_client: "{{ artifact_registry_use_ssh_client | bool }}"
     published_ports:
       - "{{ artifact_registry_publish_spec | trim }}"
     volumes:
@@ -68,6 +94,7 @@
       timeout: "{{ artifact_registry_healthcheck_timeout }}"
       retries: "{{ artifact_registry_healthcheck_retries }}"
       start_period: "{{ artifact_registry_healthcheck_start_period }}"
+  delegate_to: "{{ artifact_registry_delegate_to }}"
   tags: ["deploy", "container"]
 
 - name: Wait for artifact registry API
@@ -75,6 +102,7 @@
     url: "http://{{ artifact_registry_health_host | trim }}:{{ artifact_registry_host_port }}/v2/"
     status_code: "{{ artifact_registry_expected_status }}"
     timeout: "{{ infra_timeout_short | default(10) }}"
+  delegate_to: "{{ artifact_registry_delegate_to }}"
   register: artifact_registry_api_check
   retries: "{{ artifact_registry_ready_retries | int }}"
   delay: "{{ artifact_registry_ready_delay | int }}"

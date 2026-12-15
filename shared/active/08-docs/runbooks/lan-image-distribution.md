@@ -4,39 +4,56 @@
 > of pulling them through the relayed tailnet path to the OCI registry.
 >
 > **Canonical registry**: `oci-cloud-server` (`100.90.22.85:5000`)
-> **LAN satellite registry**: `kckinai` (`100.120.164.114:5000`)
+> **LAN satellite registry**: `dtop202311` (`100.81.103.34:5000`)
 
 ## Design
 
 The fleet keeps the existing OCI registry as the canonical image store and adds
-a real Docker distribution registry on `kckinai` as a LAN satellite. This is an
-explicit two-registry design, not a dockerd `registry-mirrors` configuration:
+a real Docker distribution registry on `dtop202311` as a LAN satellite. This is
+an explicit two-registry design, not a dockerd `registry-mirrors` configuration:
 Docker mirrors apply only to Docker Hub image references and do not transparently
 intercept private-registry-qualified references such as
 `100.90.22.85:5000/localnet-base-nix-sidecar:latest`.
 
-`kckinai` is the best available LAN registry host because read-only inspection
-showed that:
+### Storage placement rule
 
-- Docker is installed and active.
-- Port `5000` is unused and the root filesystem has ample free space.
-- It is server-like in normal operation (no signed-in graphical desktop is
-  required) and had multi-day uptime when selected.
-- `tailscale ping` from `kckinai` to `dtop202311` uses the direct
-  `192.168.12.x` path, not a DERP relay.
-- Its tailnet IP (`100.120.164.114`) is stable even though its physical LAN
-  addresses are DHCP-assigned.
+The owner's placement rule is authoritative: `lzkmm2026` and `kckinai` must
+never host transient-path local network services such as registries, mirrors,
+or caches. Machines with onboard, integrated, or otherwise not easily
+replaceable storage — including flash/digital disk — are excluded; only hosts
+with spinning, replaceable disks are acceptable. On the current levonk LAN,
+`dtop202311` is the only approved host. Very old end-of-life machines with
+spinning disks may be exceptions only with explicit owner approval.
 
-Other candidates are less suitable: the QNAP is not on the `192.168.12.x`
-segment and its QTS container runtime is not managed through the normal
-`community.docker` path; `minime01` is a low-resource armv7 host and has been
-offline; the MacBooks are not always-on infrastructure; the Mac mini is a
-workstation/container-runtime host rather than the primary Linux server.
+That rule overrides the normal instinct to choose the most server-like or
+always-on Linux machine. `kckinai` may consume the registry, but it must not
+host it. `dtop202311` is always on, is the primary Windows Docker consumer, is
+on the same fast `192.168.12.x` LAN as the macOS Docker consumers, and already
+hosts high-churn infrastructure storage on the approved disk.
 
-The LAN registry container binds only to kckinai's tailnet IP. The registry
-API remains plain HTTP, but it is not listening on the physical LAN interfaces;
-Tailscale provides encryption and then uses the direct LAN datapath between
-nearby peers.
+### Windows Docker Desktop networking
+
+Docker Desktop's host port forwarding does not make per-interface publishing as
+portable as native Linux dockerd publishing. The registry therefore uses
+Docker Desktop's normal broad container port publish. Clients still use the
+stable tailnet endpoint (`100.81.103.34:5000`); Tailscale encrypts that traffic
+and normally negotiates the direct LAN datapath between nearby peers. The
+registry API is plain HTTP and, because of the broad publish, is also reachable
+from the trusted physical LAN interface; do not store secrets in image layers.
+If tailnet-only exposure becomes a hard requirement, add an explicit Windows
+firewall or Tailscale serve layer as a separately validated design change.
+
+### Relationship to the existing Nix cache chain
+
+`dtop202311` already runs the Nix cache chain (`harmonia`, `ncro`, and `ncps`).
+Those services cache and serve Nix store paths; they are not OCI/Docker
+registries and cannot serve image manifests or blobs to dockerd. They therefore
+do not remove the need for this Docker distribution registry. They may reduce
+Nix store hydration cost inside the Nix sidecar, and a future thinner sidecar
+image could take advantage of that, but redesigning the sidecar image format is
+not required for the minimum viable LAN image-distribution path. Co-location is
+still appropriate because both roles are high-churn cache storage and both now
+live on the owner-approved replaceable-disk host.
 
 ## Image flow
 
@@ -44,7 +61,7 @@ nearby peers.
 2. The same buildx invocation tags the result for the canonical OCI registry
    and every reachable mirror registry. Both registries therefore receive the
    same multi-arch manifest in one push operation.
-3. `LAN_REGISTRY` defaults to `100.120.164.114:5000`. Override it when needed,
+3. `LAN_REGISTRY` defaults to `100.81.103.34:5000`. Override it when needed,
    set `MIRROR_REGISTRIES` to additional space/comma-separated endpoints, or set
    `MIRROR_REGISTRIES=off` to disable mirror pushes.
 4. If a mirror is unreachable, the script warns and pushes only to the canonical
@@ -69,9 +86,9 @@ hosts. Run them only during an approved deployment window.
 cd ~/p/gh/levonk/infrahub
 source scripts/ensure-env.sh
 
-# 1. Deploy the satellite registry container on kckinai.
+# 1. Deploy the satellite registry container on dtop202311.
 devbox run -- ansible-playbook \
-  -i levonk/active/02-config/ansible/inventories/localnet.yml \
+  -i levonk/active/02-config/ansible/inventories/windows-docker.yml \
   shared/active/02-config/ansible/playbooks/deploy-lan-registry.yml \
   --vault-password-file ~/.ansible/vault_password
 
@@ -99,8 +116,8 @@ MIRROR_REQUIRED=1 devbox run -- scripts/build-and-push-images.sh localnet-base-n
 MIRROR_REQUIRED=1 devbox run -- scripts/build-and-push-images.sh
 
 # 5. Verify the registry API and catalog from the control machine.
-curl -fsS http://100.120.164.114:5000/v2/
-curl -fsS http://100.120.164.114:5000/v2/_catalog
+curl -fsS http://100.81.103.34:5000/v2/
+curl -fsS http://100.81.103.34:5000/v2/_catalog
 ```
 
 The just recipe for step 1 is also available:
@@ -133,8 +150,9 @@ devbox run -- ansible-playbook \
   --vault-password-file ~/.ansible/vault_password
 ```
 
-If `kckinai` is unavailable, either fix the registry first or override the pull
-registry for the affected deployment explicitly, accepting the slow OCI path:
+If `dtop202311` or its registry container is unavailable, either fix the
+registry first or override the pull registry for the affected deployment
+explicitly, accepting the slow OCI path:
 
 ```bash
 devbox run -- ansible-playbook \
@@ -188,8 +206,8 @@ to other hosts and can drift from the fleet manifest.
 
 ## Troubleshooting
 
-- **`curl http://100.120.164.114:5000/v2/` fails**: check the `local-registry`
-  container on kckinai and confirm it is bound to the tailnet IP.
+- **`curl http://100.81.103.34:5000/v2/` fails**: check the `local-registry`
+  container on dtop202311 and confirm the published port is healthy.
 - **Windows pull still uses `100.90.22.85:5000`**: confirm the deployment is
   using inventory from the merged `levonk` submodule and that the role consumes
   `local_registry` rather than a hardcoded endpoint.
@@ -199,10 +217,9 @@ to other hosts and can drift from the fleet manifest.
   Docker Desktop CLI (`docker desktop restart`, available in current Docker
   Desktop versions) when the content changes. If an older installation lacks
   that CLI, restart Docker Desktop manually in the interactive session. The
-  LAN registry playbook configures
-  dockerd on `kckinai` for both endpoints, the OrbStack playbook writes the
-  interactive macOS user's `~/.orbstack/config/docker.json`, and the Podman
-  deployment playbooks write both endpoints for Linux/Podman consumers.
+  OrbStack playbook writes the interactive macOS user's
+  `~/.orbstack/config/docker.json`, and the Podman deployment playbooks write
+  both endpoints for Linux/Podman consumers.
 - **Build warns that the mirror is unreachable**: the canonical push still
   succeeds, but LAN hosts will not benefit. Deploy/repair the LAN registry and
   rerun the build with `MIRROR_REQUIRED=1`.

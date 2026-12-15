@@ -115,6 +115,7 @@ See [`internal-docs/troubleshooting/ansible-lint.md`](../../../internal-docs/tro
 | `bootstrap-macos-host.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | macOS hosts |
 | `deploy-rustdesk-client-macos.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | focused RustDesk client install/config/service deployment |
 | `deploy-nix-sidecar.yml` | `levonk/.../inventories/windows-docker.yml` | `windows_docker_hosts` | Windows Docker Desktop | shared Nix store sidecar on dtop202311, including vulnix scan report volume |
+| `deploy-lan-registry.yml` | `levonk/.../inventories/windows-docker.yml` | `lan_registry_hosts` | Windows Docker Desktop | LAN-local Docker registry on the approved replaceable-disk host (currently dtop202311) |
 | `deploy-nix-vulnix.yml` | `levonk/.../inventories/macos-hosts.yml` + `localnet.yml` + `oci.yml` | `macos_hosts`, `localnet_hosts`, `cloud_servers` | macOS/Linux | local vulnix active/deep scans of each fleet host's own /nix store plus latest artifact collection |
 | `localnet-tailscale.yml` | `levonk/.../inventories/localnet.yml` | `vpn_tailscale_clients` | Linux | localnet hosts |
 | `bootstrap-ai-inference-host.yml` | `levonk/.../inventories/localnet.yml --limit kckinai` | `vpn_tailscale_clients` | Linux | kckinai (NVIDIA inference host) |
