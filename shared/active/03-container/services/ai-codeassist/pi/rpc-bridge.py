@@ -28,13 +28,17 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import threading
 import uuid
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
 PI_RPC_PORT = int(os.environ.get("PI_RPC_PORT", "8090"))
-PI_PROVIDER = os.environ.get("PI_PROVIDER", "openai")
-PI_MODEL = os.environ.get("PI_MODEL", "claude-sonnet-4-20250514")
+PI_PROVIDER = os.environ.get("PI_PROVIDER", "pipeline")
+PI_MODEL = os.environ.get("PI_MODEL", "auto")
+PI_API_BASE_URL = os.environ.get("PI_API_BASE_URL", "http://litellm:4000/v1")
+PI_MODELS_TEMPLATE = os.environ.get("PI_MODELS_TEMPLATE", "/app/models.json")
+PI_MODELS_CONFIG = os.environ.get("PI_MODELS_CONFIG", "/home/pi/.pi/agent/models.json")
 PI_WORKSPACE = os.environ.get("PI_WORKSPACE_DIR", "/workspace")
 PI_SESSION_DIR = os.environ.get("PI_SESSION_DIR", "/data/sessions")
 PI_NO_SESSION = os.environ.get("PI_NO_SESSION", "0")
@@ -42,6 +46,49 @@ PI_NO_SESSION = os.environ.get("PI_NO_SESSION", "0")
 # In-memory session map: session_id → {proc, stdin, stdout, lock}
 sessions: dict = {}
 sessions_lock = threading.Lock()
+
+
+def env_flag(name, default=False):
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def render_models_config():
+    try:
+        with open(PI_MODELS_TEMPLATE, encoding="utf-8") as f:
+            content = f.read()
+        rendered = content.replace("${PI_API_BASE_URL}", PI_API_BASE_URL)
+        try:
+            config = json.loads(rendered)
+        except json.JSONDecodeError as exc:
+            print(f"warning: pi models template is invalid after rendering: {exc}", file=sys.stderr, flush=True)
+            return
+
+        conditional_models = {
+            "grok": env_flag("PI_GROK_ENABLED"),
+            "cursor": env_flag("PI_CURSOR_ENABLED"),
+        }
+        for provider in config.get("providers", {}).values():
+            models = provider.get("models")
+            if isinstance(models, list):
+                provider["models"] = [
+                    model for model in models
+                    if model.get("id") not in conditional_models or conditional_models[model.get("id")]
+                ]
+
+        rendered = json.dumps(config, indent=2) + "\n"
+        os.makedirs(os.path.dirname(PI_MODELS_CONFIG), exist_ok=True)
+        existing = ""
+        if os.path.exists(PI_MODELS_CONFIG):
+            with open(PI_MODELS_CONFIG, encoding="utf-8") as f:
+                existing = f.read()
+        if rendered != existing:
+            with open(PI_MODELS_CONFIG, "w", encoding="utf-8") as f:
+                f.write(rendered)
+    except OSError as exc:
+        print(f"warning: unable to render pi models config {PI_MODELS_CONFIG}: {exc}", file=sys.stderr, flush=True)
 
 
 def start_pi_subprocess():
@@ -198,6 +245,7 @@ class RPCHandler(BaseHTTPRequestHandler):
 
 
 def main():
+    render_models_config()
     server = HTTPServer(("0.0.0.0", PI_RPC_PORT), RPCHandler)
     print(f"pi RPC bridge listening on :{PI_RPC_PORT}", flush=True)
     server.serve_forever()

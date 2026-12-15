@@ -62,6 +62,32 @@
       "rateLimitProtection": false,
       "consecutiveUseCount": 0,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
       "backoffLevel": 0  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+    }{% endif %}{% if ai_omniroute_xai_enabled | bool %},
+    {
+      "id": "{{ ai_omniroute_managed_xai_connection_id }}",
+      "provider": "xai",
+      "authType": "apikey",
+      "name": "xai-vault",
+      "priority": 1,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+      "isActive": true,
+      "apiKey": "{{ ai_omniroute_xai_api_key }}",
+      "defaultModel": "{{ ai_omniroute_managed_xai_model }}",
+      "rateLimitProtection": false,
+      "consecutiveUseCount": 0,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+      "backoffLevel": 0  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+    }{% endif %}{% if ai_omniroute_cursor_enabled | bool %},
+    {
+      "id": "{{ ai_omniroute_managed_cursor_connection_id }}",
+      "provider": "cursor-api",
+      "authType": "apikey",
+      "name": "cursor-api-vault",
+      "priority": 1,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+      "isActive": true,
+      "apiKey": "{{ ai_omniroute_cursor_api_key }}",
+      "defaultModel": "{{ ai_omniroute_managed_cursor_model }}",
+      "rateLimitProtection": false,
+      "consecutiveUseCount": 0,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+      "backoffLevel": 0  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
     }{% endif %}{% if ai_omniroute_openrouter_enabled | bool %},
     {
       "id": "{{ ai_omniroute_managed_openrouter_connection_id }}",
@@ -211,6 +237,24 @@
           "connectionId": "{{ ai_omniroute_managed_freellmapi_connection_id }}",
           "weight": {{ ai_omniroute_managed_freellmapi_weight }},
           "label": "freellmapi"
+        }{% endif %}{% if ai_omniroute_xai_enabled | bool %},
+        {
+          "id": "kckinaicombo-model-10-xai-grok",
+          "kind": "model",
+          "model": "xai/{{ ai_omniroute_managed_xai_model }}",
+          "providerId": "xai",
+          "connectionId": "{{ ai_omniroute_managed_xai_connection_id }}",
+          "weight": {{ ai_omniroute_managed_xai_weight }},
+          "label": "xai-grok"
+        }{% endif %}{% if ai_omniroute_cursor_enabled | bool %},
+        {
+          "id": "kckinaicombo-model-11-cursor-auto",
+          "kind": "model",
+          "model": "cursor-api/{{ ai_omniroute_managed_cursor_model }}",
+          "providerId": "cursor-api",
+          "connectionId": "{{ ai_omniroute_managed_cursor_connection_id }}",
+          "weight": {{ ai_omniroute_managed_cursor_weight }},
+          "label": "cursor-api"
         }{% endif %}
       ],
       "strategy": "weighted",
@@ -341,7 +385,65 @@
       "isHidden": false,
       "sortOrder": 4,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
       "version": 2  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
-    }{% if ai_omniroute_openrouter_enabled | bool %},
+    }{% if ai_omniroute_xai_enabled | bool %},
+    {
+      "id": "{{ ai_omniroute_managed_xai_combo_id }}",
+      "name": "grok",
+      "models": [
+        {
+          "id": "grok-model-1-xai",
+          "kind": "model",
+          "model": "xai/{{ ai_omniroute_managed_xai_model }}",
+          "providerId": "xai",
+          "connectionId": "{{ ai_omniroute_managed_xai_connection_id }}",
+          "weight": 100,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+          "label": "xai-grok"
+        }
+      ],
+      "strategy": "weighted",
+      "config": {
+        "maxRetries": 3,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+        "retryDelayMs": 500,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+        "handoffThreshold": 0.85,  {# project-lint: disable=magic-dotted  version number, not an operational magic number #}
+        "handoffModel": "",
+        "maxMessagesForSummary": 30,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+        "trackMetrics": true,
+        "reasoningTokenBufferEnabled": true,
+        "zeroLatencyOptimizationsEnabled": false
+      },
+      "isHidden": false,
+      "sortOrder": 5,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+      "version": 2  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+    }{% endif %}{% if ai_omniroute_cursor_enabled | bool %},
+    {
+      "id": "{{ ai_omniroute_managed_cursor_combo_id }}",
+      "name": "cursor",
+      "models": [
+        {
+          "id": "cursor-model-1-auto",
+          "kind": "model",
+          "model": "cursor-api/{{ ai_omniroute_managed_cursor_model }}",
+          "providerId": "cursor-api",
+          "connectionId": "{{ ai_omniroute_managed_cursor_connection_id }}",
+          "weight": 100,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+          "label": "cursor-api"
+        }
+      ],
+      "strategy": "weighted",
+      "config": {
+        "maxRetries": 3,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+        "retryDelayMs": 500,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+        "handoffThreshold": 0.85,  {# project-lint: disable=magic-dotted  version number, not an operational magic number #}
+        "handoffModel": "",
+        "maxMessagesForSummary": 30,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+        "trackMetrics": true,
+        "reasoningTokenBufferEnabled": true,
+        "zeroLatencyOptimizationsEnabled": false
+      },
+      "isHidden": false,
+      "sortOrder": 6,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+      "version": 2  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+    }{% endif %}{% if ai_omniroute_openrouter_enabled | bool %},
     {
       "id": "{{ ai_omniroute_managed_openrouter_combo_id }}",
       "name": "openrouter",
@@ -368,13 +470,13 @@
         "zeroLatencyOptimizationsEnabled": false
       },
       "isHidden": false,
-      "sortOrder": 5,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
+      "sortOrder": 7,  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
       "version": 2  {# project-lint: disable=magic-int  JSON config field, not an operational value #}
     }{% endif %}
   ],
   "_meta": {
     "managedBy": "ansible",
     "scope": "partial-upsert",
-    "note": "Only kckinai (+abliterated), freellmapi, openrouter providers and kckinaicombo/kckinai-abliterated/free/kckinai/openrouter combos are managed. UI changes to other entities are preserved."
+    "note": "Only kckinai (+abliterated), freellmapi, xai, cursor-api, openrouter providers and kckinaicombo/kckinai-abliterated/free/kckinai/grok/cursor/openrouter combos are managed. UI changes to other entities are preserved."
   }
 }

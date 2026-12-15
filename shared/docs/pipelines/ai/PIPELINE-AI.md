@@ -89,6 +89,13 @@ This is a topology decision, not a pipeline architecture decision. See `shared/d
 
 ## Recent Changes
 
+**2026-12-15**: Added optional xAI Grok and Cursor API provider wiring
+- OmniRoute managed config now supports its built-in `xai` and `cursor-api` providers, gated by non-empty `vault_xai_api_key` / `vault_cursor_api_key` entries in the client vault
+- Both providers are conditional members of `kckinaicombo`, so LiteLLM's `auto` entry can route to them after LiteLLM auth/PII handling and Headroom compression; dedicated `grok` and `cursor` OmniRoute combos provide direct provider selection
+- LiteLLM conditionally exposes `grok` and `cursor` model entries. "Direct" means direct downstream provider selection at OmniRoute — requests still traverse LiteLLM → Headroom → OmniRoute → Iron-Proxy
+- Pi's `models.json` template carries `auto` (the pipeline fallback combo), `grok`, and `cursor`; the RPC bridge renders the LiteLLM base URL at startup and includes `grok`/`cursor` only when Ansible enables them from the corresponding vault keys. Pi defaults to the custom `pipeline` provider with model `auto` and uses Pi's supported `apiKey` env-reference field
+- These keys are NOT required in FreeLLMAPI: OmniRoute connects to xAI/Cursor directly. Duplicating the xAI key into FreeLLMAPI is optional but not the default because it broadens secret distribution and can consume the same quota through an opaque fallback pool; Cursor API usage is plan-billed and is not a free-tier leaf
+
 **2026-11-18**: Added kckinai abliterated endpoint to OmniRoute managed config
 - `model-abliterated.sh` in levonk-ai-playground now defaults the NVIDIA endpoint to `huihui-ai/Huihui-Qwen3.8-27B-abliterated` (bf16, ~54 GB) on SGLang, port 8008 — co-run headroom vs the previous ~84 GB Flash-Next GGUF/Strata default
 - OmniRoute managed config gains a `kckinai-abliterated` provider node + connection (`http://<inference-host>:8008/v1`) and a dedicated `kckinai-abliterated` combo, gated by `ai_omniroute_kckinai_abliterated_enabled` — kept out of `kckinaicombo` so uncensored weights stay opt-in
@@ -425,9 +432,11 @@ Omnigent + Pi are NOT mid-pipeline transformation stages like Headroom or Forge 
      - `kckinai-vllm` — local vLLM on the kckinai inference host (Tailscale, `:8002/v1`)
      - `kckinai-abliterated` — local SGLang abliterated endpoint (`:8008/v1`), only up while `model-abliterated.sh` runs
      - `freellmapi` — FreeLLMAPI free-tier aggregator on proxy-chain-network (`172.29.0.20:3001/v1`); serves `freellmapi/auto`
+     - `xai` — official xAI Grok API catalog, pushed only when the vault carries a non-empty `vault_xai_api_key`; direct combo default `xai/grok-4.6` (configurable via `ai_omniroute_managed_xai_model`)
+     - `cursor-api` — Cursor user API key provider (`crsr_...` from cursor.com/dashboard/api), pushed only when the vault carries a non-empty `vault_cursor_api_key`; direct combo default `cursor-api/auto`
      - `openrouter` — paid OpenRouter catalog (`https://openrouter.ai/api/v1`), pushed only when the vault carries a non-empty `vault_openrouter_api_key`
-   - **Managed combos**: `kckinaicombo` (broad weighted fallback incl. UI-managed cloud — NOT strictly free), `kckinai-abliterated` (opt-in uncensored), `free` (strict free+local: kckinai + freellmapi only), `kckinai` (local inference host: vllm primary, abliterated fallback), `openrouter` (`openrouter/auto`)
-   - **LiteLLM model entries**: `auto` → kckinaicombo, `free` → free, `kckinai` → kckinai, `kckinai-abliterated` → kckinai-abliterated, `freellmapi` → freellmapi/auto, `openrouter` → openrouter (conditional)
+   - **Managed combos**: `kckinaicombo` (broad weighted fallback incl. UI-managed cloud plus conditional xAI/Cursor — NOT strictly free), `kckinai-abliterated` (opt-in uncensored), `free` (strict free+local: kckinai + freellmapi only), `kckinai` (local inference host: vllm primary, abliterated fallback), `grok` (direct xAI, conditional), `cursor` (direct Cursor API, conditional), `openrouter` (`openrouter/auto`, conditional)
+   - **LiteLLM model entries**: `auto` → kckinaicombo, `free` → free, `kckinai` → kckinai, `kckinai-abliterated` → kckinai-abliterated, `freellmapi` → freellmapi/auto, `grok` → grok (conditional), `cursor` → cursor (conditional), `openrouter` → openrouter (conditional)
 
 4. **Forge (Tool Calling Reliability Layer)** — **DEFERRED — Future Evolution (Phase 2)**
    - Fixes tool calling issues in AI requests
@@ -477,6 +486,25 @@ Omnigent + Pi are NOT mid-pipeline transformation stages like Headroom or Forge 
    - **Downstream to**: Internet
    - **Status**: **DEFERRED** — Iron-Proxy egresses directly to the Internet for the MVP. NordVPN chaining is planned for Phase 3. See "Pipeline Evolution Roadmap" for details.
 
+### Provider Key Vault Entries
+
+The xAI and Cursor provider integrations are opt-in by key presence. Add these entries to the client vault (`levonk/active/02-config/ansible/inventories/group_vars/infrahub-levonk-all.vault.yml`) with real values:
+
+```yaml
+vault_xai_api_key: "<xai-api-key>"
+vault_cursor_api_key: "<cursor-user-api-key>"
+```
+
+Use the standard interactive vault edit flow from the infrahub repo root:
+
+```bash
+scripts/edit-vault.sh
+```
+
+Then redeploy the AI gateway pipeline and the Omnigent/Pi stack. Empty or absent keys omit the corresponding OmniRoute connection, direct combo, LiteLLM model entry, `kckinaicombo` member, and rendered Pi direct model entry. Because OmniRoute import is partial upsert rather than destructive reconciliation, removing a key after it was previously deployed does not automatically delete the old OmniRoute entities; remove them in the OmniRoute UI or add a future explicit reconciliation task. Do not commit real key values outside the encrypted vault. OmniRoute egress traverses Iron-Proxy; if Iron-Proxy enforcement mode is enabled, allowlist `api.x.ai` for xAI and `api2.cursor.sh` for Cursor.
+
+**FreeLLMAPI placement**: these keys do not need to be added to FreeLLMAPI for this wiring. OmniRoute uses its built-in `xai` and `cursor-api` providers directly. FreeLLMAPI remains the free-tier aggregator leaf (`freellmapi/auto`). If xAI free-tier experimentation in FreeLLMAPI is desired later, it can be added deliberately through `vault_ai_freellmapi_config`, but that duplicates the secret and shares the same upstream quota through a less explicit fallback pool. Cursor API is plan-billed and should stay in OmniRoute, not in the strict free-tier leaf.
+
 ### FreeLLMAPI (Free-Tier Provider Leaf)
 
 FreeLLMAPI (https://github.com/tashfeenahmed/freellmapi) is not a serial pipeline stage — it is a **provider leaf** that OmniRoute routes to for `freellmapi/*` models. It aggregates free tiers from 34+ LLM providers behind a single OpenAI-compatible `/v1` endpoint with automatic fallover, per-key rate tracking, and a self-updating model catalog (~7.4B tokens/month of free inference capacity).
@@ -487,6 +515,7 @@ FreeLLMAPI (https://github.com/tashfeenahmed/freellmapi) is not a serial pipelin
 - **Networks**: `traefik-network` (ingress) + `proxy-chain-network` at `172.29.0.20` (OmniRoute reaches it here as `http://172.29.0.20:3001/v1`)
 - **State**: SQLite at `/app/server/data` in `localnet-ai-freellmapi-data-volume` — provider keys AES-256-GCM encrypted via `vault_ai_freellmapi_encryption_key`; not regenerable from Ansible (file-based backup required)
 - **OmniRoute wiring**: managed config pushes a `freellmapi` provider node + connection and a `freellmapi/auto` entry in the `kckinaicombo` combo
+- **Provider-key boundary**: xAI/Cursor keys are not required here; they are wired as separate OmniRoute provider connections so FreeLLMAPI remains focused on free-tier aggregation
 - **Egress exception**: FreeLLMAPI's provider calls egress DIRECTLY to the Internet (`PROXY_URL` unset) — they do NOT traverse Iron-Proxy. This is the one LLM-path exception to the "everything egresses via Iron-Proxy" rule: iron-proxy default-deny would require allowlisting the self-updating provider catalog, so chaining is deferred. OmniRoute → FreeLLMAPI traffic itself stays inside proxy-chain-network.
 - **Health**: `GET /api/ping`; monitoring metadata `pipeline=ai, service=freellmapi, stage=gateway` (no native Prometheus metrics endpoint)
 - **PRD**: `internal-docs/feature/todo/freellmapi/prd.md`
@@ -687,7 +716,7 @@ Pi's LLM requests (chat completions, messages) are routed to the pipeline entry 
 - **Image**: `localnet-pi:latest` (built from `Dockerfile`, installs `@earendil-works/pi-coding-agent` from npm)
 - **RPC bridge port**: 8090 (container), 8090 (host) — `infra_port_ai_pi_host`
 - **LLM endpoint**: `http://litellm:4000/v1` (pipeline entry, via custom "pipeline" provider in `models.json`)
-- **Default model**: `claude-sonnet-4-20250514` (routed through the pipeline to OmniRoute → real provider)
+- **Default model**: `auto` (LiteLLM `auto` → Headroom → OmniRoute `kckinaicombo` fallback); `grok` and `cursor` are also exposed as direct provider selections when their vault keys are present
 - **Session storage**: `/data/sessions` (named volume `localnet-pi-sessions-volume`)
 - **Workspace**: `/workspace` (code repos mounted by client overlay)
 - **Secrets**: `PI_API_KEY` sourced from the client Ansible vault (passed through to pipeline; pipeline handles real provider auth via Iron-Proxy)
@@ -696,7 +725,7 @@ Pi's LLM requests (chat completions, messages) are routed to the pipeline entry 
 The Omnigent + Pi stack is deployed as Docker containers with security hardening:
 - **Omnigent**: Pre-built slim Python container from GHCR (FastAPI/WebSocket coordinator) + PostgreSQL 16 Alpine
 - **Pi**: Node.js 22 slim container with `@earendil-works/pi-coding-agent` installed, running `rpc-bridge.py` (HTTP-to-stdin bridge for pi RPC mode)
-- **Networks**: `omnigent-network` (172.36.0.0/16) for Omnigent↔Pi↔Postgres; `ai-dashboard-network` (172.35.0.0/16) for Pi→LiteLLM; `traefik-network` (external) for public routing
+- **Networks**: `omnigent-network` (172.36.0.0/16) for Omnigent↔Pi↔Postgres; `proxy-chain-network` (172.29.0.0/16) for Pi→LiteLLM; `ai-dashboard-network` (172.35.0.0/16) for legacy dashboard adjacency; `traefik-network` (external) for public routing
 - **Volumes**: `omnigent-postgres-data`, `omnigent-artifact-data`, `pi-data`, `pi-sessions`
 - **Traefik**: Public access via `aiif.<base-domain>` with GeoBlock → CrowdSec Bouncer → Authelia security middleware chain
 - **Profile**: `omnigent` (both Omnigent and Pi start under this profile)

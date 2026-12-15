@@ -75,3 +75,10 @@ ai_litellm_tz: "{{ localnet_tz | default(timezone | default(infra_value_ai_litel
 # OpenRouter model entry — enabled when the client vault carries
 # vault_openrouter_api_key (same opt-in signal as the OmniRoute wiring).
 ai_litellm_openrouter_enabled: "{{ vault_openrouter_api_key | default('') | length > 0 }}"
+
+# Direct provider model entries — enabled when the client vault carries the
+# matching provider key (same opt-in signals as the OmniRoute wiring). These
+# still traverse the full LiteLLM → Headroom → OmniRoute pipeline; "direct"
+# means they bypass the broad auto combo and pin one downstream provider.
+ai_litellm_grok_enabled: "{{ vault_xai_api_key | default('') | length > 0 }}"
+ai_litellm_cursor_enabled: "{{ vault_cursor_api_key | default('') | length > 0 }}"
