@@ -9,6 +9,10 @@
 #   1 — scanner/runtime failure or invalid output
 
 set -u
+# macOS launchd resolves /usr/bin/env bash to bash 3.2. With set -u, that bash
+# treats an empty array expansion as an unbound variable and aborts the scan.
+# The ${name[@]+"${name[@]}"} form is a no-op when the array is empty and
+# otherwise expands exactly like a quoted array.
 
 mode="${1:-active}"
 case "$mode" in
@@ -65,6 +69,8 @@ affected_delta=0
 scan_target_count=0
 scan_targets_succeeded=0
 scan_targets_failed=0
+failed_target_specs=()
+unscanned_store_paths=()
 duration_seconds=0
 
 push_scan_metrics() {
@@ -102,6 +108,9 @@ nix_vulnix_scan_targets $6
 # HELP nix_vulnix_scan_target_failures Number of scan targets that failed after per-target fallback.
 # TYPE nix_vulnix_scan_target_failures gauge
 nix_vulnix_scan_target_failures $7
+# HELP nix_vulnix_scan_unscanned_paths Closure paths skipped because derivation metadata could not be resolved.
+# TYPE nix_vulnix_scan_unscanned_paths gauge
+nix_vulnix_scan_unscanned_paths ${9:-0}
 METRICS
 )
     # The text exposition format requires a trailing line feed. Command
@@ -190,7 +199,7 @@ add_profile() {
         if [ ! -e "$resolved_profile_path" ]; then
             return 0
         fi
-        for existing_profile_path in "${profile_resolved_paths[@]}"; do
+        for existing_profile_path in ${profile_resolved_paths[@]+"${profile_resolved_paths[@]}"}; do
             if [ "$existing_profile_path" = "$resolved_profile_path" ]; then
                 return 0
             fi
@@ -208,7 +217,7 @@ add_deep_root() {
         /nix/store/*) ;;
         *) return 0 ;;
     esac
-    for existing_deep_root in "${deep_root_paths[@]}"; do
+    for existing_deep_root in ${deep_root_paths[@]+"${deep_root_paths[@]}"}; do
         if [ "$existing_deep_root" = "$deep_root_path" ]; then
             return 0
         fi
@@ -265,6 +274,19 @@ else
         /var/root/.nix-profile; do
         add_profile "$profile_path"
     done
+
+    # Colon-separated extra profiles. Used by the coverage-gap test and by an
+    # operator who needs to scan a profile outside the standard locations.
+    if [ -n "${NIX_VULNIX_EXTRA_PROFILES:-}" ]; then
+        extra_profiles_ifs=$IFS
+        IFS=':'
+        for extra_profile_path in $NIX_VULNIX_EXTRA_PROFILES; do
+            IFS=$extra_profiles_ifs
+            [ -n "$extra_profile_path" ] || continue
+            add_profile "$extra_profile_path"
+        done
+        IFS=$extra_profiles_ifs
+    fi
 fi
 
 if [ "$use_closure" = "1" ]; then
@@ -312,6 +334,249 @@ append_target_args() {
     esac
 }
 
+add_failed_scan_target() {
+    failed_target_candidate="$1"
+    for existing_failed_target in ${failed_target_specs[@]+"${failed_target_specs[@]}"}; do
+        if [ "$existing_failed_target" = "$failed_target_candidate" ]; then
+            return 0
+        fi
+    done
+    failed_target_specs+=("$failed_target_candidate")
+}
+
+record_unscanned_path() {
+    unscanned_candidate="$1"
+    case "$unscanned_candidate" in
+        /nix/store/*) ;;
+        *) return 0 ;;
+    esac
+    for existing_unscanned_path in ${unscanned_store_paths[@]+"${unscanned_store_paths[@]}"}; do
+        if [ "$existing_unscanned_path" = "$unscanned_candidate" ]; then
+            return 0
+        fi
+    done
+    unscanned_store_paths+=("$unscanned_candidate")
+}
+
+deriver_error_log() {
+    grep -E -q 'does not have a known deriver|Cannot determine deriver|DeriverLookupError|vulnix-coverage-gap' "$1" 2>/dev/null
+}
+
+path_has_loadable_deriver() {
+    # Mirror vulnix: QueryPathInfo first, then nix derivation show. A deriver
+    # path that is recorded but not present on disk can still be resolved by
+    # derivation show, so a missing .drv file alone is not a coverage gap.
+    deriver_store_path="$1"
+    query_deriver=$(nix-store -qd "$deriver_store_path" 2>/dev/null || true)
+    if [ -n "$query_deriver" ] && [ "$query_deriver" != "unknown-deriver" ] && [ -e "$query_deriver" ]; then
+        return 0
+    fi
+    if command -v nix >/dev/null 2>&1 && nix derivation show "$deriver_store_path" >/dev/null 2>&1; then
+        return 0
+    fi
+    return 1
+}
+
+list_profile_store_paths() {
+    profile_source="$1"
+    resolved_profile_source=$(resolve_symlink_path "$profile_source")
+    profile_manifest="$resolved_profile_source/manifest.json"
+    if [ -f "$profile_manifest" ]; then
+        if command -v python3 >/dev/null 2>&1; then
+            python3 - "$profile_manifest" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    data = json.load(handle)
+elements = data.get("elements", [])
+items = elements.values() if isinstance(elements, dict) else elements
+for element in items:
+    if isinstance(element, dict) and not element.get("active", True):
+        continue
+    for store_path in element.get("storePaths", []):
+        print(store_path)
+PY
+            return 0
+        fi
+        grep -o '/nix/store/[0-9a-df-np-z]\{32\}-[^"]*' "$profile_manifest" 2>/dev/null || true
+        return 0
+    fi
+    if command -v nix-env >/dev/null 2>&1; then
+        nix-env -q --out-path --profile "$resolved_profile_source" 2>/dev/null | awk '{ print $NF }'
+    fi
+}
+
+# Unpatched vulnix aborts a whole target when one root path has no deriver.
+# Split that target into its direct store paths, record the unresolvable ones,
+# and scan the rest in one invocation. This is the backstop for a vulnix build
+# that does not yet include vulnix-missing-deriver.patch. The patch itself is
+# what keeps the closure of a bad root path; this function keeps sibling paths.
+salvage_failed_target() {
+    salvage_spec="$1"
+    salvage_out="$2"
+    salvage_log="$3"
+    salvage_list="$4"
+    : >"$salvage_list"
+    case "$salvage_spec" in
+        profile:*)
+            list_profile_store_paths "${salvage_spec#profile:}" >"$salvage_list" || true
+            ;;
+        gcroot:*)
+            printf '%s\n' "${salvage_spec#gcroot:}" >"$salvage_list"
+            ;;
+        system)
+            if [ -e /run/current-system ]; then
+                resolve_symlink_path /run/current-system >"$salvage_list"
+            elif [ -e /nix/var/nix/gcroots/current-system ]; then
+                resolve_symlink_path /nix/var/nix/gcroots/current-system >"$salvage_list"
+            fi
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+
+    # Prefer the path vulnix named in the failure. That stays correct even when
+    # a later nix-store query would disagree, and it avoids probing the store
+    # for every element when the error is already specific.
+    named_bad_paths=()
+    if [ -s "$salvage_log" ]; then
+        while IFS= read -r named_bad_path; do
+            [ -n "$named_bad_path" ] || continue
+            named_bad_paths+=("$named_bad_path")
+        done <<EOF
+$(grep -o '/nix/store/[^[:space:]'\'']*' "$salvage_log" 2>/dev/null || true)
+EOF
+    fi
+
+    resolvable_paths=()
+    while IFS= read -r salvage_path; do
+        [ -n "$salvage_path" ] || continue
+        case "$salvage_path" in
+            /nix/store/*) ;;
+            *) continue ;;
+        esac
+        path_named_bad=0
+        if [ "${#named_bad_paths[@]}" -gt 0 ]; then
+            for named_bad_path in ${named_bad_paths[@]+"${named_bad_paths[@]}"}; do
+                if [ "$named_bad_path" = "$salvage_path" ]; then
+                    path_named_bad=1
+                    break
+                fi
+            done
+        fi
+        if [ "$path_named_bad" -eq 1 ]; then
+            record_unscanned_path "$salvage_path"
+        elif [ "${#named_bad_paths[@]}" -gt 0 ] || path_has_loadable_deriver "$salvage_path"; then
+            resolvable_paths+=("$salvage_path")
+        else
+            record_unscanned_path "$salvage_path"
+        fi
+    done <"$salvage_list"
+
+    if [ "${#resolvable_paths[@]}" -eq 0 ]; then
+        printf '[]\n' >"$salvage_out"
+        printf 'coverage salvage: no resolvable store paths in %s\n' "$salvage_spec" >"$salvage_log"
+        return 0
+    fi
+
+    "$vulnix_bin" --json --cache-dir "$cache_dir" \
+        ${closure_args[@]+"${closure_args[@]}"} --whitelist "$whitelist_file" \
+        ${resolvable_paths[@]+"${resolvable_paths[@]}"} >"$salvage_out" 2>"$salvage_log"
+    salvage_rc=$?
+    if valid_scan_json "$salvage_out" "$salvage_rc"; then
+        return 0
+    fi
+    if ! deriver_error_log "$salvage_log"; then
+        return 1
+    fi
+
+    # One remaining bad path can still abort the combined invocation. Retry
+    # each direct path once. Do not expand those paths into full closures:
+    # that is the patched vulnix behavior, and doing it here would start one
+    # NVD-backed process per store path.
+    salvage_max_paths="${NIX_VULNIX_SALVAGE_MAX_PATHS:-40}"
+    case "$salvage_max_paths" in
+        ''|*[!0-9]*) salvage_max_paths=40 ;;
+    esac
+    if [ "${#resolvable_paths[@]}" -gt "$salvage_max_paths" ]; then
+        printf 'coverage salvage: %s resolvable paths exceeds cap %s\n' \
+            "${#resolvable_paths[@]}" "$salvage_max_paths" >>"$salvage_log"
+        return 1
+    fi
+
+    salvage_parts=()
+    salvage_index=0
+    for salvage_one_path in ${resolvable_paths[@]+"${resolvable_paths[@]}"}; do
+        salvage_index=$((salvage_index + 1))
+        salvage_one_out="${salvage_out}.part-${salvage_index}"
+        salvage_one_log="${salvage_log}.part-${salvage_index}"
+        "$vulnix_bin" --json --cache-dir "$cache_dir" \
+            ${closure_args[@]+"${closure_args[@]}"} --whitelist "$whitelist_file" \
+            "$salvage_one_path" >"$salvage_one_out" 2>"$salvage_one_log"
+        salvage_one_rc=$?
+        printf '\n--- salvage path %s (exit %s) ---\n' "$salvage_one_path" "$salvage_one_rc" >>"$salvage_log"
+        cat "$salvage_one_log" >>"$salvage_log" 2>/dev/null || true
+        if valid_scan_json "$salvage_one_out" "$salvage_one_rc"; then
+            salvage_parts+=("$salvage_one_out")
+        elif deriver_error_log "$salvage_one_log"; then
+            record_unscanned_path "$salvage_one_path"
+        else
+            return 1
+        fi
+    done
+
+    if [ "${#salvage_parts[@]}" -eq 0 ]; then
+        printf '[]\n' >"$salvage_out"
+        return 0
+    fi
+    salvage_python=$(find_scan_python 2>/dev/null || true)
+    if [ -n "$salvage_python" ]; then
+        "$salvage_python" - "$salvage_out" ${salvage_parts[@]+"${salvage_parts[@]}"} <<'PY'
+import json
+import sys
+
+output_path = sys.argv[1]
+merged = []
+seen = set()
+for input_path in sys.argv[2:]:
+    with open(input_path, encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, list):
+        continue
+    for item in data:
+        if isinstance(item, dict):
+            key = item.get("derivation") or json.dumps(item, sort_keys=True)
+        else:
+            key = json.dumps(item, sort_keys=True)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(item)
+with open(output_path, "w", encoding="utf-8") as handle:
+    json.dump(merged, handle, indent=1)
+    handle.write("\n")
+PY
+        return 0
+    fi
+    printf '[\n' >"$salvage_out"
+    salvage_wrote=0
+    for salvage_part in ${salvage_parts[@]+"${salvage_parts[@]}"}; do
+        salvage_items="${salvage_part}.items"
+        strip_json_array_items "$salvage_part" "$salvage_items"
+        if grep -q '[^[:space:]]' "$salvage_items" 2>/dev/null; then
+            if [ "$salvage_wrote" -eq 1 ]; then
+                printf ',\n' >>"$salvage_out"
+            fi
+            cat "$salvage_items" >>"$salvage_out"
+            salvage_wrote=1
+        fi
+    done
+    printf ']\n' >>"$salvage_out"
+    return 0
+}
+
 run_scan_targets() {
     scan_out_file="$1"
     scan_log_file="$2"
@@ -331,8 +596,8 @@ run_scan_targets() {
     fi
 
     "$vulnix_bin" --json --cache-dir "$cache_dir" \
-        "${closure_args[@]}" --whitelist "$whitelist_file" \
-        "${target_args[@]}" >"$scan_out_file" 2>"$scan_log_file"
+        ${closure_args[@]+"${closure_args[@]}"} --whitelist "$whitelist_file" \
+        ${target_args[@]+"${target_args[@]}"} >"$scan_out_file" 2>"$scan_log_file"
 }
 
 find_scan_python() {
@@ -364,7 +629,7 @@ else
     vulnix_version=$($vulnix_bin --version 2>/dev/null | head -n 1)
     [ -n "$vulnix_version" ] || vulnix_version="vulnix unknown"
 
-    "$vulnix_bin" --json --cache-dir "$cache_dir" "${scan_args[@]}" >"$tmp_report" 2>"$tmp_log"
+    "$vulnix_bin" --json --cache-dir "$cache_dir" ${scan_args[@]+"${scan_args[@]}"} >"$tmp_report" 2>"$tmp_log"
     scan_exit_code=$?
 
     if valid_scan_json "$tmp_report" "$scan_exit_code"; then
@@ -387,7 +652,7 @@ else
         if [ "$mode" = "deep" ] && [ "${#target_specs[@]}" -eq 0 ]; then
             fallback_specs=("gcroots")
         else
-            fallback_specs=("${target_specs[@]}")
+            fallback_specs=(${target_specs[@]+"${target_specs[@]}"})
         fi
 
         scan_target_count=${#fallback_specs[@]}
@@ -431,7 +696,7 @@ else
                     target_index=$((target_index + 1))
                     target_out="$work_dir/target-$target_index.json"
                     target_log="$work_dir/target-$target_index.log"
-                    run_scan_targets "$target_out" "$target_log" "${chunk_specs[@]}"
+                    run_scan_targets "$target_out" "$target_log" ${chunk_specs[@]+"${chunk_specs[@]}"}
                     target_rc=$?
                     printf '\n--- fallback target group %s: count=%s (exit %s) ---\n' "$target_index" "$chunk_count" "$target_rc" >>"$tmp_log"
                     cat "$target_log" >>"$tmp_log" 2>/dev/null || true
@@ -439,11 +704,18 @@ else
                     if valid_scan_json "$target_out" "$target_rc"; then
                         scan_targets_succeeded=$((scan_targets_succeeded + chunk_count))
                         successful_target_files+=("$target_out")
+                    elif [ "$chunk_count" -eq 1 ] && deriver_error_log "$target_log" && \
+                        salvage_failed_target "${chunk_specs[0]}" "$target_out" "$target_log" "$work_dir/salvage-$target_index.paths"; then
+                        printf 'salvaged target %s after missing-deriver failure\n' "${chunk_specs[0]}" >>"$tmp_log"
+                        cat "$target_log" >>"$tmp_log" 2>/dev/null || true
+                        scan_targets_succeeded=$((scan_targets_succeeded + 1))
+                        successful_target_files+=("$target_out")
                     elif [ "$chunk_count" -eq 1 ]; then
                         scan_targets_failed=$((scan_targets_failed + 1))
+                        add_failed_scan_target "${chunk_specs[0]}"
                     else
                         printf 'target group failed; retrying its targets individually\n' >>"$tmp_log"
-                        for individual_target_spec in "${chunk_specs[@]}"; do
+                        for individual_target_spec in ${chunk_specs[@]+"${chunk_specs[@]}"}; do
                             target_index=$((target_index + 1))
                             individual_out="$work_dir/target-$target_index.json"
                             individual_log="$work_dir/target-$target_index.log"
@@ -454,8 +726,15 @@ else
                             if valid_scan_json "$individual_out" "$individual_rc"; then
                                 scan_targets_succeeded=$((scan_targets_succeeded + 1))
                                 successful_target_files+=("$individual_out")
+                            elif deriver_error_log "$individual_log" && \
+                                salvage_failed_target "$individual_target_spec" "$individual_out" "$individual_log" "$work_dir/salvage-$target_index.paths"; then
+                                printf 'salvaged target %s after missing-deriver failure\n' "$individual_target_spec" >>"$tmp_log"
+                                cat "$individual_log" >>"$tmp_log" 2>/dev/null || true
+                                scan_targets_succeeded=$((scan_targets_succeeded + 1))
+                                successful_target_files+=("$individual_out")
                             else
                                 scan_targets_failed=$((scan_targets_failed + 1))
+                                add_failed_scan_target "$individual_target_spec"
                             fi
                         done
                     fi
@@ -494,7 +773,7 @@ with open(output_path, "w", encoding="utf-8") as handle:
     handle.write("\n")
 PYMERGE
                     if [ "${#successful_target_files[@]}" -gt 0 ]; then
-                        "$scan_python" "$work_dir/merge-reports.py" "$merged_report" "${successful_target_files[@]}" 2>>"$tmp_log" || cp "$merged_report" "$tmp_report"
+                        "$scan_python" "$work_dir/merge-reports.py" "$merged_report" ${successful_target_files[@]+"${successful_target_files[@]}"} 2>>"$tmp_log" || cp "$merged_report" "$tmp_report"
                     else
                         printf '[]
 ' >"$merged_report"
@@ -503,7 +782,7 @@ PYMERGE
                     # Last-resort textual merge for an unexpected vulnix package
                     # whose embedded Python path cannot be discovered. This preserves
                     # scan results but cannot deduplicate objects across targets.
-                    for target_out in "${successful_target_files[@]}"; do
+                    for target_out in ${successful_target_files[@]+"${successful_target_files[@]}"}; do
                         target_items="$work_dir/items-$wrote_items.json"
                         strip_json_array_items "$target_out" "$target_items"
                         if grep -q '[^[:space:]]' "$target_items" 2>/dev/null; then
@@ -548,7 +827,46 @@ fi
 scan_finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 end_epoch=$(date +%s)
 duration_seconds=$((end_epoch - start_epoch))
-if [ "$scan_status" = "success" ] && { [ -n "$scan_error" ] || [ "$scan_targets_failed" -gt 0 ]; }; then
+
+coverage_file_name="${artifact_base}.coverage"
+final_coverage="$report_dir/$coverage_file_name"
+tmp_coverage="$report_dir/.${artifact_base}.coverage.tmp"
+: >"$tmp_coverage"
+if [ -f "$tmp_log" ]; then
+    awk '
+        /vulnix-coverage-gap/ {
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^path=\/nix\/store\//) {
+                    print "unscanned_path\t" substr($i, 6)
+                }
+            }
+        }
+    ' "$tmp_log" >>"$tmp_coverage" 2>/dev/null || true
+fi
+for recorded_unscanned_path in ${unscanned_store_paths[@]+"${unscanned_store_paths[@]}"}; do
+    printf 'unscanned_path\t%s\n' "$recorded_unscanned_path" >>"$tmp_coverage"
+done
+for failed_scan_target in ${failed_target_specs[@]+"${failed_target_specs[@]}"}; do
+    printf 'failed_target\t%s\n' "$failed_scan_target" >>"$tmp_coverage"
+done
+if [ -s "$tmp_coverage" ]; then
+    sort -u "$tmp_coverage" -o "$tmp_coverage" 2>/dev/null || true
+fi
+scan_unscanned_path_count=$(awk -F '\t' '$1 == "unscanned_path" { count++ } END { print count + 0 }' "$tmp_coverage" 2>/dev/null || echo 0)
+scan_failed_targets=$(awk -F '\t' '$1 == "failed_target" { printf "%s%s", sep, $2; sep="," }' "$tmp_coverage" 2>/dev/null || echo "")
+scan_unscanned_paths=$(awk -F '\t' '$1 == "unscanned_path" { printf "%s%s", sep, $2; sep="," }' "$tmp_coverage" 2>/dev/null || echo "")
+case "$scan_unscanned_path_count" in
+    ''|*[!0-9]*) scan_unscanned_path_count=0 ;;
+esac
+if [ "$scan_status" = "success" ] && [ "$scan_unscanned_path_count" -gt 0 ]; then
+    if [ -n "$scan_error" ]; then
+        scan_error="${scan_error};partial_path_coverage_gaps=$scan_unscanned_path_count"
+    else
+        scan_error="partial_path_coverage_gaps=$scan_unscanned_path_count"
+    fi
+fi
+
+if [ "$scan_status" = "success" ] && { [ -n "$scan_error" ] || [ "$scan_targets_failed" -gt 0 ] || [ "$scan_unscanned_path_count" -gt 0 ]; }; then
     scan_degraded=1
 fi
 
@@ -571,7 +889,8 @@ final_meta="$report_dir/${artifact_base}.meta"
 
 mv "$tmp_report" "$final_report"
 mv "$tmp_log" "$final_log"
-chmod 0644 "$final_report" "$final_log" 2>/dev/null || true
+mv "$tmp_coverage" "$final_coverage"
+chmod 0644 "$final_report" "$final_log" "$final_coverage" 2>/dev/null || true
 
 cat >"$tmp_meta" <<META
 schema_version=1
@@ -587,9 +906,13 @@ affected_derivations=$affected_count
 scan_targets=$scan_target_count
 scan_targets_succeeded=$scan_targets_succeeded
 scan_targets_failed=$scan_targets_failed
+scan_failed_targets=$scan_failed_targets
+scan_unscanned_paths_count=$scan_unscanned_path_count
+scan_unscanned_paths=$scan_unscanned_paths
 vulnix_version=${vulnix_version:-vulnix unknown}
 report_file=${artifact_base}.json
 log_file=${artifact_base}.log
+coverage_file=$coverage_file_name
 META
 mv "$tmp_meta" "$final_meta"
 chmod 0644 "$final_meta" 2>/dev/null || true
@@ -597,6 +920,7 @@ chmod 0644 "$final_meta" 2>/dev/null || true
 ln -sfn "${artifact_base}.json" "$report_dir/latest-${mode}.json" 2>/dev/null || true
 ln -sfn "${artifact_base}.log" "$report_dir/latest-${mode}.log" 2>/dev/null || true
 ln -sfn "${artifact_base}.meta" "$report_dir/latest-${mode}.meta" 2>/dev/null || true
+ln -sfn "${artifact_base}.coverage" "$report_dir/latest-${mode}.coverage" 2>/dev/null || true
 
 if [ -n "$metrics_dir" ] && [ -d "$metrics_dir" ]; then
     metrics_tmp="$metrics_dir/.nix-vulnix-${mode}.prom.tmp"
@@ -604,7 +928,7 @@ if [ -n "$metrics_dir" ] && [ -d "$metrics_dir" ]; then
 # HELP nix_vulnix_scan_success Whether the most recent vulnix scan completed and emitted valid JSON.
 # TYPE nix_vulnix_scan_success gauge
 nix_vulnix_scan_success{mode="$mode"} $([ "$scan_status" = "success" ] && echo 1 || echo 0)
-# HELP nix_vulnix_scan_degraded Whether the most recent scan had partial target failures or another non-fatal scan error.
+# HELP nix_vulnix_scan_degraded Whether the most recent scan had partial target failures, unscanned paths, or another non-fatal scan error.
 # TYPE nix_vulnix_scan_degraded gauge
 nix_vulnix_scan_degraded{mode="$mode"} $scan_degraded
 # HELP nix_vulnix_scan_last_run_timestamp_seconds Unix timestamp of the most recent vulnix scan completion.
@@ -625,6 +949,9 @@ nix_vulnix_scan_targets{mode="$mode"} $scan_target_count
 # HELP nix_vulnix_scan_target_failures Number of scan targets that failed after per-target fallback.
 # TYPE nix_vulnix_scan_target_failures gauge
 nix_vulnix_scan_target_failures{mode="$mode"} $scan_targets_failed
+# HELP nix_vulnix_scan_unscanned_paths Closure paths skipped because derivation metadata could not be resolved.
+# TYPE nix_vulnix_scan_unscanned_paths gauge
+nix_vulnix_scan_unscanned_paths{mode="$mode"} $scan_unscanned_path_count
 METRICS
     mv "$metrics_tmp" "$metrics_dir/nix-vulnix-${mode}.prom" 2>/dev/null || rm -f "$metrics_tmp"
 fi
@@ -637,7 +964,8 @@ push_scan_metrics \
     "$affected_count" \
     "$scan_target_count" \
     "$scan_targets_failed" \
-    "$affected_delta"
+    "$affected_delta" \
+    "$scan_unscanned_path_count"
 
 # Prune scan artifacts without following latest-* symlinks. Failure to prune
 # must not convert an otherwise successful scan into a failed scan.

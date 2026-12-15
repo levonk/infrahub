@@ -18,18 +18,13 @@ nix_vulnix_script: "{{ nix_vulnix_bin_dir }}/nix-vulnix-scan.sh"
 nix_vulnix_whitelist_file: "{{ nix_vulnix_state_dir }}/whitelist.toml"
 nix_vulnix_scanner_source: "{{ role_path }}/../../../../03-container/services/base/nix-sidecar/assets/static/nix-sidecar/nix-vulnix-scan.sh"
 
-# Scanner installation. Pin the same vulnix package revision used by the
-# sidecar where the platform is still supported upstream. nixpkgs 26.11
-# dropped x86_64-darwin, so Intel Macs use the final x86_64-darwin support
-# branch instead; that branch currently carries vulnix 1.12.4 rather than
-# 1.12.5 while exposing the same scan CLI used by this role.
-nix_vulnix_package_ref_upstream: "github:NixOS/nixpkgs/76bb45b14bcc7d50fb937313f06ed1cd047d343e#vulnix"
-nix_vulnix_package_ref_x86_64_darwin: "github:NixOS/nixpkgs/4f20addfa414fa0a4a02818ed93f9f0c755d257b#vulnix"
-nix_vulnix_package_ref: >-
-  {{ nix_vulnix_package_ref_x86_64_darwin
-     if ansible_facts['system'] | default('') == 'Darwin'
-        and ansible_facts['architecture'] | default('') == 'x86_64'
-     else nix_vulnix_package_ref_upstream }}
+# Scanner installation. Build the pinned vulnix package from the shared flake
+# used by the sidecar image. The flake applies vulnix-missing-deriver.patch so
+# one store path without a deriver cannot abort the rest of its closure, and
+# it selects the final x86_64-darwin nixpkgs pin for Intel Macs.
+nix_vulnix_flake_dir: "{{ nix_vulnix_state_dir }}/flake"
+nix_vulnix_flake_asset_dir: "{{ role_path }}/../../../../03-container/services/base/nix-sidecar/assets/static/nix-sidecar"
+nix_vulnix_package_ref: "{{ nix_vulnix_flake_dir }}#vulnix"
 nix_vulnix_profile: "/nix/var/nix/profiles/vulnix"
 nix_vulnix_binary: "{{ nix_vulnix_profile }}/bin/vulnix"
 nix_vulnix_nix_binary_candidates:
@@ -55,9 +50,11 @@ nix_vulnix_artifact_names:
   - latest-active.json
   - latest-active.log
   - latest-active.meta
+  - latest-active.coverage
   - latest-deep.json
   - latest-deep.log
   - latest-deep.meta
+  - latest-deep.coverage
 
 nix_vulnix_retention_days: "30"
 nix_vulnix_textfile_dir: "{{ infra_storage_monitoring_node_exporter_textfile_dir | default('/var/lib/node_exporter/textfile') }}"
@@ -84,8 +81,17 @@ nix_vulnix_owner: "root"
 nix_vulnix_group: "{{ 'wheel' if ansible_facts['system'] | default('') == 'Darwin' else 'root' }}"
 nix_vulnix_launchd_label_prefix: "com.infrahub.nix-vulnix"
 
-# Optional TOML rules written into the managed whitelist file. Keep empty for
-# no exclusions. See README.md for the vulnix whitelist schema.
+# Structured whitelist rules rendered into the managed whitelist file.
+# The default is empty: a deployment that does not set this suppresses nothing.
+# Override per inventory, group, or host. See README.md for the triage workflow.
+# Each item:
+#   selector: package name, pname-version, or "*" (CVE required when "*")
+#   cve: list of CVE ids to suppress for that selector
+#   comment: why the finding was accepted
+#   issue_url: supporting URL
+#   until: optional YYYY-MM-DD expiry
+nix_vulnix_whitelist_rules: []
+# Extra raw TOML appended after the structured rules. Prefer the list above.
 nix_vulnix_whitelist_content: ""
 
 # First deployment normally has no report yet. Running an initial scan proves
