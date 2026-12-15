@@ -1,0 +1,153 @@
+diff --git a/src/vulnix/nix.py b/src/vulnix/nix.py
+--- a/src/vulnix/nix.py
++++ b/src/vulnix/nix.py
+@@ -228,11 +228,19 @@ def _update_closure_candidate(self, outpath, info, required=False):
+             candidate = self._find_deriver(
+                 outpath,
+                 qpi_deriver=info.get("deriver"),
+                 log_stderr=required,
+             )
+         except DeriverLookupError as error:
+-            if required:
+-                raise
+-            _log.debug("Skipping closure path without deriver: %s", error)
++            # Substituted paths often have no loadable deriver. vulnix 1.12.4
++            # already skips optional closure members, but a missing deriver on
++            # the closure root (required=True) aborts the entire scan target.
++            # Keep that one path unscanned and continue. The warning text is a
++            # stable contract parsed by nix-vulnix-scan.sh.
++            _log.warning(
++                "vulnix-coverage-gap path=%s reason=no-known-deriver root=%s",
++                outpath,
++                "true" if required else "false",
++            )
++            _log.debug("Skipping closure path without deriver: %s", error)
+             return
+         self.update(candidate)
+diff --git a/src/vulnix/tests/store_test.py b/src/vulnix/tests/store_test.py
+--- a/src/vulnix/tests/store_test.py
++++ b/src/vulnix/tests/store_test.py
+@@ -1,26 +1,36 @@
+-def test_closure_requires_canonical_root_output_deriver(monkeypatch):
+-    s = Store(requisites=False, closure=True)
+-
+-    def fake_call_nix(args, **_kwargs):
+-        if args[:3] == ["path-info", "-r", "--json"]:
+-            return jsonlib.dumps(
+-                [
+-                    {
+-                        "path": "/nix/store/root-out",
+-                        "deriver": "/nix/store/missing.drv",
+-                    },
+-                ]
+-            )
+-        if args[:2] == ["derivation", "show"]:
+-            raise subprocess.CalledProcessError(1, args)
+-        raise AssertionError(f"unexpected nix command: {args}")
+-
+-    monkeypatch.setattr(s, "_call_nix", fake_call_nix)
+-    monkeypatch.setattr("vulnix.nix.p.exists", lambda path: path == "./result")
+-    monkeypatch.setattr(
+-        "vulnix.nix.p.realpath",
+-        lambda path: "/nix/store/root-out/bin/tool" if path == "./result" else path,
+-    )
+-
+-    with pytest.raises(DeriverLookupError):
+-        s.add_path("./result")
++def test_closure_records_gap_for_canonical_root_without_deriver(monkeypatch, caplog):
++    s = Store(requisites=False, closure=True)
++
++    def fake_call_nix(args, **_kwargs):
++        if args[:3] == ["path-info", "-r", "--json"]:
++            return jsonlib.dumps(
++                [
++                    {
++                        "path": "/nix/store/root-out",
++                        "deriver": "/nix/store/missing.drv",
++                    },
++                ]
++            )
++        if args[:2] == ["derivation", "show"]:
++            raise subprocess.CalledProcessError(1, args)
++        raise AssertionError(f"unexpected nix command: {args}")
++
++    monkeypatch.setattr(s, "_call_nix", fake_call_nix)
++    monkeypatch.setattr("vulnix.nix.p.exists", lambda path: path == "./result")
++    monkeypatch.setattr(
++        "vulnix.nix.p.realpath",
++        lambda path: "/nix/store/root-out/bin/tool" if path == "./result" else path,
++    )
++
++    with caplog.at_level(logging.WARNING, logger="vulnix.nix"):
++        s.add_path("./result")
++
++    gaps = [
++        record.message
++        for record in caplog.records
++        if record.levelno == logging.WARNING and "vulnix-coverage-gap" in record.message
++    ]
++    assert any(
++        "path=/nix/store/root-out" in message and "root=true" in message
++        for message in gaps
++    )
+@@ -1,26 +1,34 @@
+-def test_closure_requires_root_output_deriver_when_path_info_has_null_deriver(
+-    monkeypatch,
+-):
+-    s = Store(requisites=False, closure=True)
+-
+-    def fake_call_nix(args, **_kwargs):
+-        if args[:3] == ["path-info", "-r", "--json"]:
+-            return jsonlib.dumps(
+-                [
+-                    {
+-                        "path": "/nix/store/root-out",
+-                        "deriver": None,
+-                    },
+-                ]
+-            )
+-        if args[:2] == ["derivation", "show"]:
+-            raise subprocess.CalledProcessError(1, args)
+-        raise AssertionError(f"unexpected nix command: {args}")
+-
+-    monkeypatch.setattr(s, "_call_nix", fake_call_nix)
+-    monkeypatch.setattr(
+-        "vulnix.nix.p.exists", lambda path: path == "/nix/store/root-out"
+-    )
+-
+-    with pytest.raises(DeriverLookupError):
+-        s.add_path("/nix/store/root-out")
++def test_closure_records_gap_when_path_info_has_null_deriver(monkeypatch, caplog):
++    s = Store(requisites=False, closure=True)
++
++    def fake_call_nix(args, **_kwargs):
++        if args[:3] == ["path-info", "-r", "--json"]:
++            return jsonlib.dumps(
++                [
++                    {
++                        "path": "/nix/store/root-out",
++                        "deriver": None,
++                    },
++                ]
++            )
++        if args[:2] == ["derivation", "show"]:
++            raise subprocess.CalledProcessError(1, args)
++        raise AssertionError(f"unexpected nix command: {args}")
++
++    monkeypatch.setattr(s, "_call_nix", fake_call_nix)
++    monkeypatch.setattr(
++        "vulnix.nix.p.exists", lambda path: path == "/nix/store/root-out"
++    )
++
++    with caplog.at_level(logging.WARNING, logger="vulnix.nix"):
++        s.add_path("/nix/store/root-out")
++
++    gaps = [
++        record.message
++        for record in caplog.records
++        if record.levelno == logging.WARNING and "vulnix-coverage-gap" in record.message
++    ]
++    assert any(
++        "path=/nix/store/root-out" in message and "root=true" in message
++        for message in gaps
++    )
