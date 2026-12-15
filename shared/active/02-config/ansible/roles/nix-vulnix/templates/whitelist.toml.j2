@@ -13,5 +13,24 @@
 # ["*"]
 # cve = ["CVE-YYYY-NNNN"]
 # comment = "global exception; use sparingly"
+#
+# Structured rules come from nix_vulnix_whitelist_rules. The default list is
+# empty. Raw nix_vulnix_whitelist_content is appended after those rules.
 
+{% for rule in nix_vulnix_whitelist_rules | default([]) %}
+["{{ rule.selector }}"]
+{% if rule.cve | default([]) | length > 0 %}
+cve = {{ rule.cve | to_json }}
+{% endif %}
+{% if rule.until | default('') | length > 0 %}
+until = {{ rule.until | to_json }}
+{% endif %}
+{% if rule.comment | default('') | length > 0 %}
+comment = {{ rule.comment | to_json }}
+{% endif %}
+{% if rule.issue_url | default('') | length > 0 %}
+issue_url = {{ rule.issue_url | to_json }}
+{% endif %}
+
+{% endfor %}
 {{ nix_vulnix_whitelist_content }}

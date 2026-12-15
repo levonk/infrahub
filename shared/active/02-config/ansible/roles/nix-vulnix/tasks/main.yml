@@ -63,6 +63,7 @@
     - "{{ nix_vulnix_report_dir }}"
     - "{{ nix_vulnix_cache_dir }}"
     - "{{ nix_vulnix_log_dir }}"
+    - "{{ nix_vulnix_flake_dir }}"
   tags: ["deploy", "directories"]
 
 - name: Install shared nix-vulnix scanner script
@@ -74,6 +75,20 @@
     mode: "0755"
   become: true
   tags: ["deploy", "scanner"]
+
+- name: Install patched vulnix flake definition
+  ansible.builtin.copy:
+    src: "{{ nix_vulnix_flake_asset_dir }}/{{ item }}"
+    dest: "{{ nix_vulnix_flake_dir }}/{{ item }}"
+    owner: "{{ nix_vulnix_owner }}"
+    group: "{{ nix_vulnix_group }}"
+    mode: "0644"
+  become: true
+  loop:
+    - flake.nix
+    - flake.lock
+    - vulnix-missing-deriver.patch
+  tags: ["deploy", "package", "flake"]
 
 - name: Deploy managed vulnix whitelist
   ansible.builtin.template:

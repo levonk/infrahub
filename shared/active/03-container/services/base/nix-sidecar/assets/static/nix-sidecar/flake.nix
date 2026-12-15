@@ -4,15 +4,40 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-23.11";
     # Pin vulnix to a nixpkgs revision containing 1.12.5. The scanner needs
-    # the missing-deriver closure fixes from the 1.12.4+ line.
+    # the missing-deriver closure fixes from the 1.12.4+ line. nixpkgs 26.11
+    # dropped x86_64-darwin, so Intel Macs use the final support branch
+    # (vulnix 1.12.4). The coverage patch applies to both.
     vulnixpkgs.url = "github:NixOS/nixpkgs/76bb45b14bcc7d50fb937313f06ed1cd047d343e";
+    vulnixpkgs_x86_64_darwin.url = "github:NixOS/nixpkgs/4f20addfa414fa0a4a02818ed93f9f0c755d257b";
   };
 
-  outputs = { self, nixpkgs, vulnixpkgs }: {
-    # Concrete scanner package used by the Docker image build. Keeping this as
-    # a package output lets the image bake vulnix into the bootstrap /nix
-    # archive instead of evaluating/downloading it at every scheduled scan.
-    packages.x86_64-linux.vulnix = vulnixpkgs.legacyPackages.x86_64-linux.vulnix;
+  outputs = { self, nixpkgs, vulnixpkgs, vulnixpkgs_x86_64_darwin }:
+  let
+    scannerSystems = [
+      "x86_64-linux"
+      "aarch64-linux"
+      "aarch64-darwin"
+      "x86_64-darwin"
+    ];
+    forAllScannerSystems = f: builtins.listToAttrs (
+      map (system: { name = system; value = f system; }) scannerSystems
+    );
+    scannerPkgsFor = system:
+      (if system == "x86_64-darwin" then vulnixpkgs_x86_64_darwin else vulnixpkgs).legacyPackages.${system};
+    patchedVulnixFor = system:
+      (scannerPkgsFor system).vulnix.overrideAttrs (oldAttrs: {
+        # Keep a closure scan alive when one output has no loadable deriver.
+        patches = (oldAttrs.patches or []) ++ [ ./vulnix-missing-deriver.patch ];
+      });
+  in {
+    # Concrete scanner package used by the Docker image build and by fleet
+    # host installations. Keeping this as a package output lets the image bake
+    # vulnix into the bootstrap /nix archive instead of evaluating it at every
+    # scheduled scan.
+    packages = forAllScannerSystems (system: {
+      vulnix = patchedVulnixFor system;
+      default = patchedVulnixFor system;
+    });
 
     devShell.x86_64-linux =
       let
