@@ -3,13 +3,13 @@
 # Pi is a minimal terminal coding harness — the agent that actually does the
 # coding work (read, write, edit, bash tools). Omnigent's runner drives pi via
 # RPC mode (JSONL over stdin/stdout). Pi's LLM requests flow through the
-# analytics pipeline (to AI Dashboard Proxy 1).
+# analytics pipeline (to LiteLLM).
 #
 # Reference: https://github.com/earendil-works/pi
 # RPC docs:  https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md
 #
 # Architecture:
-#   Omnigent (server) → runner spawns → Pi (RPC mode) → LLM requests → AI Dashboard Proxy 1 → pipeline
+#   Omnigent (server) → runner spawns → Pi (RPC mode) → LLM requests → LiteLLM → pipeline
 #
 # Pi runs in four modes: interactive (TUI), print/JSON, RPC (process integration),
 # and SDK (embedding). This container runs pi in RPC mode, exposed via a small
@@ -51,7 +51,7 @@ services:
   # Pi Coding Agent (RPC mode)
   # The harness that executes coding loops. Omnigent's runner drives this via
   # the RPC HTTP bridge. Pi's LLM requests are routed to the analytics pipeline
-  # entry point (AI Dashboard Proxy 1) via a custom provider config.
+  # entry point (LiteLLM) via a custom provider config.
   pi:
     build:
       context: .
@@ -75,16 +75,20 @@ services:
 
       # ── Pi Agent Config ───────────────────────────────
       # Provider/model: pi uses a custom provider pointing at the pipeline entry.
-      # The pipeline entry (AI Dashboard Proxy 1) speaks OpenAI-compatible API,
+      # The pipeline entry (LiteLLM) speaks OpenAI-compatible API,
       # so pi treats it as an OpenAI provider with a custom base URL.
-      - PI_PROVIDER=${PI_PROVIDER:-openai}
-      - PI_MODEL=${PI_MODEL:-claude-sonnet-4-20250514}
-      # Base URL for LLM requests — points at the pipeline entry (AI Dashboard Proxy 1).
+      - PI_PROVIDER=${PI_PROVIDER:-pipeline}
+      - PI_MODEL=${PI_MODEL:-auto}
+      # Base URL for LLM requests — points at the pipeline entry (LiteLLM).
       # This ensures all pi LLM traffic flows through the analytics pipeline.
-      - PI_API_BASE_URL=${PI_API_BASE_URL:-http://ai-dashboard-proxy-1:8081/v1}
+      - PI_API_BASE_URL=${PI_API_BASE_URL:-http://litellm:4000/v1}
       # API key is injected from vault — pi passes it through to the pipeline as
       # the upstream auth token. The pipeline itself handles real provider auth.
       - PI_API_KEY=${PI_API_KEY:?Set PI_API_KEY in .env (use vault for client deploys)}
+      # Direct provider selections are rendered only when enabled. Ansible sets
+      # these automatically from vault_xai_api_key / vault_cursor_api_key.
+      - PI_GROK_ENABLED=${PI_GROK_ENABLED:-0}
+      - PI_CURSOR_ENABLED=${PI_CURSOR_ENABLED:-0}
 
       # ── Windsurf Plugin (pi-windsurf) ─────────────────
       # Credentials are mounted as a volume (see volumes section).
@@ -157,7 +161,7 @@ services:
         ipv4_address: ${PI_DEBUG_DASHBOARD_IP:-172.35.255.98}
     environment:
       - PI_API_KEY=${PI_API_KEY:?Set PI_API_KEY in .env}
-      - PI_API_BASE_URL=${PI_API_BASE_URL:-http://ai-dashboard-proxy-1:8081/v1}
+      - PI_API_BASE_URL=${PI_API_BASE_URL:-http://litellm:4000/v1}
       - PUID=${PI_PUID:-1001}
       - PGID=${PI_PGID:-1001}
     volumes:

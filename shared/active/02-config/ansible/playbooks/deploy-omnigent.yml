@@ -5,7 +5,7 @@
 # coding loops. Pi's LLM requests route through the AI analytics pipeline.
 #
 # Stack: Omnigent (server + Postgres) + Pi (RPC mode, HTTP-to-stdin bridge)
-# Pipeline: Omnigent → Pi → AI Dashboard Proxy 1 → ... → Internet
+# Pipeline: Omnigent → Pi → LiteLLM → Headroom → OmniRoute → Iron-Proxy → Internet
 #
 # This playbook uses community.docker modules (docker_container, docker_network,
 # docker_volume, docker_image) per the architectural invariants in AGENTS.md.
@@ -346,10 +346,12 @@
           PI_RPC_PORT: "{{ infra_port_ai_pi_container | default(infra_port_ai_dashboard_host) }}"
           PI_RPC_HOST: "{{ infra_network_bind_all }}"
           # ── Pi Agent Config ───────────────────────────────
-          PI_PROVIDER: "{{ pi_provider | default('openai') }}"
-          PI_MODEL: "{{ pi_model | default('claude-sonnet-4-20250514') }}"  # project-lint: disable=magic-int  model identifier/version string, not an operational value
-          PI_API_BASE_URL: "{{ pi_api_base_url | default('http://ai-dashboard-proxy-1:{{ infra_port_nix_ncro_host }}/v1') }}"
+          PI_PROVIDER: "{{ pi_provider | default('pipeline') }}"
+          PI_MODEL: "{{ pi_model | default('auto') }}"
+          PI_API_BASE_URL: "{{ pi_api_base_url | default('http://litellm:' ~ (infra_port_ai_litellm_container | string) ~ '/v1') }}"
           PI_API_KEY: "{{ pi_api_key }}"
+          PI_GROK_ENABLED: "{{ (pi_grok_enabled | default(vault_xai_api_key | default('') | length > 0)) | bool | string }}"
+          PI_CURSOR_ENABLED: "{{ (pi_cursor_enabled | default(vault_cursor_api_key | default('') | length > 0)) | bool | string }}"
           # ── Egress Proxy (iron-proxy → NordVPN) ──────────
           HTTP_PROXY: "{{ pi_http_proxy | default('http://{{ infra_network_ai_subnet_ip_17 }}:{{ infra_port_proxy_dashboard_host }}') }}"
           HTTPS_PROXY: "{{ pi_https_proxy | default('http://{{ infra_network_ai_subnet_ip_17 }}:{{ infra_port_proxy_dashboard_host }}') }}"
@@ -460,7 +462,7 @@
           - Pi (RPC bridge): http://{{ pi_container_ip | default(infra_network_proxy_subnet_ip_30) }}:{{ infra_port_ai_pi_container | default(infra_port_ai_dashboard_host) }} (coding agent harness)
           ----------------------------------------
           Pipeline Flow:
-          Omnigent → Pi → AI Dashboard Proxy 1 → Privacy Orchestrator → Headroom → OmniRoute → Forge → AI Dashboard Proxy 2 → Iron-Proxy → NordVPN → Internet
+          Omnigent → Pi → LiteLLM → Headroom → OmniRoute → Iron-Proxy → Internet
           ----------------------------------------
           Public Access:
           - Web UI: https://{{ infra_domain_ai_omnigent | default('aiif.' ~ (infra_domain_base | default('example.com'))) }}

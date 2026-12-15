@@ -85,7 +85,7 @@ The role performs the following tasks:
 5. **Health Verification**: Waits for the service to become healthy
 6. **Managed Configuration**: Pushes a partial config (provider nodes,
    connections, and the `kckinaicombo`, `kckinai-abliterated`, `free`,
-   `kckinai`, `openrouter` combos) via
+   `kckinai`, `grok`, `cursor`, `openrouter` combos) via
    `/api/settings/import-json`. Uses
    INSERT OR REPLACE - only entities in `managed-config.json.j2` are
    reconciled; UI changes to other entities are preserved. Disable with
@@ -132,7 +132,39 @@ The managed config maintains these combos:
 | `kckinai-abliterated` | kckinai-abliterated only | Explicit opt-in for uncensored weights |
 | `free` | kckinai-vllm, kckinai-abliterated, freellmapi | Strict free+local pool — never paid cloud |
 | `kckinai` | kckinai-vllm (primary), kckinai-abliterated (fallback) | Local inference host only |
+| `grok` | xai/grok-4.6 (configurable) | Direct xAI Grok route; only pushed when the vault carries `vault_xai_api_key` |
+| `cursor` | cursor-api/auto (configurable) | Direct Cursor API route; only pushed when the vault carries `vault_cursor_api_key` |
 | `openrouter` | openrouter/auto | Paid OpenRouter catalog; only pushed when the vault carries `vault_openrouter_api_key` |
+
+
+### xAI Grok and Cursor API wiring
+
+When the client vault contains a non-empty `vault_xai_api_key`, the role adds
+an `xai` provider connection using OmniRoute's built-in xAI backend, includes
+`xai/{{ ai_omniroute_managed_xai_model }}` in `kckinaicombo`, and pushes a
+direct `grok` combo. The default direct model is `grok-4.6`; override
+`ai_omniroute_managed_xai_model` when xAI retires it.
+
+When the client vault contains a non-empty `vault_cursor_api_key`, the role
+adds a `cursor-api` provider connection using OmniRoute's built-in Cursor API
+backend, includes `cursor-api/{{ ai_omniroute_managed_cursor_model }}` in
+`kckinaicombo`, and pushes a direct `cursor` combo. The default direct model
+is Cursor's `auto` meta-router. This expects a Cursor user API key
+(`crsr_...`) from `https://cursor.com/dashboard/api`; OmniRoute exchanges it
+for short-lived session tokens server-side. It is not the Cursor IDE OAuth
+provider.
+
+Both providers still receive requests through the normal pipeline path
+(LiteLLM → Headroom → OmniRoute). "Direct" here means the dedicated LiteLLM
+model bypasses the broad auto combo and pins one downstream provider; it does
+not bypass Headroom. Provider egress from OmniRoute traverses iron-proxy (warn
+mode logs and allows); if enforcement mode is enabled, allowlist `api.x.ai`
+for xAI and `api2.cursor.sh` for Cursor.
+
+Because the managed import is partial upsert, removing a vault key after it
+was previously deployed stops pushing those entities but does not delete the
+old OmniRoute rows. Remove stale xAI/Cursor connections or combos in the UI if
+a key is retired.
 
 ### OpenRouter wiring
 

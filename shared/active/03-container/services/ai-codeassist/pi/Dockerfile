@@ -32,9 +32,9 @@ COPY rpc-bridge.py /app/rpc-bridge.py
 RUN chmod +x /app/rpc-bridge.py && chown pi:pi /app/rpc-bridge.py
 
 # Configure pi to use the pipeline entry as its LLM endpoint.
-# pi reads custom providers from ~/.pi/agent/models.json.
-# The pipeline entry (AI Dashboard Proxy 1) speaks OpenAI-compatible API.
-COPY --chown=pi:pi models.json /home/pi/.pi/agent/models.json
+# The RPC bridge renders this template into ~/.pi/agent/models.json at startup.
+# The pipeline entry (LiteLLM) speaks OpenAI-compatible API.
+COPY --chown=pi:pi models.json /app/models.json
 
 # Install pi-windsurf plugin as the pi user (installs to ~/.pi/agent/)
 # The plugin runs a local proxy at 127.0.0.1:42100 that translates OpenAI API →

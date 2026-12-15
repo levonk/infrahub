@@ -22,12 +22,12 @@ Omnigent (server)
 │    └─ spawns `pi --mode rpc` per session         │
 │       └─ JSONL over stdin/stdout                 │
 │                                                  │
-│  LLM requests → AI Dashboard Proxy 1 (:8081)     │
+│  LLM requests → LiteLLM (:4000)                 │
 │    (via custom "pipeline" provider in models.json)│
 └──────────────────────────────────────────────────┘
     │
     ▼ LLM requests enter the analytics pipeline
-AI Dashboard Proxy 1 → Privacy Orchestrator → Headroom → OmniRoute → Forge → ...
+LiteLLM → Headroom → OmniRoute → Iron-Proxy → ...
 ```
 
 ### Why Containerized Pi?
@@ -41,11 +41,11 @@ For local-runner deploys (laptop), you typically don't need this container — j
 Pi is the **harness layer** — it sits between Omnigent (the orchestrator) and the analytics pipeline (the observer/optimizer). Pi's LLM requests flow through the pipeline:
 
 ```
-Omnigent → Pi (harness) → AI Dashboard Proxy 1 → Privacy Orchestrator → Headroom → OmniRoute → Forge → AI Dashboard Proxy 2 → Iron-Proxy → NordVPN → Internet
-(server)   (RPC mode)        (Entry)              (PII Detection)    (Compression)   (Routing)       (Tool Calling)        (Pre-Egress)    (Security)    (Privacy)
+Omnigent → Pi (harness) → LiteLLM → Headroom → OmniRoute → Iron-Proxy → Internet
+(server)   (RPC mode)        (auth/PII)  (compression)  (routing)       (security)
 ```
 
-Pi is configured with a custom "pipeline" provider (see `models.json`) that points its LLM requests at `http://ai-dashboard-proxy-1:8081/v1` — the pipeline entry point. This ensures all pi LLM traffic flows through the analytics pipeline for collection, PII detection, compression, routing, and security enforcement.
+Pi is configured with a custom "pipeline" provider (see `models.json`) that points its LLM requests at `http://litellm:4000/v1` — the pipeline entry point. This ensures all pi LLM traffic flows through the analytics pipeline for collection, PII detection, compression, routing, and security enforcement.
 
 See `shared/docs/pipelines/ai/PIPELINE-AI.md` for the full pipeline architecture.
 
@@ -61,15 +61,19 @@ See `.env.example` for the full variable reference. Key variables:
 | --- | --- | --- |
 | `PI_API_KEY` | API key passed through to the pipeline (required) | — (vault) |
 | `PI_RPC_PORT` | RPC HTTP bridge port | `8090` |
-| `PI_PROVIDER` | LLM provider name | `openai` |
-| `PI_MODEL` | Default model ID | `claude-sonnet-4-20250514` |
-| `PI_API_BASE_URL` | LLM endpoint (pipeline entry) | `http://ai-dashboard-proxy-1:8081/v1` |
+| `PI_PROVIDER` | LLM provider name | `pipeline` |
+| `PI_MODEL` | Default model ID | `auto` |
+| `PI_API_BASE_URL` | LLM endpoint (pipeline entry) | `http://litellm:4000/v1` |
+| `PI_GROK_ENABLED` | Render the direct `grok` model entry | `0` (Ansible: vault-key presence) |
+| `PI_CURSOR_ENABLED` | Render the direct `cursor` model entry | `0` (Ansible: vault-key presence) |
 | `PI_SESSION_DIR` | Session JSONL storage | `/data/sessions` |
 | `PI_WORKSPACE_DIR` | Code repo mount point | `/workspace` |
 
 ### Custom Provider (models.json)
 
-Pi reads custom providers from `~/.pi/agent/models.json`. This container ships with a `pipeline` provider that routes LLM requests to the analytics pipeline entry (AI Dashboard Proxy 1). The pipeline speaks OpenAI-compatible API, so pi treats it as an OpenAI provider with a custom base URL.
+Pi reads custom providers from `~/.pi/agent/models.json`. This container ships with a `pipeline` provider template that routes LLM requests to the pipeline entry (LiteLLM). The RPC bridge renders `PI_API_BASE_URL` into the live models config at startup; `PI_API_KEY` remains an environment reference (`$PI_API_KEY`) rather than being written to disk. The pipeline speaks OpenAI-compatible API, so pi treats it as an OpenAI provider with a custom base URL.
+
+Available pipeline model IDs include `auto` (default; LiteLLM → Headroom → OmniRoute's broad fallback combo), `grok` (direct xAI route, active when `vault_xai_api_key` is present), and `cursor` (direct Cursor API route, active when `vault_cursor_api_key` is present), plus the legacy Claude/GPT/Gemini aliases. "Direct" means direct provider selection inside OmniRoute — requests still traverse LiteLLM and Headroom.
 
 The `PI_API_KEY` is passed through to the pipeline as the upstream auth token. The pipeline itself handles real provider auth via Iron-Proxy secret injection at the egress boundary.
 
@@ -140,10 +144,11 @@ docker logs pi --tail=50 -f
 
 ## Network Configuration
 
-Pi joins three networks to bridge Omnigent and the analytics pipeline:
+Pi joins four networks to bridge Omnigent and the analytics pipeline:
 - **omnigent-network** (172.36.0.0/16) — communication with the Omnigent server
-- **ai-dashboard-network** (172.35.0.0/16) — LLM requests to AI Dashboard Proxy 1
-- **proxy-chain-network** (172.29.0.0/16) — access to downstream pipeline services
+- **proxy-chain-network** (172.29.0.0/16) — LLM requests to LiteLLM and access to downstream pipeline services
+- **ai-dashboard-network** (172.35.0.0/16) — legacy dashboard adjacency
+- **vpn-network** (172.28.0.0/16) — VPN/egress adjacency
 
 ## Security Considerations
 
