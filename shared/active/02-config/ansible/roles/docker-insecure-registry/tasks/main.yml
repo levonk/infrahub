@@ -1,0 +1,90 @@
+---
+# tasks file for docker-insecure-registry
+
+- name: Validate insecure registry input
+  ansible.builtin.assert:
+    that:
+      - docker_insecure_registry_endpoints is defined
+      - docker_insecure_registry_endpoints is sequence
+      - docker_insecure_registry_endpoints is not string
+    fail_msg: "docker_insecure_registry_endpoints must be a list of host:port registry endpoints."
+  tags: ["always", "validate"]
+
+- name: Check for existing Docker daemon configuration
+  ansible.builtin.stat:
+    path: "{{ docker_insecure_registry_daemon_config_path }}"
+  register: docker_insecure_registry_daemon_stat
+  when: docker_insecure_registry_endpoints | length > 0
+  tags: ["configure", "registry"]
+
+- name: Read existing Docker daemon configuration
+  ansible.builtin.slurp:
+    src: "{{ docker_insecure_registry_daemon_config_path }}"
+  register: docker_insecure_registry_daemon_json
+  when:
+    - docker_insecure_registry_endpoints | length > 0
+    - docker_insecure_registry_daemon_stat.stat.exists | bool
+    - docker_insecure_registry_daemon_stat.stat.size | int > 0
+  tags: ["configure", "registry"]
+
+- name: Parse existing Docker daemon configuration
+  ansible.builtin.set_fact:
+    docker_insecure_registry_existing_config: "{{ (docker_insecure_registry_daemon_json.content | default('e30=')) | b64decode | from_json }}"
+  when: docker_insecure_registry_endpoints | length > 0
+  tags: ["configure", "registry"]
+
+- name: Extract existing insecure registry list
+  ansible.builtin.set_fact:
+    docker_insecure_registry_existing_insecure: "{{ docker_insecure_registry_existing_config.get('insecure-registries', []) }}"
+  when: docker_insecure_registry_endpoints | length > 0
+  tags: ["configure", "registry"]
+
+- name: Validate existing insecure registry list shape
+  ansible.builtin.assert:
+    that:
+      - docker_insecure_registry_existing_insecure is sequence
+      - docker_insecure_registry_existing_insecure is not string
+    fail_msg: "{{ docker_insecure_registry_daemon_config_path }} has a non-list insecure-registries value; fix daemon.json instead of overwriting it."
+  when: docker_insecure_registry_endpoints | length > 0
+  tags: ["configure", "registry", "validate"]
+
+- name: Compute merged insecure registry list
+  ansible.builtin.set_fact:
+    docker_insecure_registry_merged_insecure: "{{ (docker_insecure_registry_existing_insecure + docker_insecure_registry_endpoints) | unique }}"
+  when: docker_insecure_registry_endpoints | length > 0
+  tags: ["configure", "registry"]
+
+- name: Ensure Docker daemon configuration directory exists
+  ansible.builtin.file:
+    path: "{{ docker_insecure_registry_daemon_config_path | dirname }}"
+    state: directory
+    owner: "{{ docker_insecure_registry_daemon_config_owner }}"
+    group: "{{ docker_insecure_registry_daemon_config_group }}"
+    mode: "0755"
+  when:
+    - docker_insecure_registry_endpoints | length > 0
+    - docker_insecure_registry_merged_insecure != docker_insecure_registry_existing_insecure
+  tags: ["configure", "registry"]
+
+- name: Write Docker daemon insecure registry configuration
+  ansible.builtin.copy:
+    content: "{{ docker_insecure_registry_existing_config | combine({'insecure-registries': docker_insecure_registry_merged_insecure}) | to_nice_json }}"
+    dest: "{{ docker_insecure_registry_daemon_config_path }}"
+    owner: "{{ docker_insecure_registry_daemon_config_owner }}"
+    group: "{{ docker_insecure_registry_daemon_config_group }}"
+    mode: "{{ docker_insecure_registry_daemon_config_mode }}"
+  register: docker_insecure_registry_config_write
+  when:
+    - docker_insecure_registry_endpoints | length > 0
+    - docker_insecure_registry_merged_insecure != docker_insecure_registry_existing_insecure
+  tags: ["configure", "registry"]
+
+- name: Restart Docker to apply insecure registry configuration
+  ansible.builtin.service:
+    name: "{{ docker_insecure_registry_service_name }}"
+    state: restarted
+  when:
+    - docker_insecure_registry_restart_service | bool
+    - docker_insecure_registry_config_write is defined
+    - docker_insecure_registry_config_write is changed
+  tags: ["configure", "registry", "restart"]

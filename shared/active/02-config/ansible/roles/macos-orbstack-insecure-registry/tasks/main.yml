@@ -1,0 +1,252 @@
+---
+# Configure OrbStack's Docker engine insecure-registries for the interactive user.
+
+- name: Validate OrbStack insecure registry input
+  ansible.builtin.assert:
+    that:
+      - macos_orbstack_insecure_registry_endpoints is defined
+      - macos_orbstack_insecure_registry_endpoints is sequence
+      - macos_orbstack_insecure_registry_endpoints is not string
+    fail_msg: "macos_orbstack_insecure_registry_endpoints must be a list of host:port registry endpoints."
+  tags: ["always", "validate"]
+
+- name: Resolve requested macOS container runtime
+  ansible.builtin.set_fact:
+    macos_orbstack_requested_runtime: "{{ infra_app_container_runtime | default(macos_container_runtime | default('auto')) }}"
+  tags: ["always", "validate"]
+
+- name: Auto-detect macOS container runtime
+  ansible.builtin.set_fact:
+    macos_orbstack_effective_runtime: >-
+      {{ 'apple-container'
+         if (ansible_facts['distribution_version'] is version(macos_orbstack_apple_container_min_major, '>=')
+             and ansible_facts['architecture'] == 'arm64')
+         else 'orbstack' }}
+  when: macos_orbstack_requested_runtime == "auto"
+  tags: ["always", "validate"]
+
+- name: Use requested macOS container runtime
+  ansible.builtin.set_fact:
+    macos_orbstack_effective_runtime: "{{ macos_orbstack_requested_runtime }}"
+  when: macos_orbstack_requested_runtime != "auto"
+  tags: ["always", "validate"]
+
+- name: Detect console user for OrbStack
+  ansible.builtin.command: stat -f%Su /dev/console
+  register: macos_orbstack_console_user
+  changed_when: false
+  failed_when: false
+  when:
+    - macos_orbstack_insecure_registry_enabled | bool
+    - macos_orbstack_effective_runtime == "orbstack"
+    - macos_orbstack_insecure_registry_endpoints | length > 0
+  tags: ["configure", "registry"]
+
+- name: Initialize OrbStack service user
+  ansible.builtin.set_fact:
+    macos_orbstack_effective_user: "{{ macos_orbstack_service_user | default('', true) }}"
+  when:
+    - macos_orbstack_insecure_registry_enabled | bool
+    - macos_orbstack_effective_runtime == "orbstack"
+    - macos_orbstack_insecure_registry_endpoints | length > 0
+  tags: ["configure", "registry"]
+
+- name: Fall back to console user for OrbStack
+  ansible.builtin.set_fact:
+    macos_orbstack_effective_user: "{{ macos_orbstack_console_user.stdout | trim }}"
+  when:
+    - macos_orbstack_insecure_registry_enabled | bool
+    - macos_orbstack_effective_runtime == "orbstack"
+    - macos_orbstack_insecure_registry_endpoints | length > 0
+    - macos_orbstack_effective_user | length == 0
+    - macos_orbstack_console_user.rc | default(-1) == 0
+  tags: ["configure", "registry"]
+
+- name: Validate OrbStack service user
+  ansible.builtin.assert:
+    that:
+      - macos_orbstack_effective_user is defined
+      - macos_orbstack_effective_user | length > 0
+    fail_msg: >-
+      Could not resolve the interactive macOS user for OrbStack. Set
+      macos_orbstack_service_user or macos_gui_user for this host.
+  when:
+    - macos_orbstack_insecure_registry_enabled | bool
+    - macos_orbstack_effective_runtime == "orbstack"
+    - macos_orbstack_insecure_registry_endpoints | length > 0
+  tags: ["configure", "registry", "validate"]
+
+- name: Probe OrbStack CLI locations
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "/Users/{{ macos_orbstack_effective_user }}/.orbstack/bin/orb"
+    - "/usr/local/bin/orb"
+    - "/opt/homebrew/bin/orb"
+  register: macos_orbstack_cli_candidates
+  when:
+    - macos_orbstack_insecure_registry_enabled | bool
+    - macos_orbstack_effective_runtime == "orbstack"
+    - macos_orbstack_insecure_registry_endpoints | length > 0
+  tags: ["configure", "registry"]
+
+- name: Resolve OrbStack CLI path
+  ansible.builtin.set_fact:
+    macos_orbstack_orb_binary_resolved: >-
+      {{ (macos_orbstack_orb_binary | default('', true) | length > 0) | ternary(
+           macos_orbstack_orb_binary,
+           macos_orbstack_cli_candidates.results
+             | selectattr('stat.exists', 'equalto', true)
+             | map(attribute='item')
+             | first
+             | default('')) }}
+  when:
+    - macos_orbstack_insecure_registry_enabled | bool
+    - macos_orbstack_effective_runtime == "orbstack"
+    - macos_orbstack_insecure_registry_endpoints | length > 0
+  tags: ["configure", "registry"]
+
+- name: Validate OrbStack CLI path
+  ansible.builtin.assert:
+    that:
+      - macos_orbstack_orb_binary_resolved is defined
+      - macos_orbstack_orb_binary_resolved | length > 0
+    fail_msg: >-
+      OrbStack CLI was not found in ~/.orbstack/bin, /usr/local/bin, or
+      /opt/homebrew/bin. Start OrbStack once or set macos_orbstack_orb_binary.
+  when:
+    - macos_orbstack_insecure_registry_enabled | bool
+    - macos_orbstack_effective_runtime == "orbstack"
+    - macos_orbstack_insecure_registry_endpoints | length > 0
+    - macos_orbstack_restart_docker | bool
+  tags: ["configure", "registry", "validate"]
+
+- name: Check existing OrbStack Docker engine configuration
+  ansible.builtin.stat:
+    path: "/Users/{{ macos_orbstack_effective_user }}/.orbstack/config/docker.json"
+  register: macos_orbstack_docker_config_stat
+  become: true
+  become_user: "{{ macos_orbstack_effective_user }}"
+  when:
+    - macos_orbstack_insecure_registry_enabled | bool
+    - macos_orbstack_effective_runtime == "orbstack"
+    - macos_orbstack_insecure_registry_endpoints | length > 0
+  tags: ["configure", "registry"]
+
+- name: Read existing OrbStack Docker engine configuration
+  ansible.builtin.slurp:
+    src: "/Users/{{ macos_orbstack_effective_user }}/.orbstack/config/docker.json"
+  register: macos_orbstack_docker_config_json
+  become: true
+  become_user: "{{ macos_orbstack_effective_user }}"
+  when:
+    - macos_orbstack_insecure_registry_enabled | bool
+    - macos_orbstack_effective_runtime == "orbstack"
+    - macos_orbstack_insecure_registry_endpoints | length > 0
+    - macos_orbstack_docker_config_stat.stat.exists | bool
+    - macos_orbstack_docker_config_stat.stat.size | int > 0
+  tags: ["configure", "registry"]
+
+- name: Parse existing OrbStack Docker engine configuration
+  ansible.builtin.set_fact:
+    macos_orbstack_existing_config: "{{ (macos_orbstack_docker_config_json.content | default('e30=')) | b64decode | from_json }}"
+  when:
+    - macos_orbstack_insecure_registry_enabled | bool
+    - macos_orbstack_effective_runtime == "orbstack"
+    - macos_orbstack_insecure_registry_endpoints | length > 0
+  tags: ["configure", "registry"]
+
+- name: Extract existing OrbStack insecure registry list
+  ansible.builtin.set_fact:
+    macos_orbstack_existing_insecure: "{{ macos_orbstack_existing_config.get('insecure-registries', []) }}"
+  when:
+    - macos_orbstack_insecure_registry_enabled | bool
+    - macos_orbstack_effective_runtime == "orbstack"
+    - macos_orbstack_insecure_registry_endpoints | length > 0
+  tags: ["configure", "registry"]
+
+- name: Validate existing OrbStack insecure registry list shape
+  ansible.builtin.assert:
+    that:
+      - macos_orbstack_existing_insecure is sequence
+      - macos_orbstack_existing_insecure is not string
+    fail_msg: "OrbStack docker.json has a non-list insecure-registries value; fix it instead of overwriting it."
+  when:
+    - macos_orbstack_insecure_registry_enabled | bool
+    - macos_orbstack_effective_runtime == "orbstack"
+    - macos_orbstack_insecure_registry_endpoints | length > 0
+  tags: ["configure", "registry", "validate"]
+
+- name: Compute merged OrbStack insecure registry list
+  ansible.builtin.set_fact:
+    macos_orbstack_merged_insecure: "{{ (macos_orbstack_existing_insecure + macos_orbstack_insecure_registry_endpoints) | unique }}"
+  when:
+    - macos_orbstack_insecure_registry_enabled | bool
+    - macos_orbstack_effective_runtime == "orbstack"
+    - macos_orbstack_insecure_registry_endpoints | length > 0
+  tags: ["configure", "registry"]
+
+- name: Ensure OrbStack config directory exists
+  ansible.builtin.file:
+    path: "/Users/{{ macos_orbstack_effective_user }}/.orbstack/config"
+    state: directory
+    owner: "{{ macos_orbstack_effective_user }}"
+    group: "staff"
+    mode: "0755"
+  become: true
+  when:
+    - macos_orbstack_insecure_registry_enabled | bool
+    - macos_orbstack_effective_runtime == "orbstack"
+    - macos_orbstack_insecure_registry_endpoints | length > 0
+    - macos_orbstack_merged_insecure != macos_orbstack_existing_insecure
+  tags: ["configure", "registry"]
+
+- name: Write OrbStack Docker insecure registry configuration
+  ansible.builtin.copy:
+    content: "{{ macos_orbstack_existing_config | combine({'insecure-registries': macos_orbstack_merged_insecure}) | to_nice_json }}"
+    dest: "/Users/{{ macos_orbstack_effective_user }}/.orbstack/config/docker.json"
+    owner: "{{ macos_orbstack_effective_user }}"
+    group: "staff"
+    mode: "0600"
+  register: macos_orbstack_config_write
+  become: true
+  when:
+    - macos_orbstack_insecure_registry_enabled | bool
+    - macos_orbstack_effective_runtime == "orbstack"
+    - macos_orbstack_insecure_registry_endpoints | length > 0
+    - macos_orbstack_merged_insecure != macos_orbstack_existing_insecure
+  tags: ["configure", "registry"]
+
+- name: Restart OrbStack Docker engine
+  ansible.builtin.command: "{{ macos_orbstack_orb_binary_resolved }} restart docker"
+  become: true
+  become_user: "{{ macos_orbstack_effective_user }}"
+  environment:
+    HOME: "/Users/{{ macos_orbstack_effective_user }}"
+  when:
+    - macos_orbstack_restart_docker | bool
+    - macos_orbstack_config_write is defined
+    - macos_orbstack_config_write is changed
+  tags: ["configure", "registry", "restart"]
+
+- name: Report OrbStack registry configuration state
+  ansible.builtin.debug:
+    msg: >-
+      OrbStack registry configuration {{ 'updated' if macos_orbstack_config_write is defined and macos_orbstack_config_write is changed else 'already current' }}
+      for user {{ macos_orbstack_effective_user }} with endpoints {{ macos_orbstack_merged_insecure | join(', ') }}.
+  when:
+    - macos_orbstack_insecure_registry_enabled | bool
+    - macos_orbstack_effective_runtime == "orbstack"
+    - macos_orbstack_insecure_registry_endpoints | length > 0
+  tags: ["configure", "registry", "summary"]
+
+- name: Report OrbStack registry configuration skipped
+  ansible.builtin.debug:
+    msg: >-
+      OrbStack insecure registry configuration skipped (runtime={{ macos_orbstack_effective_runtime | default('unknown') }},
+      enabled={{ macos_orbstack_insecure_registry_enabled | bool }}, endpoints={{ macos_orbstack_insecure_registry_endpoints | length }}).
+  when:
+    - not (macos_orbstack_insecure_registry_enabled | bool)
+      or macos_orbstack_effective_runtime != "orbstack"
+      or macos_orbstack_insecure_registry_endpoints | length == 0
+  tags: ["always", "summary"]

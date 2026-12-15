@@ -3,7 +3,7 @@
 
 Reads:
   - shared/active/02-config/ansible/infrastructure/{ports,domains,networks,services,storage}.yml
-  - levonk/active/02-config/ansible/infrastructure/{ports,domains,networks,storage}.yml  (client overrides)
+  - levonk/active/02-config/ansible/infrastructure/{ports,domains,networks,storage,services}.yml  (client overrides)
 
 Produces:
   - levonk/SERVICES.md  (in the private client submodule, viewable on GitHub)
@@ -843,6 +843,7 @@ def main():
     shared_networks = load_yaml(SHARED_INFRA / "networks.yml")
     shared_storage = load_yaml(SHARED_INFRA / "storage.yml")
     services_raw = load_yaml(SHARED_INFRA / "services.yml")
+    client_services_raw = {} if shared_only else load_yaml(CLIENT_INFRA / "services.yml")
 
     if shared_only:
         # Shared-defaults-only mode: skip client overrides entirely
@@ -868,16 +869,22 @@ def main():
     all_vars.update(all_networks)
     all_vars.update(all_storage)
 
-    # Services can be a top-level list or under a "services:" key
-    # Chains are optional, under a "chains:" key (only when services_raw is a dict)
-    chains = []
-    if isinstance(services_raw, list):
-        services = services_raw
-    elif isinstance(services_raw, dict):
-        services = services_raw.get("services", [])
-        chains = services_raw.get("chains", [])
-    else:
-        services = []
+    # Services can be a top-level list or under a "services:" key.
+    # Chains are optional, under a "chains:" key (only when the source is a dict).
+    # Client-specific service entries are appended in full mode so private
+    # machine-specific deployments appear in the client catalog without making
+    # the shared catalog client-aware.
+    def split_services(data):
+        if isinstance(data, list):
+            return data, []
+        if isinstance(data, dict):
+            return data.get("services", []), data.get("chains", [])
+        return [], []
+
+    shared_services, chains = split_services(services_raw)
+    client_services, client_chains = split_services(client_services_raw)
+    services = list(shared_services) + list(client_services)
+    chains = list(chains) + list(client_chains)
 
     if not services:
         print("ERROR: No services found in services.yml", file=sys.stderr)
@@ -916,7 +923,7 @@ def main():
         md_parts.append("")
         md_parts.append(f"> **Auto-generated** from `infrastructure/*.yml` — last updated: {now}")
         md_parts.append(f"> Regenerate with: `just generate-service-catalog`")
-        md_parts.append(f"> Source: `shared/active/02-config/ansible/infrastructure/services.yml`")
+        md_parts.append(f"> Source: `shared/active/02-config/ansible/infrastructure/services.yml` + `levonk/active/02-config/ansible/infrastructure/services.yml`")
         md_parts.append("")
 
     # Quick stats

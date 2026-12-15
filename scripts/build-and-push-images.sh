@@ -13,6 +13,10 @@
 #   scripts/build-and-push-images.sh --check headroom  # exit 0 if up-to-date, 1 if stale/missing
 #   FORCE_REBUILD=1 scripts/build-and-push-images.sh headroom  # force rebuild one
 #   PLATFORMS=linux/amd64 scripts/build-and-push-images.sh localnet-p2p-freenet  # override platforms
+#   LAN_REGISTRY=100.120.164.114:5000 scripts/build-and-push-images.sh localnet-base-nix-sidecar
+#       # also push the same build manifest to the LAN satellite registry (default)
+#   MIRROR_REGISTRIES=off scripts/build-and-push-images.sh headroom  # disable mirror pushes
+#   MIRROR_REQUIRED=1 scripts/build-and-push-images.sh headroom      # fail if a mirror is unreachable
 #   scripts/build-and-push-images.sh --force --pull --no-cache --with-deps localnet-proxy-tor
 #       # security refresh: pull fresh bases, disable buildx cache, build base images first
 #
@@ -21,6 +25,14 @@
 #   --pull        Pass --pull to docker buildx so mutable base tags are refreshed
 #   --no-cache    Pass --no-cache to docker buildx so package-install layers rerun
 #   --with-deps   Build localnet-base-* dependencies before dependent images
+#
+# Mirror registries:
+#   LAN_REGISTRY defaults to the levonk LAN satellite registry. MIRROR_REGISTRIES
+#   may contain additional space- or comma-separated host:port endpoints. When a
+#   mirror is reachable, the buildx invocation tags the same build for canonical
+#   and mirror registries in one push operation, so both receive one identical
+#   multi-arch manifest. Unreachable mirrors are skipped with a warning unless
+#   MIRROR_REQUIRED=1. Set LAN_REGISTRY or MIRROR_REGISTRIES empty/off to disable.
 #
 # Per AGENTS.md Invariant #2: build on Mac → push to registry → pull on target.
 # NEVER build on the target host.
@@ -33,6 +45,12 @@
 set -euo pipefail
 
 REGISTRY="${REGISTRY:-100.90.22.85:5000}"
+LAN_REGISTRY="${LAN_REGISTRY-100.120.164.114:5000}"
+MIRROR_REGISTRIES="${MIRROR_REGISTRIES-$LAN_REGISTRY}"
+MIRROR_REQUIRED="${MIRROR_REQUIRED:-0}"
+case "${MIRROR_REGISTRIES}" in
+  off|OFF|none|NONE) MIRROR_REGISTRIES="" ;;
+esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SERVICES="$ROOT/shared/active/03-container/services"
 # Default: build both architectures so one :latest tag serves all hosts.
@@ -116,6 +134,19 @@ compute_ctxhash() {  # <context-path> → hash
   "$find_bin" "$1" -type f -exec sha256sum {} + 2>/dev/null | sort | sha256sum | cut -c1-12
 }
 
+MANIFEST_ACCEPT="application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json"
+
+registry_reachable() {  # <registry-host:port>
+  curl -sf --max-time 3 -o /dev/null "http://$1/v2/" 2>/dev/null
+}
+
+manifest_digest() {  # <registry-host:port> <image-name> → digest or empty
+  curl -fsSI --max-time 5 \
+    -H "Accept: $MANIFEST_ACCEPT" \
+    "http://$1/v2/$2/manifests/latest" 2>/dev/null \
+    | awk 'tolower($1) == "docker-content-digest:" {gsub(/\r/, "", $2); print $2; exit}'
+}
+
 list_images() {
   for entry in "${IMAGES[@]}"; do
     IFS='|' read -r name dockerfile context platforms <<< "$entry"
@@ -145,6 +176,26 @@ is_stale() {  # <name> <ctx-path>
   if [ "$current_hash" != "$cached_hash" ]; then
     return 0  # context changed → stale
   fi
+
+  # A reachable mirror must contain the same manifest digest before the image
+  # counts as fresh. Unreachable mirrors do not force a rebuild unless the
+  # operator explicitly requires mirror synchronization.
+  local canonical_digest mirror mirror_digest
+  canonical_digest="$(manifest_digest "$REGISTRY" "$name")"
+  for mirror in ${MIRROR_REGISTRIES//,/ }; do
+    [ -n "$mirror" ] || continue
+    [ "$mirror" != "$REGISTRY" ] || continue
+    if ! registry_reachable "$mirror"; then
+      if [ "$MIRROR_REQUIRED" = "1" ]; then
+        return 0  # required mirror unavailable → stale
+      fi
+      continue
+    fi
+    mirror_digest="$(manifest_digest "$mirror" "$name")"
+    if [ -z "$mirror_digest" ] || [ "$mirror_digest" != "$canonical_digest" ]; then
+      return 0  # mirror missing or diverged → stale
+    fi
+  done
   return 1  # up-to-date
 }
 
@@ -168,22 +219,58 @@ build_and_push() {  # <name> <dockerfile> <context> <platforms-override>
   ctx_hash="$(compute_ctxhash "$ctx_path")"
   local label="ctxhash=$ctx_hash"
 
+  # Resolve mirror registries before the freshness decision. A cached canonical
+  # build is still rebuilt/pushed when a reachable mirror is missing the same
+  # manifest digest; including every tag in one buildx invocation keeps the
+  # canonical and mirror manifests identical.
+  local reachable_mirrors=()
+  local unreachable_mirrors=()
+  local mirror
+  for mirror in ${MIRROR_REGISTRIES//,/ }; do
+    [ -n "$mirror" ] || continue
+    [ "$mirror" != "$REGISTRY" ] || continue
+    if registry_reachable "$mirror"; then
+      reachable_mirrors+=("$mirror")
+    else
+      unreachable_mirrors+=("$mirror")
+    fi
+  done
+
+  if [ "${#unreachable_mirrors[@]}" -gt 0 ]; then
+    if [ "$MIRROR_REQUIRED" = "1" ]; then
+      echo "ERROR: $name — mirror registry unreachable: ${unreachable_mirrors[*]}" >&2
+      return 1
+    fi
+    echo "WARN: $name — mirror registry unreachable, pushing canonical only: ${unreachable_mirrors[*]}" >&2
+  fi
+
+  local canonical_digest=""
+  canonical_digest="$(manifest_digest "$REGISTRY" "$name")"
+  local mirror_sync_needed=0
+  local mirror_digest=""
+  for mirror in "${reachable_mirrors[@]+"${reachable_mirrors[@]}"}"; do
+    mirror_digest="$(manifest_digest "$mirror" "$name")"
+    if [ -z "$mirror_digest" ] || [ "$mirror_digest" != "$canonical_digest" ]; then
+      mirror_sync_needed=1
+      break
+    fi
+  done
+
   # Staleness check (skipped under FORCE_REBUILD).
   if [ "${FORCE_REBUILD:-0}" != "1" ]; then
     local cached_hash
     cached_hash="$(cache_get "$name")"
-    local manifest_ok=0
-    # Use curl (not `docker manifest inspect`) — see is_stale() for rationale.
-    curl -sf -o /dev/null \
-      -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json" \
-      "http://$REGISTRY/v2/$name/manifests/latest" 2>/dev/null && manifest_ok=1
-    if [ "$manifest_ok" = "1" ] && [ "$ctx_hash" = "$cached_hash" ]; then
-      echo "CACHED: $name — manifest present and context hash unchanged ($ctx_hash), skipping"
+    if [ -n "$canonical_digest" ] && [ "$ctx_hash" = "$cached_hash" ] && [ "$mirror_sync_needed" = "0" ]; then
+      echo "CACHED: $name — manifests synchronized and context hash unchanged ($ctx_hash), skipping"
       return 0
     fi
   fi
 
-  echo "BUILD: $name  ($df_path)  [platforms=$platforms, ctxhash=$ctx_hash]"
+  local mirror_note=""
+  if [ "${#reachable_mirrors[@]}" -gt 0 ]; then
+    mirror_note=", mirrors=${reachable_mirrors[*]}"
+  fi
+  echo "BUILD: $name  ($df_path)  [platforms=$platforms, ctxhash=$ctx_hash$mirror_note]"
   # Auto-inject --build-context overrides for any localnet-base-* base images
   # referenced in the Dockerfile, so buildx's container driver resolves them
   # from the local registry instead of Docker Hub. No Dockerfile edits needed.
@@ -209,10 +296,15 @@ build_and_push() {  # <name> <dockerfile> <context> <platforms-override>
     buildx_cache_args+=(--pull)
   fi
 
+  local tag_args=(-t "$full_tag")
+  for mirror in "${reachable_mirrors[@]+"${reachable_mirrors[@]}"}"; do
+    tag_args+=(-t "$mirror/$name:latest")
+  done
+
   if ! docker buildx build \
     --platform "$platforms" \
     --label "$label" \
-    -t "$full_tag" \
+    "${tag_args[@]}" \
     --push \
     "${build_context_args[@]+"${build_context_args[@]}"}" \
     "${buildx_cache_args[@]+"${buildx_cache_args[@]}"}" \
@@ -223,7 +315,7 @@ build_and_push() {  # <name> <dockerfile> <context> <platforms-override>
   fi
   # Record the context hash of this successful push.
   cache_set "$name" "$ctx_hash"
-  echo "DONE:  $name  (pushed $platforms → $full_tag)"
+  echo "DONE:  $name  (pushed $platforms → $full_tag$mirror_note)"
   echo
 }
 

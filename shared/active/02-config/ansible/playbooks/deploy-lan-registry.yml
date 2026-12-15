@@ -1,0 +1,78 @@
+---
+# Deploy LAN-Local Docker Registry
+# Location: shared/active/02-config/ansible/playbooks/deploy-lan-registry.yml
+#
+# Deploys a satellite Docker registry on an always-on LAN host. LAN Docker
+# consumers pull locally-built fleet images from this registry instead of
+# crossing a relayed or slow tailnet path to the canonical cloud registry.
+#
+# The target inventory group is `lan_registry_hosts`. Client inventory should:
+#   - place the selected Linux Docker host in that group
+#   - set artifact_registry_bind_ip to the host's tailnet IP
+#   - set artifact_registry_endpoint to the advertised host:port endpoint
+#
+# Usage:
+#   ansible-playbook -i levonk/active/02-config/ansible/inventories/localnet.yml \
+#     shared/active/02-config/ansible/playbooks/deploy-lan-registry.yml \
+#     --vault-password-file ~/.ansible/vault_password
+
+- name: "Deploy LAN-local Docker Registry"
+  hosts: lan_registry_hosts
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: "Gather ansible_facts"
+      ansible.builtin.setup:
+        gather_subset: ["all"]
+      tags: ["always"]
+
+    - name: "Load shared infrastructure port, storage, and timing defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+        - storage.yml
+        - timing.yml
+      tags: ["always"]
+
+    - name: "Load client infrastructure port and storage overrides"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+        - storage.yml
+      tags: ["always"]
+
+    - name: "Validate required variables"
+      ansible.builtin.assert:
+        that:
+          - infra_port_registry_host is defined
+          - infra_port_registry_container is defined
+          - infra_storage_registry_volume is defined
+          - infra_registry is defined
+          - artifact_registry_bind_ip is defined
+          - artifact_registry_bind_ip | length > 0
+          - artifact_registry_endpoint is defined
+          - artifact_registry_endpoint | length > 0
+          - ansible_facts['default_ipv4']['address'] is defined
+        fail_msg: >-
+          Missing LAN registry variables. Put the target in lan_registry_hosts
+          and set artifact_registry_bind_ip plus artifact_registry_endpoint in
+          client inventory group_vars.
+        success_msg: "LAN registry variables OK."
+      tags: ["always", "validate"]
+
+  roles:
+    # The registry host is also a potential consumer of fleet images. Configure
+    # dockerd for both the LAN and canonical HTTP endpoints without imposing the
+    # broader docker-engine daemon policy on this pre-existing host.
+    - role: docker-insecure-registry
+      vars:
+        docker_insecure_registry_endpoints:
+          - "{{ artifact_registry_endpoint }}"
+          - "{{ infra_registry }}"
+      tags: ["configure", "registry"]
+
+    - role: artifact-registry
+      tags: ["deploy", "registry"]

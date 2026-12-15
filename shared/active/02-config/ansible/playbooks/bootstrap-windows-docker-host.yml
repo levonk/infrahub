@@ -38,6 +38,11 @@
         gather_subset: ["all"]
       tags: ["always"]
 
+    - name: "Load shared infrastructure timing defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/timing.yml"
+      tags: ["always"]
+
     - name: "Validate required variables"
       ansible.builtin.assert:
         that:
@@ -267,14 +272,15 @@
 
     # ---------------------------------------------------------------------------
     # Configure Docker Desktop insecure-registries
-    # The local registry runs on the OCI server over Tailscale (HTTP, no TLS).
-    # Docker Desktop needs to be configured to trust it.
-    # Tailscale encrypts the transport — no TLS needed on the registry itself.
+    # Fleet registries are reached over Tailscale (HTTP, no TLS). Docker Desktop
+    # must trust both the canonical cloud endpoint and the LAN satellite so it
+    # can fall back or receive emergency canonical-registry pulls.
     # ---------------------------------------------------------------------------
     - name: "Check current Docker daemon config"
       ansible.windows.win_shell:
         cmd: |
-          $configPath = "$env:USERPROFILE\.docker\daemon.json"
+          $interactiveUser = "{{ windows_docker_interactive_user | default(ansible_user) }}"
+          $configPath = "C:\Users\$interactiveUser\.docker\daemon.json"
           if (Test-Path $configPath) {
             Get-Content $configPath -Raw
           } else {
@@ -284,45 +290,61 @@
       changed_when: false
       tags: ["registry", "configure"]
 
-    - name: "Configure Docker Desktop insecure-registries for local registry"
+    - name: "Configure Docker Desktop insecure-registries for fleet registries"
       ansible.windows.win_shell: |
-        $configPath = "$env:USERPROFILE\.docker\daemon.json"
-        $registryUrl = "{{ windows_registry_url }}"
+        $interactiveUser = "{{ windows_docker_interactive_user | default(ansible_user) }}"
+        $configDir = "C:\Users\$interactiveUser\.docker"
+        $configPath = Join-Path $configDir "daemon.json"
+        $registryUrls = @('{{ (windows_insecure_registries | default([windows_registry_url | default('')]) | reject('eq', '') | list) | to_json }}' | ConvertFrom-Json)
 
+        New-Item -ItemType Directory -Force -Path $configDir | Out-Null
         if (Test-Path $configPath) {
           $config = Get-Content $configPath -Raw | ConvertFrom-Json
         } else {
-          $config = @{}
+          $config = [pscustomobject]@{}
+        }
+        if ($null -eq $config) {
+          $config = [pscustomobject]@{}
         }
 
-        # Add insecure-registries if not present
-        if (-not $config.'insecure-registries') {
-          $config | Add-Member -MemberType NoteProperty -Name 'insecure-registries' -Value @($registryUrl)
-        } elseif ($config.'insecure-registries' -notcontains $registryUrl) {
-          $config.'insecure-registries' += $registryUrl
+        if (-not $config.PSObject.Properties['insecure-registries']) {
+          $config | Add-Member -MemberType NoteProperty -Name 'insecure-registries' -Value @()
         }
 
-        # Write UTF-8 without BOM: Set-Content -Encoding UTF8 emits a BOM under
-        # Windows PowerShell 5.x and dockerd refuses to start on a BOM-marked daemon.json.
-        [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new($false))  # project-lint: disable=magic-int  Windows/PowerShell config value, not a standalone magic number
-        Write-Output "Configured insecure-registry: $registryUrl"
+        $changed = $false
+        foreach ($registryUrl in $registryUrls) {
+          if ($config.'insecure-registries' -notcontains $registryUrl) {
+            $config.'insecure-registries' += $registryUrl
+            $changed = $true
+            Write-Output "Configured insecure-registry: $registryUrl"
+          }
+        }
+
+        if ($changed) {
+          # Write UTF-8 without BOM: Set-Content -Encoding UTF8 emits a BOM under
+          # Windows PowerShell 5.x and dockerd refuses to start on a BOM-marked daemon.json.
+          [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new($false))  # project-lint: disable=magic-int  Windows/PowerShell config value, not a standalone magic number
+        } else {
+          Write-Output "Insecure registries already present"
+        }
       register: docker_config_update
       changed_when: "'Configured insecure-registry' in docker_config_update.stdout"
-      when: "windows_registry_url is defined"
+      when: "windows_insecure_registries is defined or windows_registry_url is defined"
       tags: ["registry", "configure"]
 
     - name: "Restart Docker Desktop to apply registry config"
       ansible.windows.win_shell: |
-        Stop-Process -Name "Docker Desktop" -Force -ErrorAction SilentlyContinue
-        Stop-Process -Name "com.docker.backend" -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 5  # project-lint: disable=magic-int  Windows/PowerShell config value, not a standalone magic number
-        Start-Process "C:\Program Files\Docker\Docker\Docker Desktop.exe"
+        docker desktop restart --timeout {{ infra_timeout_request }}
+        if ($LASTEXITCODE -ne 0) {
+          Write-Output "Docker Desktop CLI restart failed"
+          exit $LASTEXITCODE
+        }
         Write-Output "Docker Desktop restarting..."
       register: docker_restart
       changed_when: "'restarting' in docker_restart.stdout"
       when:
         - docker_config_update is changed
-        - windows_registry_url is defined
+        - windows_insecure_registries is defined or windows_registry_url is defined
       tags: ["registry", "restart"]
 
     - name: "Wait for Docker Desktop to be ready after restart"
@@ -345,7 +367,7 @@
       timeout: "{{ infra_timeout_request }}"
       when:
         - docker_config_update is changed
-        - windows_registry_url is defined
+        - windows_insecure_registries is defined or windows_registry_url is defined
       tags: ["registry", "wait"]
 
     # ---------------------------------------------------------------------------

@@ -62,9 +62,9 @@
       tags: ["always", "info"]
 
   vars:
-    # Local image registry is plain HTTP — teach Podman it is insecure.
-    container_podman_insecure_registries:
-      - "{{ infra_registry }}"
+    # Fleet image registries are plain HTTP — teach Podman to trust both the
+    # canonical endpoint and the inventory-selected LAN endpoint when they differ.
+    container_podman_insecure_registries: "{{ [infra_registry, local_registry | default(infra_registry)] | unique }}"
 
   roles:
     - role: container-podman
