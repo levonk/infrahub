@@ -1,0 +1,44 @@
+---
+# Read-only validation for Nous Hermes Agent on opted-in macOS hosts.
+#
+# Runs the ai-nous-hermes role in validate-only mode: install, provisioning,
+# and configuration write tasks are skipped; launcher, rendered configuration,
+# dotenv key wiring, and LiteLLM catalog reachability are checked.
+
+- name: "Validate Nous Hermes Agent — macOS"
+  hosts: macos_hosts
+  gather_facts: true
+  become: false
+
+  pre_tasks:
+    - name: "Load shared infrastructure domains and modes"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - domains.yml
+        - modes.yml
+      tags: ["always"]
+
+    - name: "Load client infrastructure domains"
+      ansible.builtin.include_vars:
+        file: "{{ inventory_dir }}/../infrastructure/domains.yml"
+      tags: ["always"]
+
+    - name: "Validate LiteLLM API domain is available"
+      ansible.builtin.assert:
+        that:
+          - infra_domain_ai_litellm_api is defined
+          - infra_domain_ai_litellm_api | length > 0
+        fail_msg: >-
+          infra_domain_ai_litellm_api is not defined. Check the shared and client
+          infrastructure/domains.yml files loaded by this playbook.
+        success_msg: "LiteLLM API domain variable is available."
+      when: nous_hermes_enabled | default(false) | bool
+      tags: ["always", "validate"]
+
+  roles:
+    - role: ai-nous-hermes
+      vars:
+        nous_hermes_validate_only: true
+        nous_hermes_litellm_provision_key: false
+      tags: ["validate", "hermes"]

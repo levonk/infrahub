@@ -113,6 +113,8 @@ See [`internal-docs/troubleshooting/ansible-lint.md`](../../../internal-docs/tro
 | `cloud-server-bootstrap.yml` | `levonk/.../inventories/oci.yml` | `cloud_servers`, `isolation_vms` | Oracle Linux (EL) | OCI cloud server, QEMU isolation VMs |
 | `harden-windows-host.yml` | `levonk/.../inventories/windows-docker.yml` | `windows_docker_hosts` | Windows | dtop202311 (Windows Docker Desktop) |
 | `bootstrap-macos-host.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | macOS hosts |
+| `deploy-nous-hermes.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | user-level Nous Hermes Agent install on opted-in Macs (currently lzkmm2026), configured for the LiteLLM gateway |
+| `validate-nous-hermes.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | read-only post-deployment checks for opted-in Nous Hermes installs |
 | `deploy-rustdesk-client-macos.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | focused RustDesk client install/config/service deployment |
 | `deploy-nix-sidecar.yml` | `levonk/.../inventories/windows-docker.yml` | `windows_docker_hosts` | Windows Docker Desktop | shared Nix store sidecar on dtop202311, including vulnix scan report volume |
 | `deploy-lan-registry.yml` | `levonk/.../inventories/windows-docker.yml` | `lan_registry_hosts` | Windows Docker Desktop | LAN-local Docker registry on the approved replaceable-disk host (currently dtop202311) |

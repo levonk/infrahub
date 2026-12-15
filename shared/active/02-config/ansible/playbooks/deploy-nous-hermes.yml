@@ -1,0 +1,70 @@
+---
+# Deploy Nous Hermes Agent to opted-in macOS hosts.
+#
+# Hermes is installed as the host's daily-use/GUI user, pinned to an upstream
+# stable commit, and configured against the infrastructure LiteLLM gateway as
+# an OpenAI-compatible custom endpoint. Hosts opt in with:
+#   nous_hermes_enabled: true
+# plus per-host LiteLLM key material in the client vault/host_vars.
+#
+# Usage:
+#   ansible-playbook -i levonk/active/02-config/ansible/inventories/macos-hosts.yml \
+#     shared/active/02-config/ansible/playbooks/deploy-nous-hermes.yml \
+#     --vault-password-file ~/.ansible/vault_password
+#
+# Dry run:
+#   ansible-playbook -i levonk/active/02-config/ansible/inventories/macos-hosts.yml \
+#     shared/active/02-config/ansible/playbooks/deploy-nous-hermes.yml \
+#     --check --diff --vault-password-file ~/.ansible/vault_password
+
+- name: "Deploy Nous Hermes Agent — macOS"
+  hosts: macos_hosts
+  gather_facts: true
+  become: false
+
+  pre_tasks:
+    - name: "Load shared infrastructure domains and modes"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - domains.yml
+        - modes.yml
+      tags: ["always"]
+
+    - name: "Load client infrastructure domains"
+      ansible.builtin.include_vars:
+        # inventory_dir is <client>/active/02-config/ansible/inventories;
+        # infrastructure/ is its sibling. This keeps the shared playbook
+        # client-agnostic rather than hardcoding levonk paths.
+        file: "{{ inventory_dir }}/../infrastructure/domains.yml"
+      tags: ["always"]
+
+    - name: "Display deployment start information"
+      ansible.builtin.debug:
+        msg: |
+          ========================================
+          Nous Hermes Agent Deployment
+          ========================================
+          Host: {{ inventory_hostname }}
+          OS: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
+          Architecture: {{ ansible_facts['architecture'] }}
+          Enabled: {{ nous_hermes_enabled | default(false) | bool }}
+          LiteLLM API endpoint: {{ 'https://' + infra_domain_ai_litellm_api + '/v1' if infra_domain_ai_litellm_api is defined else 'undefined' }}
+          ========================================
+      tags: ["always", "info"]
+
+    - name: "Validate LiteLLM API domain is available"
+      ansible.builtin.assert:
+        that:
+          - infra_domain_ai_litellm_api is defined
+          - infra_domain_ai_litellm_api | length > 0
+        fail_msg: >-
+          infra_domain_ai_litellm_api is not defined. Check the shared and client
+          infrastructure/domains.yml files loaded by this playbook.
+        success_msg: "LiteLLM API domain variable is available."
+      when: nous_hermes_enabled | default(false) | bool
+      tags: ["always", "validate"]
+
+  roles:
+    - role: ai-nous-hermes
+      tags: ["hermes", "deploy"]

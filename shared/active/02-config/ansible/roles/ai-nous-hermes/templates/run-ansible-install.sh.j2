@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Generated wrapper for one pinned Hermes installation run. It keeps the
+# conditional installer arguments declarative in Ansible while preserving
+# shell-safe quoting for paths and user-controlled values.
+set -euo pipefail
+
+export HOME={{ nous_hermes_user_home_resolved | quote }}
+export USER={{ nous_hermes_user | quote }}
+export LOGNAME={{ nous_hermes_user | quote }}
+export UV_NO_CONFIG=1  # project-lint: disable=magic-int  upstream uv boolean environment flag
+export HERMES_HOME={{ nous_hermes_home | quote }}
+{% if ansible_facts['distribution'] == "MacOSX" -%}
+export PATH={{ (nous_hermes_user_home_resolved + '/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin') | quote }}
+{% else -%}
+export PATH={{ (nous_hermes_user_home_resolved + '/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin') | quote }}
+{% endif %}
+
+args=(
+  --commit {{ nous_hermes_commit | quote }}
+  --channel {{ nous_hermes_channel | quote }}
+  --dir {{ nous_hermes_install_dir | quote }}
+  --hermes-home {{ nous_hermes_home | quote }}
+  --non-interactive
+)
+{% if nous_hermes_installer_features.skip_browser | bool %}
+args+=(--skip-browser)
+{% endif %}
+{% if nous_hermes_installer_features.skip_computer_use | bool %}
+args+=(--skip-computer-use)
+{% endif %}
+{% if nous_hermes_installer_features.include_desktop | bool %}
+args+=(--include-desktop)
+{% endif %}
+{% if nous_hermes_installer_features.install_gateway_service | bool %}
+args+=(--install-gateway-service)
+{% else %}
+args+=(--no-gateway-service)
+{% endif %}
+
+exec {{ nous_hermes_installer_path | quote }} "${args[@]}"

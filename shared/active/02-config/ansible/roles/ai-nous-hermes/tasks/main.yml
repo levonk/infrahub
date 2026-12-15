@@ -1,0 +1,321 @@
+---
+# Install and configure Nous Hermes Agent for the host's interactive user.
+
+- name: Report Hermes role opt-out
+  ansible.builtin.debug:
+    msg: "ai-nous-hermes is disabled for {{ inventory_hostname }}; set nous_hermes_enabled=true to opt in."
+  when: not (nous_hermes_enabled | bool)
+  tags: ["always", "info"]
+
+- name: Install and configure Nous Hermes Agent
+  when: nous_hermes_enabled | bool
+  block:
+    - name: Validate Hermes deployment inputs
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == "MacOSX"
+          - nous_hermes_user | length > 0
+          - nous_hermes_user != "root"
+          - nous_hermes_model_base_url | length > 0
+          - nous_hermes_model_base_url is match('https?://.+')
+          - nous_hermes_model_key_env is match('[A-Z_][A-Z0-9_]*')
+          - nous_hermes_litellm_api_key | length >= 16  # project-lint: disable=magic-int  LiteLLM minimum custom key length
+          - nous_hermes_litellm_api_key is match('sk-.+')
+          - (not (nous_hermes_litellm_provision_key | bool)) or (nous_hermes_litellm_master_key | length > 0)
+        fail_msg: >-
+          Invalid or incomplete ai-nous-hermes inputs. The role currently
+          supports macOS only and requires a non-root target user, a model
+          base URL, and per-host LiteLLM key material in the client vault.
+          The key value itself is intentionally not printed.
+        success_msg: "Hermes deployment inputs are valid."
+      tags: ["always", "validate"]
+
+    - name: Resolve Hermes installer feature selection
+      ansible.builtin.set_fact:
+        nous_hermes_installer_features:
+          skip_browser: "{{ nous_hermes_skip_browser | bool }}"
+          skip_computer_use: "{{ nous_hermes_skip_computer_use | bool }}"
+          install_gateway_service: "{{ nous_hermes_install_gateway_service | bool }}"
+          include_desktop: "{{ nous_hermes_include_desktop | bool }}"
+          force_reinstall: "{{ nous_hermes_force_reinstall | bool }}"
+      tags: ["hermes", "install"]
+
+    - name: Resolve Hermes target user home
+      ansible.builtin.set_fact:
+        nous_hermes_user_home_resolved: >-
+          {{ (nous_hermes_user_home | regex_replace('/+$', ''))
+             if (nous_hermes_user_home | length > 0)
+             else nous_hermes_macos_users_dir + '/' + nous_hermes_user }}
+      tags: ["hermes", "install"]
+
+    - name: Check target user home directory
+      ansible.builtin.stat:
+        path: "{{ nous_hermes_user_home_resolved }}"
+      register: nous_hermes_user_home_stat
+      tags: ["hermes", "install"]
+
+    - name: Assert target user home exists
+      ansible.builtin.assert:
+        that:
+          - nous_hermes_user_home_stat.stat.exists
+          - nous_hermes_user_home_stat.stat.isdir
+        fail_msg: >-
+          The home directory for {{ nous_hermes_user }} does not exist at
+          {{ nous_hermes_user_home_resolved }}. Set nous_hermes_user_home if
+          this host uses a nonstandard home path.
+      tags: ["hermes", "install", "validate"]
+
+    - name: Resolve Hermes paths
+      ansible.builtin.set_fact:
+        nous_hermes_home: "{{ nous_hermes_user_home_resolved }}/.hermes"
+        nous_hermes_install_dir: "{{ nous_hermes_user_home_resolved }}/.hermes/hermes-agent"
+        nous_hermes_installer_path: "{{ nous_hermes_user_home_resolved }}/.hermes/ansible-install.sh"
+        nous_hermes_install_wrapper_path: "{{ nous_hermes_user_home_resolved }}/.hermes/run-ansible-install.sh"
+        nous_hermes_completion_marker: "{{ nous_hermes_user_home_resolved }}/.hermes/hermes-agent/.hermes-bootstrap-complete"
+        nous_hermes_launcher_path: "{{ nous_hermes_user_home_resolved }}/.local/bin/hermes"
+      tags: ["hermes", "install"]
+
+    - name: Ensure Hermes home exists with user ownership
+      ansible.builtin.file:
+        path: "{{ nous_hermes_home }}"
+        state: directory
+        owner: "{{ nous_hermes_user }}"
+        mode: "{{ infra_mode_secret_dir }}"
+      become: true
+      when:
+        - not (nous_hermes_validate_only | bool)
+        - not ansible_check_mode
+      tags: ["hermes", "install"]
+
+    - name: Download pinned Hermes installer
+      ansible.builtin.get_url:
+        url: "https://raw.githubusercontent.com/NousResearch/hermes-agent/{{ nous_hermes_commit }}/scripts/install.sh"
+        dest: "{{ nous_hermes_installer_path }}"
+        checksum: "sha256:{{ nous_hermes_installer_sha256 }}"
+        owner: "{{ nous_hermes_user }}"
+        mode: "{{ infra_mode_exec_restricted }}"
+      become: true
+      when:
+        - not (nous_hermes_validate_only | bool)
+        - not ansible_check_mode
+      tags: ["hermes", "install"]
+
+    - name: Render pinned installer wrapper
+      ansible.builtin.template:
+        src: run-ansible-install.sh.j2
+        dest: "{{ nous_hermes_install_wrapper_path }}"
+        owner: "{{ nous_hermes_user }}"
+        mode: "{{ infra_mode_exec_restricted }}"
+      become: true
+      when:
+        - not (nous_hermes_validate_only | bool)
+        - not ansible_check_mode
+      tags: ["hermes", "install"]
+
+    - name: Check pinned Hermes completion marker
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/grep
+          - -F
+          - '"pinnedCommit": "{{ nous_hermes_commit }}"'
+          - "{{ nous_hermes_completion_marker }}"
+      register: nous_hermes_completion_check
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      become: true
+      become_user: "{{ nous_hermes_user }}"
+      environment:
+        HOME: "{{ nous_hermes_user_home_resolved }}"
+      tags: ["hermes", "install", "check"]
+
+    - name: Run pinned Hermes installer
+      ansible.builtin.command:
+        argv:
+          - "{{ nous_hermes_install_wrapper_path }}"
+      async: "{{ nous_hermes_install_timeout }}"
+      poll: "{{ nous_hermes_install_poll_interval }}"
+      changed_when: true
+      become: true
+      become_user: "{{ nous_hermes_user }}"
+      environment:
+        HOME: "{{ nous_hermes_user_home_resolved }}"
+        USER: "{{ nous_hermes_user }}"
+        LOGNAME: "{{ nous_hermes_user }}"
+      when:
+        - not (nous_hermes_validate_only | bool)
+        - not ansible_check_mode
+        - (nous_hermes_installer_features.force_reinstall | bool) or (nous_hermes_completion_check.rc != 0)
+      tags: ["hermes", "install"]
+
+    - name: Compute LiteLLM virtual key lookup hash
+      ansible.builtin.set_fact:
+        nous_hermes_litellm_api_key_hash: "{{ nous_hermes_litellm_api_key | hash('sha256') }}"
+      no_log: true
+      when: nous_hermes_litellm_provision_key | bool
+      tags: ["hermes", "litellm"]
+
+    - name: Inspect existing LiteLLM virtual key
+      ansible.builtin.uri:
+        url: "{{ nous_hermes_litellm_admin_base_url }}/key/info?key={{ nous_hermes_litellm_api_key_hash }}"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ nous_hermes_litellm_master_key }}"
+        validate_certs: "{{ nous_hermes_litellm_validate_certs }}"
+        timeout: "{{ nous_hermes_litellm_api_timeout }}"
+        status_code: [200, 401, 403, 404]  # project-lint: disable=magic-int  HTTP status codes
+        return_content: true
+      register: nous_hermes_litellm_key_info
+      changed_when: false
+      failed_when: false
+      delegate_to: localhost
+      become: false
+      no_log: true
+      when:
+        - nous_hermes_litellm_provision_key | bool
+        - not ansible_check_mode
+      tags: ["hermes", "litellm"]
+
+    - name: Assert LiteLLM key inspection succeeded
+      ansible.builtin.assert:
+        that:
+          - nous_hermes_litellm_key_info.status in [200, 404]  # project-lint: disable=magic-int  HTTP status codes
+        fail_msg: >-
+          Could not inspect the Hermes LiteLLM virtual key. The admin API
+          returned HTTP {{ nous_hermes_litellm_key_info.status | default('unknown') }};
+          check gateway reachability and the LiteLLM master key. No key material is printed.
+      when:
+        - nous_hermes_litellm_provision_key | bool
+        - not ansible_check_mode
+      tags: ["hermes", "litellm", "validate"]
+
+    - name: Create or update scoped LiteLLM virtual key
+      ansible.builtin.uri:
+        url: "{{ nous_hermes_litellm_admin_base_url }}/key/{{ 'generate' if nous_hermes_litellm_key_info.status == nous_hermes_litellm_http_not_found else 'update' }}"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ nous_hermes_litellm_master_key }}"
+        validate_certs: "{{ nous_hermes_litellm_validate_certs }}"
+        timeout: "{{ nous_hermes_litellm_api_timeout }}"
+        body_format: json
+        body:
+          key: "{{ nous_hermes_litellm_api_key if nous_hermes_litellm_key_info.status == nous_hermes_litellm_http_not_found else nous_hermes_litellm_api_key_hash }}"
+          key_alias: "nous-hermes-{{ inventory_hostname }}"
+          models: "{{ nous_hermes_litellm_models }}"
+          max_budget: "{{ nous_hermes_litellm_max_budget }}"
+          budget_duration: "{{ nous_hermes_litellm_budget_duration }}"
+          metadata:
+            managed_by: "ansible-ai-nous-hermes"
+            host: "{{ inventory_hostname }}"
+            purpose: "nous-hermes-agent"
+        status_code: [200, 201]  # project-lint: disable=magic-int  HTTP success status codes
+      delegate_to: localhost
+      become: false
+      no_log: true
+      changed_when: true
+      when:
+        - nous_hermes_litellm_provision_key | bool
+        - not ansible_check_mode
+        - not (nous_hermes_validate_only | bool)
+      tags: ["hermes", "litellm"]
+
+    - name: Write Ansible-managed Hermes model configuration
+      ansible.builtin.template:
+        src: config.yaml.j2
+        dest: "{{ nous_hermes_home }}/config.yaml"
+        owner: "{{ nous_hermes_user }}"
+        mode: "{{ infra_mode_secret }}"
+      become: true
+      when:
+        - not (nous_hermes_validate_only | bool)
+        - not ansible_check_mode
+      tags: ["hermes", "config"]
+
+    - name: Ensure Hermes model API key is present in dotenv
+      ansible.builtin.lineinfile:
+        path: "{{ nous_hermes_home }}/.env"
+        regexp: "^{{ nous_hermes_model_key_env }}="
+        line: "{{ nous_hermes_model_key_env }}={{ nous_hermes_litellm_api_key }}"
+        create: true
+        owner: "{{ nous_hermes_user }}"
+        mode: "{{ infra_mode_secret }}"
+      become: true
+      no_log: true
+      when:
+        - not (nous_hermes_validate_only | bool)
+        - not ansible_check_mode
+      tags: ["hermes", "config"]
+
+    - name: Check Hermes launcher exists
+      ansible.builtin.stat:
+        path: "{{ nous_hermes_launcher_path }}"
+      register: nous_hermes_launcher_stat
+      when: not ansible_check_mode
+      tags: ["hermes", "verify"]
+
+    - name: Assert Hermes launcher exists
+      ansible.builtin.assert:
+        that:
+          - nous_hermes_launcher_stat.stat.exists
+        fail_msg: >-
+          Hermes did not publish {{ nous_hermes_launcher_path }}. Inspect
+          {{ nous_hermes_home }}/logs/install.log on the target host.
+      when: not ansible_check_mode
+      tags: ["hermes", "verify"]
+
+    - name: Read rendered Hermes configuration
+      ansible.builtin.slurp:
+        path: "{{ nous_hermes_home }}/config.yaml"
+      register: nous_hermes_config_b64
+      when: not ansible_check_mode
+      tags: ["hermes", "verify"]
+
+    - name: Verify Hermes model configuration
+      ansible.builtin.assert:
+        that:
+          - (nous_hermes_config_b64.content | b64decode | from_yaml).model.default == nous_hermes_model_default
+          - (nous_hermes_config_b64.content | b64decode | from_yaml).model.provider == nous_hermes_model_provider
+          - (nous_hermes_config_b64.content | b64decode | from_yaml).model.base_url == nous_hermes_model_base_url
+          - (nous_hermes_config_b64.content | b64decode | from_yaml).model.key_env == nous_hermes_model_key_env
+        fail_msg: "Rendered Hermes config.yaml does not match the intended LiteLLM endpoint configuration."
+      when: not ansible_check_mode
+      tags: ["hermes", "verify"]
+
+    - name: Verify dotenv contains the model key variable
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/grep
+          - -q
+          - "^{{ nous_hermes_model_key_env }}="
+          - "{{ nous_hermes_home }}/.env"
+      become: true
+      changed_when: false
+      no_log: true
+      when: not ansible_check_mode
+      tags: ["hermes", "verify"]
+
+    - name: Verify LiteLLM model catalog is reachable with the scoped key
+      ansible.builtin.uri:
+        url: "{{ nous_hermes_model_base_url | regex_replace('/+$', '') }}/models"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ nous_hermes_litellm_api_key }}"
+        validate_certs: "{{ nous_hermes_litellm_validate_certs }}"
+        timeout: "{{ nous_hermes_litellm_api_timeout }}"
+        status_code: [200]  # project-lint: disable=magic-int  HTTP success status code
+      no_log: true
+      when:
+        - nous_hermes_verify_endpoint | bool
+        - not ansible_check_mode
+      tags: ["hermes", "verify", "litellm"]
+
+    - name: Report Hermes installation summary
+      ansible.builtin.debug:
+        msg: >-
+          Hermes Agent {{ nous_hermes_version }} is installed for
+          {{ nous_hermes_user }} at {{ nous_hermes_install_dir }}.
+          Launcher: {{ nous_hermes_launcher_path }}.
+          Model endpoint: {{ nous_hermes_model_base_url }}.
+          LiteLLM key alias: nous-hermes-{{ inventory_hostname }}.
+      when: not ansible_check_mode
+      tags: ["hermes", "info"]
