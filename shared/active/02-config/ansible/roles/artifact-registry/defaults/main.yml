@@ -1,0 +1,37 @@
+---
+# Docker distribution registry defaults.
+# The same role can deploy the canonical cloud registry or a LAN-local
+# satellite registry. Client inventory chooses bind address/endpoint.
+
+artifact_registry_enabled: true
+artifact_registry_container_name: "local-registry"
+artifact_registry_image_name: "docker.io/registry"
+artifact_registry_image_tag: "3.1.1"  # project-lint: disable=magic-dotted  pinned registry image version
+artifact_registry_volume: "{{ infra_storage_registry_volume }}"
+artifact_registry_host_port: "{{ infra_port_registry_host }}"
+artifact_registry_container_port: "{{ infra_port_registry_container }}"
+
+# Empty bind IP preserves the historical behavior of publishing on all host
+# interfaces. LAN deployments should set a tailnet IP in client inventory so
+# the plain-HTTP API is not exposed on untrusted physical interfaces.
+artifact_registry_bind_ip: ""
+
+# Optional host:port endpoint operators should use. Empty means derive it
+# from the effective health-check host and host port.
+artifact_registry_endpoint: ""
+
+artifact_registry_delete_enabled: true
+artifact_registry_restart_policy: "unless-stopped"
+artifact_registry_verify_health: true
+
+# Docker healthcheck timing values must include unit suffixes.
+artifact_registry_healthcheck_interval: "30s"
+artifact_registry_healthcheck_timeout: "10s"
+artifact_registry_healthcheck_retries: 3
+artifact_registry_healthcheck_start_period: "10s"
+
+artifact_registry_log_max_size: "{{ infra_log_max_size | default('10m') }}"
+artifact_registry_log_max_file: "{{ infra_log_max_file | default('5') }}"
+artifact_registry_ready_retries: "{{ infra_retry_default | default(5) }}"
+artifact_registry_ready_delay: "{{ infra_delay_short | default(3) }}"
+artifact_registry_expected_status: "{{ infra_http_status_ok | default(200) }}"

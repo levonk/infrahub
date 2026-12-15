@@ -2,14 +2,13 @@
 # Deploy Local Docker Registry
 # Location: shared/active/02-config/ansible/playbooks/deploy-local-registry.yml
 #
-# Deploys a local Docker registry on the cloud server to host built images
-# for deployment targets (Windows Docker Desktop, future CI/GitOps).
+# Deploys the canonical cloud Docker registry on the cloud server to host
+# built images for deployment targets that can reach it efficiently.
 #
 # The registry runs on the cloud server's Tailscale IP, accessible from
 # any machine on the Tailnet. HTTP only — Tailscale encrypts the transport.
-#
-# Deployment targets configure Docker to trust this registry via
-# insecure-registries (handled by bootstrap-windows-docker-host.yml).
+# LAN-local hosts should normally pull from the satellite registry deployed by
+# deploy-lan-registry.yml instead of pulling bulk image data over the cloud path.
 #
 # Usage:
 #   ansible-playbook -i <client>/active/02-config/ansible/inventories/oci.yml \
@@ -27,67 +26,28 @@
         gather_subset: ["all"]
       tags: ["always"]
 
-    - name: "Load shared infrastructure port and storage defaults"
+    - name: "Load shared infrastructure port, storage, and timing defaults"
       ansible.builtin.include_vars:
         file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
       loop:
         - ports.yml
         - storage.yml
+        - timing.yml
       tags: ["always"]
 
     - name: "Validate required variables"
       ansible.builtin.assert:
         that:
           - infra_port_registry_host is defined
+          - infra_port_registry_container is defined
+          - infra_storage_registry_volume is defined
           - ansible_facts['default_ipv4']['address'] is defined
-        fail_msg: "Missing infrastructure variables. Check shared/infrastructure/ports.yml"
+        fail_msg: "Missing infrastructure variables. Check shared/infrastructure/ports.yml and storage.yml"
         success_msg: "Registry variables OK."
       tags: ["always", "validate"]
 
-  tasks:
-    - name: "Create registry data volume"
-      community.docker.docker_volume:
-        name: "{{ infra_storage_registry_volume }}"
-        state: present
-      tags: ["deploy"]
-
-    - name: "Deploy registry container"
-      community.docker.docker_container:
-        name: "local-registry"
-        image: "docker.io/registry:3.1.1"  # project-lint: disable=magic-dotted  version number, not an operational magic number
-        state: started
-        restart_policy: unless-stopped
-        ports:
-          - "{{ infra_port_registry_host }}:{{ infra_port_registry_container }}"
-        volumes:
-          - "{{ infra_storage_registry_volume }}:/var/lib/registry"
-        env:
-          REGISTRY_STORAGE_DELETE_ENABLED: "true"
-      tags: ["deploy"]
-
-  post_tasks:
-    - name: "Wait for registry to be ready"
-      ansible.builtin.uri:
-        url: "http://{{ ansible_facts['default_ipv4']['address'] }}:{{ infra_port_registry_host }}/v2/"
-        status_code: "{{ infra_http_status_ok }}"
-        timeout: "{{ infra_timeout_short }}"
-      register: registry_check
-      retries: "{{ infra_retry_default }}"
-      delay: 3
-      until: registry_check is success
-      tags: ["verify"]
-
-    - name: "Report registry ready"
-      ansible.builtin.debug:
-        msg: |
-          ========================================
-          Local Docker Registry Ready
-          ========================================
-          URL: http://{{ ansible_facts['default_ipv4']['address'] }}:{{ infra_port_registry_host }}
-          Tailscale: http://{{ ansible_host }}:{{ infra_port_registry_host }}
-          ========================================
-          Configure deployment targets to use this registry:
-            docker tag <image> {{ ansible_host }}:{{ infra_port_registry_host }}/<image>
-            docker push {{ ansible_host }}:{{ infra_port_registry_host }}/<image>
-          ========================================
-      tags: ["verify", "summary"]
+  roles:
+    - role: artifact-registry
+      vars:
+        artifact_registry_endpoint: "{{ ansible_host }}:{{ infra_port_registry_host }}"
+      tags: ["deploy", "registry"]

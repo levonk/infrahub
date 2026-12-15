@@ -1,0 +1,91 @@
+---
+# Deploy a Docker distribution registry on a Linux Docker host.
+
+- name: Validate artifact-registry variables
+  ansible.builtin.assert:
+    that:
+      - artifact_registry_container_name is defined
+      - artifact_registry_container_name | length > 0
+      - artifact_registry_image_name is defined
+      - artifact_registry_image_name | length > 0
+      - artifact_registry_image_tag is defined
+      - artifact_registry_image_tag | length > 0
+      - artifact_registry_volume is defined
+      - artifact_registry_volume | length > 0
+      - artifact_registry_host_port is defined
+      - artifact_registry_host_port | string | length > 0
+      - artifact_registry_container_port is defined
+      - artifact_registry_container_port | string | length > 0
+    fail_msg: >-
+      Missing required artifact-registry variables. Load infrastructure
+      ports.yml and storage.yml before applying this role.
+    success_msg: "artifact-registry variables are defined."
+  tags: ["always", "validate"]
+
+- name: Compute registry publish and health-check settings
+  ansible.builtin.set_fact:
+    artifact_registry_publish_spec: >-
+      {{ (artifact_registry_bind_ip | default('') | length > 0) | ternary(artifact_registry_bind_ip ~ ':', '') ~
+         artifact_registry_host_port ~ ':' ~ artifact_registry_container_port ~ '/tcp' }}
+    artifact_registry_health_host: >-
+      {{ (artifact_registry_bind_ip | default('') | length > 0) | ternary(artifact_registry_bind_ip, ansible_facts['default_ipv4']['address']) }}
+  tags: ["always", "validate"]
+
+- name: Compute registry advertised endpoint
+  ansible.builtin.set_fact:
+    artifact_registry_effective_endpoint: >-
+      {{ artifact_registry_endpoint if artifact_registry_endpoint | default('') | length > 0
+         else artifact_registry_health_host ~ ':' ~ artifact_registry_host_port }}
+  tags: ["always", "validate"]
+
+- name: Ensure artifact registry data volume exists
+  community.docker.docker_volume:
+    name: "{{ artifact_registry_volume }}"
+    state: present
+  tags: ["deploy", "volume"]
+
+- name: Deploy artifact registry container
+  community.docker.docker_container:
+    name: "{{ artifact_registry_container_name }}"
+    image: "{{ artifact_registry_image_name }}:{{ artifact_registry_image_tag }}"
+    state: started
+    restart_policy: "{{ artifact_registry_restart_policy }}"
+    published_ports:
+      - "{{ artifact_registry_publish_spec | trim }}"
+    volumes:
+      - "{{ artifact_registry_volume }}:/var/lib/registry"
+    env:
+      REGISTRY_STORAGE_DELETE_ENABLED: "{{ artifact_registry_delete_enabled | bool | ternary('true', 'false') }}"
+    security_opts:
+      - "no-new-privileges:true"
+    log_driver: "json-file"
+    log_options:
+      max-size: "{{ artifact_registry_log_max_size }}"
+      max-file: "{{ artifact_registry_log_max_file }}"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:{{ artifact_registry_container_port }}/v2/"]
+      interval: "{{ artifact_registry_healthcheck_interval }}"
+      timeout: "{{ artifact_registry_healthcheck_timeout }}"
+      retries: "{{ artifact_registry_healthcheck_retries }}"
+      start_period: "{{ artifact_registry_healthcheck_start_period }}"
+  tags: ["deploy", "container"]
+
+- name: Wait for artifact registry API
+  ansible.builtin.uri:
+    url: "http://{{ artifact_registry_health_host | trim }}:{{ artifact_registry_host_port }}/v2/"
+    status_code: "{{ artifact_registry_expected_status }}"
+    timeout: "{{ infra_timeout_short | default(10) }}"
+  register: artifact_registry_api_check
+  retries: "{{ artifact_registry_ready_retries | int }}"
+  delay: "{{ artifact_registry_ready_delay | int }}"
+  until: artifact_registry_api_check is success
+  when: artifact_registry_verify_health | bool
+  tags: ["deploy", "verify"]
+
+- name: Report artifact registry endpoint
+  ansible.builtin.debug:
+    msg: >-
+      Artifact registry {{ artifact_registry_container_name }} is ready at
+      http://{{ artifact_registry_effective_endpoint | trim }} using volume
+      {{ artifact_registry_volume }} on {{ inventory_hostname }}.
+  tags: ["always", "info"]

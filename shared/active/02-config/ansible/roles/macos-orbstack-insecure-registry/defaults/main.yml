@@ -1,0 +1,22 @@
+---
+# Merge fleet HTTP registry endpoints into the OrbStack Docker engine config.
+# OrbStack runs in the interactive macOS user's session, so this role resolves
+# that user and manages ~/.orbstack/config/docker.json there rather than in the
+# Ansible service account's home directory.
+
+macos_orbstack_insecure_registry_enabled: true
+macos_orbstack_insecure_registry_endpoints: >-
+  {{ [lan_registry_url | default(''), oci_registry_url | default('')]
+     | reject('eq', '') | unique | list }}
+macos_orbstack_restart_docker: true
+
+# Optional explicit override. Empty auto-selects macos_gui_user and then the
+# current console user, matching the other macOS GUI-user integrations.
+macos_orbstack_service_user: "{{ macos_gui_user | default('') }}"
+
+# Optional explicit orb CLI override. Empty probes the user-local OrbStack bin
+# directory first and then the standard system linker locations.
+macos_orbstack_orb_binary: ""
+
+# Mirror the configure-macos-host runtime auto-detection policy.
+macos_orbstack_apple_container_min_major: "26"  # project-lint: disable=magic-int  macOS version number, not an operational value

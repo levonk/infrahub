@@ -643,7 +643,7 @@ Docker Desktop **does** honor `C:\Users\<user>\.docker\daemon.json` for engine c
 
 1. **Profile**: it must be the *interactive Docker Desktop user's* profile (`micro` on dtop202311), not the `ansible` service account's. `$env:USERPROFILE` in an SSH/WinRM session resolves to the connecting account — write to the explicit interactive-user path.
 2. **Encoding**: `ConvertTo-Json | Set-Content -Encoding UTF8` under Windows PowerShell 5.x emits a **UTF-8 BOM**, and the Docker engine fails to parse a BOM'd `daemon.json`. Write with `[IO.File]::WriteAllText` (or `utf8NoBOM` on PS7+).
-3. **Restart**: Docker Desktop cannot be (re)started via SSH — `Start-Process` over SSH lands in session 0 and the app exits with code 1 before initializing. Launch requires the interactive session (user clicks the icon; a `/it` scheduled task can launch trivial GUI apps into session 1 but was not sufficient for Docker Desktop).
+3. **Restart**: do not use `Stop-Process`/`Start-Process` over SSH — `Start-Process` lands in session 0 and the app exits before initializing. Current Docker Desktop versions provide the supported CLI automation path (`docker desktop restart`, confirmed in the installed 4.101.x CLI); if that CLI is unavailable, the interactive user must restart Docker Desktop manually.
 
 ### proxy_traefik_windows Role Dependencies
 
