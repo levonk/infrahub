@@ -47,6 +47,8 @@ Omnigent → Pi (harness) → LiteLLM → Headroom → OmniRoute → Iron-Proxy 
 
 Pi is configured with a custom "pipeline" provider (see `models.json`) that points its LLM requests at `http://litellm:4000/v1` — the pipeline entry point. This ensures all pi LLM traffic flows through the analytics pipeline for collection, PII detection, compression, routing, and security enforcement.
 
+The image also installs the `context-mode` pi extension (`pi install npm:context-mode`). Context Mode keeps bulky tool output out of the agent context window while exposing it through `ctx_*` tools. The extension requires Node.js 24.15.0 or newer, so the image is based on `node:24-slim`.
+
 See `shared/docs/pipelines/ai/PIPELINE-AI.md` for the full pipeline architecture.
 
 ## Configuration
@@ -162,6 +164,7 @@ Pi joins four networks to bridge Omnigent and the analytics pipeline:
 
 - **Pi project**: https://github.com/earendil-works/pi
 - **Pi coding agent (npm)**: https://www.npmjs.com/package/@earendil-works/pi-coding-agent
+- **Context Mode**: https://github.com/mksglu/context-mode
 - **RPC mode docs**: https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md
 - **SDK docs**: https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/sdk.md
 - **Omnigent (orchestrator)**: `shared/active/03-container/services/ai-codeassist/omnigent/`

@@ -311,8 +311,21 @@ if [ -n "$GOSU" ] && [ -x "/nix/var/nix/profiles/per-user/root/profile/bin/devbo
             else
                 echo "✅ pi CLI already available" >> /tmp/devbox-update.log 2>&1
             fi
+
+            # Install the context-mode pi extension after the CLI is present.
+            PI_SETTINGS="/home/$USERNAME/.pi/agent/settings.json"
+            if [ -f "$PI_SETTINGS" ] && grep -q "context-mode" "$PI_SETTINGS"; then
+                echo "✅ context-mode pi extension already installed" >> /tmp/devbox-update.log 2>&1
+            else
+                echo "🤖 Dev Base: Installing context-mode pi extension (background)..." >> /tmp/devbox-update.log 2>&1
+                if "$GOSU" "$USERNAME" /bin/sh -c "$SSL_ENV PATH=\"$USER_PATH\" pi install npm:context-mode" >> /tmp/devbox-update.log 2>&1; then
+                    echo "✅ context-mode pi extension installed (background)" | tee -a /tmp/devbox-update.log
+                else
+                    echo "⚠️ context-mode pi extension install failed — see /tmp/devbox-update.log" | tee -a /tmp/devbox-update.log
+                fi
+            fi
         else
-            echo "⚠️ bun not available, cannot install pi CLI" >> /tmp/devbox-update.log 2>&1
+            echo "⚠️ bun not available, cannot install pi CLI or context-mode" >> /tmp/devbox-update.log 2>&1
         fi
 
         echo "🤖 Dev Base: Background devbox update + harness installs complete" >> /tmp/devbox-update.log 2>&1
@@ -354,6 +367,7 @@ fi
         for pkg in @beads/bd openskills agent-browser @tobilu/qmd @twsxtd/hapi portless turbo yarn bun zerobox; do
             execute_as_user_in_devbox "pnpm install -g $pkg" 2>/dev/null && echo "✅ $pkg" || echo "⚠️ $pkg failed"
         done
+        execute_as_user_in_devbox "/base-dev/bin/install-context-mode.sh" 2>/dev/null || echo "⚠️ context-mode setup failed"
     else
         echo "⚠️ pnpm not available, skipping npm global installs"
     fi

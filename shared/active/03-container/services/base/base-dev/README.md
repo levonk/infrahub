@@ -64,6 +64,7 @@ A comprehensive development container built on Debian with Nix package manager a
 - **claude-code-router**: Router for Claude Code services
 - **claude-monitor**: Monitoring tool for Claude Code
 - **omnigent** (via uv): AI agent framework & meta-harness — installed as a `uv tool` on first shell init, registers as a runner against `OMNIGENT_SERVER_URL` (default: `https://aiif.<base-domain>`)
+- **context-mode** (via pnpm): local context-management plugin configured at container startup for OpenCode, Gemini CLI, Qwen Code, Copilot CLI, Claude Code, and pi when those clients are available
 
 ### Vim Plugins
 - **opencode-nvim**: OpenCode integration for Neovim
