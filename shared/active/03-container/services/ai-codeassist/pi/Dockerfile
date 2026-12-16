@@ -2,7 +2,7 @@
 # Minimal terminal coding harness — the agent that does the coding work.
 # Omnigent's runner drives pi via RPC mode (JSONL over stdin/stdout).
 # Reference: https://github.com/earendil-works/pi
-FROM node:22-slim
+FROM node:24-slim
 
 LABEL maintainer="levonk"
 LABEL description="Pi - minimal terminal coding harness (RPC mode for Omnigent integration)"
@@ -41,6 +41,7 @@ COPY --chown=pi:pi models.json /app/models.json
 # Windsurf's Connect-RPC wire format. No separate API keys needed.
 USER pi
 RUN pi install npm:pi-windsurf
+RUN pi install npm:context-mode
 
 # Switch back to non-root user for runtime
 WORKDIR /workspace
