@@ -1,11 +1,11 @@
 # Infrahub Service Catalog (Shared Defaults)
 
-> **Auto-generated** from `infrastructure/*.yml` (shared defaults only) — last updated: 2026-12-15 23:02
+> **Auto-generated** from `infrastructure/*.yml` (shared defaults only) — last updated: 2026-12-16 09:51
 > Regenerate with: `just generate-service-catalog-shared`
 > Source: `shared/active/02-config/ansible/infrastructure/services.yml`
 > Note: This catalog shows **default ports and suggested hostnames** only. Client-specific deployment details (custom domains, deployed machines, client port overrides) are not included. See `levonk/SERVICES.md` for the deployed client catalog.
 
-**132 services** (shared defaults — no deployment info)
+**134 services** (shared defaults — no deployment info)
 
 ## Table of Contents
 
@@ -186,6 +186,8 @@ flowchart TD
 | Forge | `forge` | — | `8083`→`8081` (API) | forge-network | — | health: `/health`<br>pipeline: `ai`/`forge`<br>labels: `pipeline=ai, service=forge, stage=forge` | Proxy Chain (Internal) | [antoinezambelli/forge](https://github.com/antoinezambelli/forge) |
 | FreeLLMAPI | `localnet-ai-freellmapi` | `infra_domain_ai_freellmapi` (suggested) | `3003`→`3001` (Web/API) | traefik-network | — | health: `/api/ping`<br>pipeline: `ai`/`gateway`<br>labels: `pipeline=ai, service=freellmapi, stage=gateway` | ai | [tashfeenahmed/freellmapi](https://github.com/tashfeenahmed/freellmapi) |
 | fwknop SPA | `N/A (host-level apt service)` | — | `62271`→`62271` (SPA (UDP)) | — | — | — | Security / SSO | [mrash/fwknop](https://github.com/mrash/fwknop) |
+| gbrain Memory MCP (cno) | `localnet-ai-gbrain` | `infra_domain_ai_gbrain` (suggested) | `3138`→`3138` (HTTP/MCP) | gbrain-network | — | health: `/health`<br>pipeline: `ai`/`memory`<br>labels: `pipeline=ai, service=gbrain, stage=memory` | ai | [garrytan/gbrain](https://github.com/garrytan/gbrain) |
+| gbrain Postgres (cno) | `localnet-ai-gbrain-postgres` | — | `5432` (PostgreSQL) | gbrain-network | — | pipeline: `ai`/`memory`<br>labels: `pipeline=ai, service=gbrain-postgres, stage=database` | Passive (Databases / Caches / Queues) | [docker-library/postgres](https://github.com/docker-library/postgres) |
 | Gost Egress | `localnet-proxy-gost` | — | `11080`→`1080` (SOCKS5) | localnet-network | — | pipeline: `web`/`egress`<br>labels: `pipeline=web, service=gost, stage=egress` | Proxy Chain (Internal) | [go-gost/gost](https://github.com/go-gost/gost) |
 | Grafana | `localnet-monitoring-grafana` | `infra_domain_monitoring_grafana` (suggested) | `3000`→`3000` (Web UI) | traefik-network | — | — | Console / Dashboard | [grafana/grafana](https://github.com/grafana/grafana) |
 | Headroom | `headroom` | `infra_domain_ai_aishrink` (suggested) | `8787`→`8787` (API) | — | — | health: `/health`<br>pipeline: `ai`/`compression`<br>labels: `pipeline=ai, service=headroom, stage=compression` | Proxy Chain (Internal) | [chopratejas/headroom](https://github.com/chopratejas/headroom) |
@@ -358,6 +360,7 @@ flowchart TD
 | ACRM Postgres | `localnet-acrm-postgres` | — | `5440`→`5432` (PostgreSQL) | acrm-network | `localnet-acrm-postgres-data-volume` (volume) | — | [postgres/postgres](https://github.com/postgres/postgres) |
 | Authelia Postgres | `authelia-postgres` | — | `5432`→`5432` (PostgreSQL) | authelia-network | — | — | [docker-library/postgres](https://github.com/docker-library/postgres) |
 | Flaresolverr | `localnet-media-flaresolverr` | — | `8191`→`8191` (API) | traefik-windows-network | — | pipeline: `media`<br>labels: `pipeline=media, service=flaresolverr, stage=indexer` | [FlareSolverr/FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) |
+| gbrain Postgres (cno) | `localnet-ai-gbrain-postgres` | — | `5432` (PostgreSQL) | gbrain-network | — | pipeline: `ai`/`memory`<br>labels: `pipeline=ai, service=gbrain-postgres, stage=database` | [docker-library/postgres](https://github.com/docker-library/postgres) |
 | Langfuse ClickHouse | `langfuse-clickhouse` | — | `8123` (HTTP)<br>`9000` (TCP) | langfuse-network | — | pipeline: `ai`/`observability` | [ClickHouse/ClickHouse](https://github.com/ClickHouse/ClickHouse) |
 | Langfuse MinIO | `langfuse-minio` | — | `9190`→`9000` (S3 API)<br>`9001` (Console) | langfuse-network | — | pipeline: `ai`/`observability` | [minio/minio](https://github.com/minio/minio) |
 | Langfuse Postgres | `langfuse-postgres` | — | `5434`→`5432` (PostgreSQL) | langfuse-network | — | pipeline: `ai`/`observability` | [docker-library/postgres](https://github.com/docker-library/postgres) |

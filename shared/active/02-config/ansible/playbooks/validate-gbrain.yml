@@ -1,0 +1,220 @@
+---
+# Validate gbrain memory MCP deployment
+# Location: shared/active/02-config/ansible/playbooks/validate-gbrain.yml
+#
+# Read-only post-deployment checks:
+#   1. gbrain container is running and healthy
+#   2. gbrain Postgres container is running and healthy
+#   3. gbrain /health endpoint responds on the tailnet-bound host port
+#   4. Traefik routing works for https://gbrain.<base>/mcp (gbrain MCP GET
+#      returns 405 Method Not Allowed — proves routing reaches the service)
+#   5. Traefik routing works for https://gbrain.<base>/health (200)
+#   6. DNS resolves for gbrain.<base>
+#
+# Target: cloud_servers (OCI Linux only — gbrain is not deployed on Windows).
+#
+# Usage:
+#   ansible-playbook -i levonk/active/02-config/ansible/inventories/oci.yml \
+#     shared/active/02-config/ansible/playbooks/validate-gbrain.yml \
+#     --vault-password-file ~/.ansible/vault_password
+
+- name: "Validate gbrain memory MCP"
+  hosts: cloud_servers
+  gather_facts: true
+  become: false
+  vars:
+    validation_results: {}
+
+  pre_tasks:
+    - name: "Load shared infrastructure defaults (ports, networks, domains, storage)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+        - networks.yml
+        - domains.yml
+        - storage.yml
+        - timing.yml
+      tags: ["always"]
+
+    - name: "Load client infrastructure overrides (levonk)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+        - networks.yml
+        - domains.yml
+        - storage.yml
+      tags: ["always"]
+
+    - name: "Load ai-gbrain role defaults (for container name + port vars)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../roles/ai-gbrain/defaults/main.yml"
+      tags: ["always"]
+
+    - name: "Initialize validation results"
+      ansible.builtin.set_fact:
+        validation_results:
+          gbrain_container_running: false
+          gbrain_container_healthy: false
+          gbrain_postgres_running: false
+          gbrain_postgres_healthy: false
+          gbrain_health_ok: false
+          traefik_mcp_route_ok: false
+          traefik_health_route_ok: false
+          dns_resolves: false
+      tags: ["always"]
+
+  tasks:
+    # =========================================================================
+    # Container checks — community.docker on Linux/OCI
+    # =========================================================================
+    - name: "Check gbrain container status"
+      community.docker.docker_container_info:
+        name: "{{ gbrain_container_name }}"
+      register: gbrain_info
+      failed_when: false
+      tags: ["validate", "gbrain"]
+
+    - name: "Record gbrain container running status"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'gbrain_container_running': gbrain_info.container.State.Status == 'running' if (gbrain_info.exists | default(false)) else false}) }}"
+      tags: ["validate", "gbrain"]
+
+    - name: "Record gbrain container health status"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'gbrain_container_healthy': (gbrain_info.container.State.Health.Status | default('none')) == 'healthy' if (gbrain_info.exists | default(false)) else false}) }}"
+      tags: ["validate", "gbrain"]
+
+    - name: "Check gbrain Postgres container status"
+      community.docker.docker_container_info:
+        name: "{{ gbrain_postgres_container_name }}"
+      register: gbrain_pg_info
+      failed_when: false
+      tags: ["validate", "gbrain"]
+
+    - name: "Record gbrain Postgres running status"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'gbrain_postgres_running': gbrain_pg_info.container.State.Status == 'running' if (gbrain_pg_info.exists | default(false)) else false}) }}"
+      tags: ["validate", "gbrain"]
+
+    - name: "Record gbrain Postgres health status"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'gbrain_postgres_healthy': (gbrain_pg_info.container.State.Health.Status | default('none')) == 'healthy' if (gbrain_pg_info.exists | default(false)) else false}) }}"
+      tags: ["validate", "gbrain"]
+
+    # =========================================================================
+    # Endpoint check — /health on the tailnet-bound host port
+    # (bypasses Traefik/Authelia; the host port is scoped to the Tailscale IP)
+    # =========================================================================
+    - name: "Check gbrain /health endpoint on the tailnet host port"
+      ansible.builtin.uri:
+        url: "http://{{ gbrain_publish_host_ip }}:{{ gbrain_host_port }}/health"
+        method: GET
+        return_content: false
+        status_code: ["{{ infra_http_status_ok }}"]
+      register: gbrain_health
+      failed_when: false
+      tags: ["validate", "gbrain"]
+
+    - name: "Record gbrain /health status"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'gbrain_health_ok': gbrain_health.status | default(infra_size_unlimited) == (infra_http_status_ok | int)}) }}"
+      tags: ["validate", "gbrain"]
+
+    # =========================================================================
+    # Traefik routing — checked via localhost with a Host header because the
+    # Tailscale MagicDNS resolver on the OCI host may not follow CNAME chains
+    # for getaddrinfo(). This tests the Traefik router chain directly.
+    #
+    # /mcp is not Authelia-protected (it uses gbrain OAuth). A bare GET returns
+    # 405 Method Not Allowed, which proves the router reaches the service.
+    # /health is a public endpoint and returns 200.
+    # =========================================================================
+    - name: "Check Traefik routing for https://{{ gbrain_domain }}/mcp"
+      ansible.builtin.uri:
+        url: "https://{{ infra_network_bind_localhost }}:{{ infra_port_proxy_https_host }}/mcp"
+        method: GET
+        return_content: false
+        status_code: ["{{ infra_http_status_method_not_allowed }}"]
+        follow_redirects: false
+        validate_certs: false
+        headers:
+          Host: "{{ gbrain_domain }}"
+      register: traefik_mcp_route
+      failed_when: false
+      tags: ["validate", "gbrain", "traefik"]
+
+    - name: "Record Traefik /mcp route status"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'traefik_mcp_route_ok': traefik_mcp_route.status | default(infra_size_unlimited) == (infra_http_status_method_not_allowed | int)}) }}"
+      tags: ["validate", "gbrain", "traefik"]
+
+    - name: "Check Traefik routing for https://{{ gbrain_domain }}/health"
+      ansible.builtin.uri:
+        url: "https://{{ infra_network_bind_localhost }}:{{ infra_port_proxy_https_host }}/health"
+        method: GET
+        return_content: false
+        status_code: ["{{ infra_http_status_ok }}"]
+        follow_redirects: false
+        validate_certs: false
+        headers:
+          Host: "{{ gbrain_domain }}"
+      register: traefik_health_route
+      failed_when: false
+      tags: ["validate", "gbrain", "traefik"]
+
+    - name: "Record Traefik /health route status"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'traefik_health_route_ok': traefik_health_route.status | default(infra_size_unlimited) == (infra_http_status_ok | int)}) }}"
+      tags: ["validate", "gbrain", "traefik"]
+
+    # =========================================================================
+    # DNS check — gbrain.<base> must resolve (A record to Tailscale IP)
+    # =========================================================================
+    - name: "Check DNS resolution for {{ gbrain_domain }}"
+      ansible.builtin.command:
+        cmd: "dig +short {{ gbrain_domain }} A"
+      changed_when: false
+      failed_when: false
+      register: dns_a
+      tags: ["validate", "gbrain", "dns"]
+
+    - name: "Record DNS resolution status"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'dns_resolves': dns_a.stdout | default('') | length > 0}) }}"
+      tags: ["validate", "gbrain", "dns"]
+
+  post_tasks:
+    - name: "Display validation results (JSON)"
+      ansible.builtin.debug:
+        msg: "{{ validation_results | to_nice_json }}"
+      tags: ["always"]
+
+    - name: "Display validation summary"
+      ansible.builtin.debug:
+        msg:
+          "gbrain Validation Summary:\n
+          - Container Running: {{ validation_results.gbrain_container_running }}\n
+          - Container Healthy: {{ validation_results.gbrain_container_healthy }}\n
+          - Postgres Running: {{ validation_results.gbrain_postgres_running }}\n
+          - Postgres Healthy: {{ validation_results.gbrain_postgres_healthy }}\n
+          - /health Endpoint OK: {{ validation_results.gbrain_health_ok }}\n
+          - Traefik /mcp Route OK (405): {{ validation_results.traefik_mcp_route_ok }}\n
+          - Traefik /health Route OK (200): {{ validation_results.traefik_health_route_ok }}\n
+          - DNS Resolves: {{ validation_results.dns_resolves }}"
+      tags: ["always"]
+
+    - name: "Fail if critical checks failed"
+      ansible.builtin.assert:
+        that:
+          - validation_results.gbrain_container_running
+          - validation_results.gbrain_postgres_running
+          - validation_results.dns_resolves
+        fail_msg: >-
+          Critical gbrain validation checks failed. See JSON output above
+          for details. Check container logs with:
+          docker logs {{ gbrain_container_name }}
+          docker logs {{ gbrain_postgres_container_name }}
+        success_msg: "All critical gbrain validation checks passed."
+      tags: ["always"]

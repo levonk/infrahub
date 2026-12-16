@@ -1,0 +1,80 @@
+---
+# gbrain — Markdown-native memory engine default variables
+# OAuth remote MCP endpoint backed by a dedicated PostgreSQL container.
+# Deployed on cno (oci-cloud-server, ARM64). Locally-built multi-arch image.
+
+# Service toggle
+gbrain_enabled: true
+
+# Container/image configuration. The registry is inventory-driven; the image is
+# built on the control machine and pulled by the target per architectural invariant.
+gbrain_container_name: "{{ infra_hostname_gbrain }}"
+gbrain_image_name: "{{ local_registry | default(infra_registry) }}/localnet-ai-gbrain"
+gbrain_image_tag: "latest"
+
+# Ports (infrastructure/ports.yml)
+gbrain_host_port: "{{ infra_port_ai_gbrain_host }}"
+gbrain_container_port: "{{ infra_port_ai_gbrain_container }}"
+gbrain_postgres_port: "{{ infra_port_ai_gbrain_postgres_container }}"
+
+# Domain and public URL (infrastructure/domains.yml)
+gbrain_domain: "{{ infra_domain_ai_gbrain }}"
+gbrain_public_url: "https://{{ gbrain_domain }}"
+
+# Network topology. PostgreSQL is only attached to the dedicated private bridge;
+# gbrain also joins traefik-network for HTTPS routing.
+gbrain_network_name: "{{ infra_network_ai_gbrain_network_name }}"
+gbrain_network_subnet: "{{ infra_network_ai_gbrain_subnet }}"
+gbrain_network_gateway: "{{ infra_network_ai_gbrain_gateway }}"
+gbrain_network_ip: "{{ infra_network_ip_gbrain }}"
+gbrain_postgres_network_ip: "{{ infra_network_ip_gbrain_postgres }}"
+gbrain_traefik_network_name: "{{ infra_network_proxy_traefik_network_name }}"
+gbrain_traefik_network_ip: "{{ infra_network_ip_gbrain_traefik }}"
+gbrain_bind_address: "{{ infra_network_bind_all }}"
+
+# Direct host access for tailnet MCP clients. The host bind is scoped to the
+# host's Tailscale IP; Traefik remains the primary HTTPS path.
+gbrain_publish_host_ip: "{{ infra_tailscale_ip_cloud_server }}"
+
+# Volumes
+gbrain_data_volume: "{{ infra_storage_gbrain_data_volume }}"
+gbrain_postgres_volume: "{{ infra_storage_gbrain_postgres_volume }}"
+gbrain_home_dir: "/data"
+
+# PostgreSQL configuration. The image is the official pgvector build (repo
+# precedent: docker-compose.ai.yml) because gbrain requires the vector
+# extension, which stock postgres images do not ship. The container's
+# POSTGRES_PASSWORD is an internal
+# bootstrap superuser credential. An ephemeral bootstrap container creates the
+# least-privilege gbrain role/database; the long-lived app never receives the
+# superuser credential.
+gbrain_postgres_container_name: "{{ infra_hostname_gbrain_postgres }}"
+gbrain_postgres_image: "pgvector/pgvector:pg16"
+gbrain_postgres_admin_user: "postgres"
+gbrain_postgres_admin_password: "{{ vault_gbrain_postgres_admin_password | default('') }}"
+gbrain_postgres_user: "gbrain"
+gbrain_postgres_database: "gbrain"
+gbrain_postgres_password: "{{ vault_gbrain_postgres_password | default('') }}"
+gbrain_postgres_bootstrap_container_name: "localnet-ai-gbrain-postgres-bootstrap"
+
+# gbrain runtime configuration
+gbrain_database_url: "postgresql://{{ gbrain_postgres_user }}:{{ gbrain_postgres_password }}@{{ gbrain_postgres_container_name }}:{{ gbrain_postgres_port }}/{{ gbrain_postgres_database }}?sslmode=disable"
+gbrain_admin_bootstrap_token: "{{ vault_gbrain_admin_bootstrap_token | default('') }}"
+gbrain_tz: "{{ localnet_tz | default(timezone | default('UTC')) }}"
+gbrain_puid: "{{ cuser_uid | default(infra_identity_puid) | string }}"
+gbrain_pgid: "{{ cuser_gid | default(infra_identity_pgid) | string }}"
+gbrain_init_container_name: "localnet-ai-gbrain-init"
+gbrain_init_image: "busybox:1.36"
+
+# Healthcheck — strings with unit suffixes are required by community.docker
+gbrain_healthcheck_interval: "{{ infra_healthcheck_interval }}"
+gbrain_healthcheck_timeout: "{{ infra_healthcheck_timeout }}"
+gbrain_healthcheck_retries: "{{ infra_healthcheck_retries }}"
+gbrain_healthcheck_start_period: "{{ infra_healthcheck_start_period_long }}"
+
+# Logging
+gbrain_log_max_size: "{{ infra_log_max_size }}"
+gbrain_log_max_file: "{{ infra_log_max_file }}"
+
+# Verification
+gbrain_verify_health: true

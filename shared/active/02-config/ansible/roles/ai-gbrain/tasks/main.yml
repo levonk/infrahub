@@ -1,0 +1,338 @@
+---
+# gbrain — Markdown-native memory engine deployment
+# OAuth remote MCP endpoint backed by a dedicated PostgreSQL container.
+
+# ============================================================================
+# Prerequisites
+# ============================================================================
+- name: Validate required variables are defined
+  ansible.builtin.assert:
+    that:
+      - gbrain_image_name is defined
+      - gbrain_image_name | length > 0
+      - gbrain_container_name is defined
+      - gbrain_container_name | length > 0
+      - gbrain_host_port is defined
+      - gbrain_container_port is defined
+      - gbrain_domain is defined
+      - gbrain_domain | length > 0
+      - gbrain_publish_host_ip is defined
+      - gbrain_publish_host_ip | length > 0
+      - gbrain_postgres_admin_password is defined
+      - gbrain_postgres_admin_password | length > 0
+      - gbrain_postgres_password is defined
+      - gbrain_postgres_password | length > 0
+      - gbrain_admin_bootstrap_token is defined
+      - gbrain_admin_bootstrap_token | length > 0
+    fail_msg: >-
+      Missing required gbrain variables. Check infrastructure files
+      (ports.yml, domains.yml, networks.yml, storage.yml) and add
+      vault_gbrain_postgres_admin_password, vault_gbrain_postgres_password,
+      and vault_gbrain_admin_bootstrap_token to the vault with
+      scripts/edit-vault.sh.
+    success_msg: "All required gbrain variables are defined."
+  tags: ["always", "validate"]
+
+- name: Validate gbrain secret and identifier formats
+  ansible.builtin.assert:
+    that:
+      - gbrain_admin_bootstrap_token is match('^[A-Za-z0-9_-]{32,}$')
+      - gbrain_postgres_admin_password is match('^[A-Za-z0-9]{24,}$')
+      - gbrain_postgres_password is match('^[A-Za-z0-9]{24,}$')
+      - gbrain_postgres_user is match('^[a-z_][a-z0-9_]*$')
+      - gbrain_postgres_database is match('^[a-z_][a-z0-9_]*$')
+    fail_msg: >-
+      Invalid gbrain secret or PostgreSQL identifier format. Generate the
+      PostgreSQL passwords as at least 24 alphanumeric characters and the admin
+      bootstrap token as at least 32 characters matching [A-Za-z0-9_-]. Do not
+      print or commit the values.
+    success_msg: "gbrain secret and PostgreSQL identifier formats are valid."
+  tags: ["always", "validate"]
+
+# ============================================================================
+# Network and volumes
+# ============================================================================
+- name: Ensure dedicated gbrain Docker network exists
+  community.docker.docker_network:
+    name: "{{ gbrain_network_name }}"
+    state: present
+    driver: bridge
+    ipam_config:
+      - subnet: "{{ gbrain_network_subnet }}"
+        gateway: "{{ gbrain_network_gateway }}"
+  tags: ["deploy", "network"]
+
+- name: Ensure gbrain data volume exists
+  community.docker.docker_volume:
+    name: "{{ gbrain_data_volume }}"
+    state: present
+  tags: ["deploy", "storage"]
+
+- name: Ensure gbrain PostgreSQL data volume exists
+  community.docker.docker_volume:
+    name: "{{ gbrain_postgres_volume }}"
+    state: present
+  tags: ["deploy", "storage"]
+
+# ============================================================================
+# Data-volume ownership bootstrap (container runs as standard cuser UID/GID)
+# ============================================================================
+- name: Remove existing gbrain volume-init container
+  community.docker.docker_container:
+    name: "{{ gbrain_init_container_name }}"
+    state: absent
+    force_kill: true
+  ignore_errors: true
+  tags: ["deploy", "storage"]
+
+- name: Run gbrain volume-init container
+  community.docker.docker_container:
+    name: "{{ gbrain_init_container_name }}"
+    image: "{{ gbrain_init_image }}"
+    volumes:
+      - "{{ gbrain_data_volume }}:/data"
+    command: "sh -c 'chown -R {{ gbrain_puid }}:{{ gbrain_pgid }} /data && chmod {{ infra_mode_dir_restricted }} /data'"
+    detach: false
+    auto_remove: true
+  register: gbrain_init_result
+  changed_when: false
+  tags: ["deploy", "storage"]
+
+# ============================================================================
+# PostgreSQL database container
+# ============================================================================
+- name: Deploy gbrain PostgreSQL container
+  community.docker.docker_container:
+    name: "{{ gbrain_postgres_container_name }}"
+    image: "{{ gbrain_postgres_image }}"
+    state: started
+    restart_policy: unless-stopped
+    networks:
+      - name: "{{ gbrain_network_name }}"
+        ipv4_address: "{{ gbrain_postgres_network_ip }}"
+    env:
+      POSTGRES_USER: "{{ gbrain_postgres_admin_user }}"
+      POSTGRES_PASSWORD: "{{ gbrain_postgres_admin_password }}"
+      POSTGRES_DB: "postgres"
+      POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256 --auth-host=scram-sha-256"
+      TZ: "{{ gbrain_tz }}"
+    volumes:
+      - "{{ gbrain_postgres_volume }}:/var/lib/postgresql/data:rw"
+    log_driver: json-file
+    log_options:
+      max-size: "{{ gbrain_log_max_size }}"
+      max-file: "{{ gbrain_log_max_file }}"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U {{ gbrain_postgres_admin_user }} -d postgres"]
+      interval: "{{ infra_healthcheck_interval }}"
+      timeout: "{{ infra_healthcheck_timeout }}"
+      retries: "{{ infra_healthcheck_retries }}"
+      start_period: "{{ infra_healthcheck_start_period }}"
+  notify: restart gbrain-postgres
+  no_log: true
+  tags: ["deploy", "database"]
+
+- name: Wait for gbrain PostgreSQL to be healthy
+  community.docker.docker_container_info:
+    name: "{{ gbrain_postgres_container_name }}"
+  register: gbrain_postgres_info
+  until: gbrain_postgres_info.container.State.Health.Status == "healthy"
+  retries: "{{ infra_retry_extended | int }}"
+  delay: "{{ infra_delay_short | int }}"
+  tags: ["deploy", "database"]
+
+# ============================================================================
+# Least-privilege database bootstrap
+# ============================================================================
+- name: Ensure gbrain database role and database exist
+  community.docker.docker_container:
+    name: "{{ gbrain_postgres_bootstrap_container_name }}"
+    image: "{{ gbrain_postgres_image }}"
+    state: started
+    cleanup: true
+    detach: false
+    networks:
+      - name: "{{ gbrain_network_name }}"
+    env:
+      PGPASSWORD: "{{ gbrain_postgres_admin_password }}"
+    # NOTE: literal block scalar (|), not folded (>-). In a folded scalar the
+    # more-indented continuation lines keep their newlines, which splits the
+    # psql invocations mid-command (`sh: -c: not found`). Every psql call must
+    # stay on a single line here.
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        PSQL="psql -v ON_ERROR_STOP=1 -h {{ gbrain_postgres_container_name }} -U {{ gbrain_postgres_admin_user }} -d postgres"
+        if [ "$($PSQL -tAc "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{{ gbrain_postgres_user }}'")" != "1" ]; then
+          $PSQL -c "CREATE ROLE {{ gbrain_postgres_user }} LOGIN PASSWORD '{{ gbrain_postgres_password }}'"
+        else
+          $PSQL -c "ALTER ROLE {{ gbrain_postgres_user }} LOGIN PASSWORD '{{ gbrain_postgres_password }}'"
+        fi
+        if [ "$($PSQL -tAc "SELECT 1 FROM pg_database WHERE datname = '{{ gbrain_postgres_database }}'")" != "1" ]; then
+          $PSQL -c "CREATE DATABASE {{ gbrain_postgres_database }} OWNER {{ gbrain_postgres_user }}"
+        fi
+        psql -v ON_ERROR_STOP=1 -h {{ gbrain_postgres_container_name }} -U {{ gbrain_postgres_admin_user }} -d {{ gbrain_postgres_database }} -c "CREATE EXTENSION IF NOT EXISTS vector"
+        psql -v ON_ERROR_STOP=1 -h {{ gbrain_postgres_container_name }} -U {{ gbrain_postgres_admin_user }} -d {{ gbrain_postgres_database }} -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+        psql -v ON_ERROR_STOP=1 -h {{ gbrain_postgres_container_name }} -U {{ gbrain_postgres_admin_user }} -d {{ gbrain_postgres_database }} -c "CREATE EXTENSION IF NOT EXISTS pgcrypto"
+        # Upstream hard requirement (schema migration v24 rls_backfill_missing_tables
+        # fails without it and prints exactly this grant as the fix): the app role
+        # must bypass row-level security so gbrain can enforce RLS itself.
+        $PSQL -c "ALTER ROLE {{ gbrain_postgres_user }} BYPASSRLS"
+        # Pre-create the v35 auto-RLS function + event trigger as superuser.
+        # CREATE EVENT TRIGGER is superuser-only in stock PostgreSQL; upstream
+        # migration v035 is intentionally create-if-absent so this pre-create
+        # converges (see v035-auto-rls-event-trigger.ts comments). SQL below is
+        # verbatim upstream. Heredoc quoting ('GBRAINRLSSQL') protects the
+        # dollar-quoting tags from shell expansion.
+        psql -v ON_ERROR_STOP=1 -h {{ gbrain_postgres_container_name }} -U {{ gbrain_postgres_admin_user }} -d {{ gbrain_postgres_database }} <<'GBRAINRLSSQL'
+        DO $v35pre$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_proc p
+            JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE p.proname = 'auto_enable_rls' AND n.nspname = 'public'
+          ) THEN
+            EXECUTE $fn$
+              CREATE FUNCTION auto_enable_rls()
+              RETURNS event_trigger AS $body$
+              DECLARE
+                obj record;
+              BEGIN
+                FOR obj IN SELECT * FROM pg_event_trigger_ddl_commands()
+                  WHERE object_type = 'table'
+                  AND schema_name = 'public'
+                LOOP
+                  EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', obj.object_identity);
+                END LOOP;
+              END;
+              $body$ LANGUAGE plpgsql
+            $fn$;
+          END IF;
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_event_trigger WHERE evtname = 'auto_rls_on_create_table'
+          ) THEN
+            EXECUTE $trg$
+              CREATE EVENT TRIGGER auto_rls_on_create_table
+                ON ddl_command_end
+                WHEN TAG IN ('CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO')
+                EXECUTE FUNCTION auto_enable_rls()
+            $trg$;
+          END IF;
+        END $v35pre$;
+        GBRAINRLSSQL
+        # Ownership transfer: migration v120 ALTERs auto_enable_rls() (search_path
+        # hardening), which requires ownership, and migrations run as the app role.
+        # The function is not SECURITY DEFINER (event-trigger functions cannot be),
+        # so it executes as the invoking user regardless of owner — this transfer
+        # grants no runtime privilege, it only unblocks the migration chain.
+        psql -v ON_ERROR_STOP=1 -h {{ gbrain_postgres_container_name }} -U {{ gbrain_postgres_admin_user }} -d {{ gbrain_postgres_database }} -c "ALTER FUNCTION public.auto_enable_rls() OWNER TO {{ gbrain_postgres_user }}"
+    log_driver: json-file
+    log_options:
+      max-size: "{{ gbrain_log_max_size }}"
+      max-file: "{{ gbrain_log_max_file }}"
+  register: gbrain_postgres_bootstrap_result
+  changed_when: false
+  no_log: true
+  tags: ["deploy", "database"]
+
+# ============================================================================
+# gbrain image and container
+# ============================================================================
+- name: Pull gbrain image
+  community.docker.docker_image:
+    name: "{{ gbrain_image_name }}:{{ gbrain_image_tag }}"
+    source: pull
+    state: present
+  notify: restart gbrain
+  tags: ["deploy", "pull"]
+
+- name: Deploy gbrain container
+  community.docker.docker_container:
+    name: "{{ gbrain_container_name }}"
+    image: "{{ gbrain_image_name }}:{{ gbrain_image_tag }}"
+    state: started
+    restart_policy: unless-stopped
+    networks:
+      - name: "{{ gbrain_network_name }}"
+        ipv4_address: "{{ gbrain_network_ip }}"
+      - name: "{{ gbrain_traefik_network_name }}"
+        ipv4_address: "{{ gbrain_traefik_network_ip }}"
+    ports:
+      - "{{ gbrain_publish_host_ip }}:{{ gbrain_host_port }}:{{ gbrain_container_port }}/tcp"
+    volumes:
+      - "{{ gbrain_data_volume }}:{{ gbrain_home_dir }}:rw"
+    env:
+      GBRAIN_PORT: "{{ gbrain_container_port | string }}"
+      GBRAIN_BIND_ADDRESS: "{{ gbrain_bind_address }}"
+      GBRAIN_PUBLIC_URL: "{{ gbrain_public_url }}"
+      GBRAIN_DATABASE_URL: "{{ gbrain_database_url }}"
+      GBRAIN_ADMIN_BOOTSTRAP_TOKEN: "{{ gbrain_admin_bootstrap_token }}"
+      GBRAIN_HOME: "{{ gbrain_home_dir }}"
+      TZ: "{{ gbrain_tz }}"
+    log_driver: json-file
+    log_options:
+      max-size: "{{ gbrain_log_max_size }}"
+      max-file: "{{ gbrain_log_max_file }}"
+    cap_drop: ["ALL"]
+    security_opts:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://{{ infra_network_bind_localhost }}:{{ gbrain_container_port }}/health || exit 1"]
+      interval: "{{ gbrain_healthcheck_interval }}"
+      timeout: "{{ gbrain_healthcheck_timeout }}"
+      retries: "{{ gbrain_healthcheck_retries }}"
+      start_period: "{{ gbrain_healthcheck_start_period }}"
+  notify: restart gbrain
+  no_log: true
+  tags: ["deploy", "app"]
+
+# ============================================================================
+# Verification
+# ============================================================================
+- name: Wait for gbrain container to be healthy
+  community.docker.docker_container_info:
+    name: "{{ gbrain_container_name }}"
+  register: gbrain_container_health
+  until: gbrain_container_health.container.State.Health.Status == "healthy"
+  retries: "{{ infra_retry_extended | int }}"
+  delay: "{{ infra_delay_short | int }}"
+  when: gbrain_verify_health | bool
+  tags: ["verify", "validate"]
+
+- name: Verify gbrain health endpoint over the tailnet-bound host port
+  ansible.builtin.uri:
+    url: "http://{{ gbrain_publish_host_ip }}:{{ gbrain_host_port }}/health"
+    method: GET
+    status_code: 200
+    timeout: "{{ infra_timeout_short | int }}"
+  register: gbrain_health_result
+  retries: "{{ infra_retry_short | int }}"
+  delay: "{{ infra_delay_long | int }}"
+  until: gbrain_health_result.status == 200
+  when: gbrain_verify_health | bool
+  tags: ["verify", "validate"]
+
+# ============================================================================
+# Status report
+# ============================================================================
+- name: Get gbrain container status
+  community.docker.docker_container_info:
+    name: "{{ gbrain_container_name }}"
+  register: gbrain_container_info
+  ignore_errors: true
+  tags: ["always", "info"]
+
+- name: Report gbrain status
+  ansible.builtin.debug:
+    msg: |
+      gbrain deployed:
+        - HTTPS MCP URL: {{ gbrain_public_url }}/mcp
+        - Tailnet MCP URL: http://{{ gbrain_publish_host_ip }}:{{ gbrain_host_port }}/mcp
+        - Admin UI: {{ gbrain_public_url }}/admin
+        - Container: {{ gbrain_container_name }}
+        - Status: {{ gbrain_container_info.container.State.Status | default('unknown') }}
+        - Health: {{ gbrain_container_info.container.State.Health.Status | default('unknown') }}
+        - Database: {{ gbrain_postgres_container_name }} ({{ gbrain_postgres_database }})
+  tags: ["always", "info"]
