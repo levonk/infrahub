@@ -339,6 +339,18 @@
   when: treg_enabled | default(false) | bool
   tags: ["deploy", "traefik", "treg"]
 
+- name: Deploy gbrain memory MCP (cno) dynamic configuration template
+  ansible.builtin.template:
+    src: dynamic/gbrain-cno.yml.j2
+    dest: "{{ proxy_traefik_data_dir }}/config/dynamic/gbrain-cno.yml"
+    owner: root
+    group: root
+    mode: "{{ infra_mode_file }}"
+  become: true
+  notify: reload traefik
+  when: gbrain_enabled | default(false) | bool
+  tags: ["deploy", "traefik", "gbrain"]
+
 - name: Deploy AdGuard Home dynamic configuration template
   ansible.builtin.template:
     src: dynamic/adguard.yml.j2

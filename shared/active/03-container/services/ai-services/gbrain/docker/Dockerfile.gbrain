@@ -1,0 +1,79 @@
+# gbrain — Markdown-native memory engine with remote MCP and PostgreSQL
+# Multi-stage build: clone the pinned upstream commit, install production
+# dependencies, compile the self-contained Bun binary, then copy only the
+# binary into a small runtime image.
+#
+# Upstream install rules: install from GitHub/stable or a release binary,
+# never the unrelated npm package named "gbrain". This build pins the exact
+# stable-branch commit so image rebuilds are reproducible.
+#
+# Multi-arch: linux/amd64 + linux/arm64 (built via buildx)
+# See scripts/build-and-push-images.sh
+
+# ---- Builder stage ----
+# --platform=$BUILDPLATFORM is mandatory: Bun x64 crashes under QEMU/Rosetta
+# emulation ("CPU lacks AVX support" segfault), so the toolchain must run on
+# the native build host. Bun cross-compiles both target binaries from one
+# native run, which is also roughly half the build time of two emulated runs.
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.4-debian AS builder
+
+# stable tag object d624abcd52bbcf1463b1e7a79a0cb95a2f15fae9 resolves to this
+# commit (upstream VERSION 0.60.851.0). Keep the pin explicit: gbrain is a
+# fast-moving 0.x project and floating stable rebuilds are not reviewable.
+ARG GBRAIN_UPSTREAM_COMMIT=3a346bd51384cd1fdd6905d82d6de5f033e287c4
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates curl && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /opt/gbrain-src
+RUN curl -fsSL "https://codeload.github.com/garrytan/gbrain/tar.gz/${GBRAIN_UPSTREAM_COMMIT}" -o /tmp/gbrain.tar.gz && \
+    tar -xzf /tmp/gbrain.tar.gz --strip-components=1 && \
+    rm /tmp/gbrain.tar.gz
+
+RUN bun install --frozen-lockfile --production
+# Cross-compile both architectures from the native builder. Output names use
+# Docker's TARGETARCH spellings (amd64/arm64) so the runtime stage can copy
+# with a simple variable expansion.
+RUN bun build --compile --no-compile-autoload-bunfig --target=bun-linux-x64 \
+        --outfile /opt/gbrain-dist/gbrain-linux-amd64 src/cli.ts && \
+    bun build --compile --no-compile-autoload-bunfig --target=bun-linux-arm64 \
+        --outfile /opt/gbrain-dist/gbrain-linux-arm64 src/cli.ts
+# Smoke-test only the binary matching the build host's own architecture.
+RUN case "$(uname -m)" in \
+        x86_64) /opt/gbrain-dist/gbrain-linux-amd64 --version ;; \
+        aarch64) /opt/gbrain-dist/gbrain-linux-arm64 --version ;; \
+        *) echo "unknown build host arch" >&2; exit 1 ;; \
+    esac
+
+# ---- Runtime stage ----
+# Use the repo's hardened Debian base (standard cuser UID/GID 1000, curl,
+# certificates, and gosu). Bun's compiled binary needs glibc, so the Alpine
+# base is not a safe runtime substitute.
+FROM localnet-base-debian:latest AS runtime
+
+ARG TARGETARCH
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends tini && \
+    rm -rf /var/lib/apt/lists/* && \
+    mkdir -p /data/home && \
+    chown -R cuser:cuser /data
+
+COPY --from=builder /opt/gbrain-dist/gbrain-linux-${TARGETARCH} /usr/local/bin/gbrain
+COPY docker/entrypoint.sh /usr/local/bin/gbrain-entrypoint
+RUN chmod 0755 /usr/local/bin/gbrain /usr/local/bin/gbrain-entrypoint
+
+USER cuser:cuser
+WORKDIR /data
+
+ENV HOME=/data/home \
+    GBRAIN_HOME=/data
+
+# The container port, bind address, public URL, database URL, and admin
+# bootstrap token are supplied by Ansible. No service port or secret is
+# hardcoded in the image.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD curl -fsS "http://127.0.0.1:${GBRAIN_PORT}/health" || exit 1
+
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/gbrain-entrypoint"]

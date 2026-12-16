@@ -1897,6 +1897,60 @@ services:
     service: "treg"
 
 # ---------------------------------------------------------------------------
+# gbrain — Markdown-native memory engine (cno region — oci-cloud-server)
+# OAuth remote MCP endpoint backed by PostgreSQL. Locally-built multi-arch image.
+# /health is intentionally unauthenticated upstream; /metrics and /admin require admin auth.
+# ---------------------------------------------------------------------------
+- name: "gbrain Memory MCP (cno)"
+  container: "{{ infra_hostname_gbrain }}"
+  machine: "oci-cloud-server"
+  category: "ai"
+  description: "Markdown-native memory engine — OAuth remote MCP server backed by PostgreSQL"
+  source_repo: "https://github.com/garrytan/gbrain"
+  domains:
+    - "infra_domain_ai_gbrain"
+  ports:
+    - host: "infra_port_ai_gbrain_host"
+      container: "infra_port_ai_gbrain_container"
+      label: "HTTP/MCP"
+  traefik: true
+  network: "gbrain-network"
+  health_endpoint: "/health"
+  metrics_path: null
+  pipeline: "ai"
+  pipeline_stage: "memory"
+  alert_labels:
+    pipeline: "ai"
+    stage: "memory"
+    service: "gbrain"
+  probe:
+    # Host publishing is bound to the Tailscale IP; blackbox reaches the
+    # container directly on traefik-network instead.
+    target: "{{ infra_hostname_gbrain }}:{{ infra_port_ai_gbrain_container }}"
+    path: "/health"
+  storage:
+    - "infra_storage_gbrain_data_volume (GBRAIN_HOME config and writer-coordination state)"
+
+- name: "gbrain Postgres (cno)"
+  container: "{{ infra_hostname_gbrain_postgres }}"
+  machine: "oci-cloud-server"
+  category: "passive"
+  description: "Dedicated PostgreSQL database for gbrain memory storage"
+  source_repo: "https://github.com/docker-library/postgres"
+  ports:
+    - container: "infra_port_ai_gbrain_postgres_container"
+      label: "PostgreSQL"
+  network: "gbrain-network"
+  pipeline: "ai"
+  pipeline_stage: "memory"
+  alert_labels:
+    pipeline: "ai"
+    stage: "database"
+    service: "gbrain-postgres"
+  storage:
+    - "infra_storage_gbrain_postgres_volume (pgdata — /var/lib/postgresql/data)"
+
+# ---------------------------------------------------------------------------
 # ComfyUI — Image/Video Generation Pipeline (native on kckinai)
 # ComfyUI runs natively (not Docker) on the GB10 inference host. Web UI exposed
 # via Traefik with cross-machine routing to kckinai's Tailscale FQDN.
