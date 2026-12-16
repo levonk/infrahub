@@ -1,11 +1,11 @@
 # Infrahub Service Catalog (Shared Defaults)
 
-> **Auto-generated** from `infrastructure/*.yml` (shared defaults only) — last updated: 2026-11-20 10:17
+> **Auto-generated** from `infrastructure/*.yml` (shared defaults only) — last updated: 2026-12-15 23:02
 > Regenerate with: `just generate-service-catalog-shared`
 > Source: `shared/active/02-config/ansible/infrastructure/services.yml`
 > Note: This catalog shows **default ports and suggested hostnames** only. Client-specific deployment details (custom domains, deployed machines, client port overrides) are not included. See `levonk/SERVICES.md` for the deployed client catalog.
 
-**126 services** (shared defaults — no deployment info)
+**132 services** (shared defaults — no deployment info)
 
 ## Table of Contents
 
@@ -55,7 +55,7 @@ flowchart TD
 
     %% Machine color coding
     classDef machine_oci_AI_Pipeline fill:#4A90D9,color:#fff,stroke:#333,stroke-width:1px
-    class Headroom,LiteLLM,Pi,Omnigent,iron_proxy,OmniRoute,treg_Tool_Registry__cno_ machine_oci_AI_Pipeline
+    class OmniRoute,Pi,LiteLLM,iron_proxy,Headroom,Omnigent,treg_Tool_Registry__cno_ machine_oci_AI_Pipeline
 ```
 
 ### Nix Cache Chain (nl)
@@ -79,7 +79,7 @@ flowchart TD
 
     %% Machine color coding
     classDef machine_dtop_Nix_Cache_Chain__nl_ fill:#50C878,color:#fff,stroke:#333,stroke-width:1px
-    class Nix_ncps__nl_,Nix_ncro__nl_,Nix_Harmonia__nl_ machine_dtop_Nix_Cache_Chain__nl_
+    class Nix_Harmonia__nl_,Nix_ncro__nl_,Nix_ncps__nl_ machine_dtop_Nix_Cache_Chain__nl_
 ```
 
 ### Nix Cache Chain (cno)
@@ -103,7 +103,7 @@ flowchart TD
 
     %% Machine color coding
     classDef machine_oci_Nix_Cache_Chain__cno_ fill:#4A90D9,color:#fff,stroke:#333,stroke-width:1px
-    class Nix_ncro__cno_,Nix_Harmonia__cno_,Nix_ncps__cno_ machine_oci_Nix_Cache_Chain__cno_
+    class Nix_Harmonia__cno_,Nix_ncps__cno_,Nix_ncro__cno_ machine_oci_Nix_Cache_Chain__cno_
 ```
 
 ### Media Pipeline
@@ -149,13 +149,14 @@ flowchart TD
 
     %% Machine color coding
     classDef machine_dtop_Media_Pipeline fill:#50C878,color:#fff,stroke:#333,stroke-width:1px
-    class Lidarr,SABnzbd,Audiobookshelf,Kavita,Jellyseerr,Jellyfin,RomM,Komga,Radarr,qBittorrent,Sonarr,Unpackarr,Flaresolverr,Prowlarr,Calibre_Web,Bazarr machine_dtop_Media_Pipeline
+    class Prowlarr,RomM,SABnzbd,Jellyseerr,Bazarr,Calibre_Web,Lidarr,qBittorrent,Jellyfin,Audiobookshelf,Kavita,Unpackarr,Komga,Flaresolverr,Sonarr,Radarr machine_dtop_Media_Pipeline
 ```
 
 ## All Services (Alphabetical)
 
 | Service | Container | Suggested Hostname | Port(s) (default) | Network | Storage | Monitoring | Category | Source |
 |---------|-----------|--------------------|-------------------|---------|---------|------------|----------|--------|
+| ACE-Step music (model runner) | `acestep-api` | — | `8013`→`8013` (HTTP) | — | — | health: `/health`<br>labels: `pipeline=none, service=acestep-api, stage=standalone` | API (HTTP Services) | [ACE-Music/ACE-Step-1.5](https://github.com/ACE-Music/ACE-Step-1.5) |
 | ACRM Postgres | `localnet-acrm-postgres` | — | `5440`→`5432` (PostgreSQL) | acrm-network | `localnet-acrm-postgres-data-volume` (volume) | — | Passive (Databases / Caches / Queues) | [postgres/postgres](https://github.com/postgres/postgres) |
 | ACRM Web | `localnet-acrm-web` | `infra_domain_ai_acrm` (suggested)<br>`infra_domain_ai_acrm_api` (suggested) | `4538`→`3000` (Web/API) | traefik-windows-network | — | health: `/`<br>labels: `pipeline=none, service=acrm, stage=api` | API (HTTP Services) | [levonk/acrm](https://github.com/levonk/acrm) |
 | AdGuard | `localnet-dns-adguard` | — | `5354`→`5354` (DNS)<br>`3000`→`3000` (Web UI) | localnet-network | — | pipeline: `dns`/`filter`<br>labels: `pipeline=dns, service=adguard, stage=filter` | DNS | [AdguardTeam/AdGuardHome](https://github.com/AdguardTeam/AdGuardHome) |
@@ -221,12 +222,14 @@ flowchart TD
 | n8n Grafana | `localnet-n8n-grafana` | `infra_domain_ai_n8n_grafana` (suggested) | `3108`→`3000` (Web UI) | n8n-network | `localnet-n8n-grafana-data-volume` (volume) | — | Console / Dashboard | [n8n-io/n8n-observability](https://github.com/n8n-io/n8n-observability) |
 | n8n Postgres | `localnet-n8n-postgres` | — | `5438`→`5432` (PostgreSQL) | n8n-network | `localnet-n8n-postgres-data-volume` (volume) | — | Passive (Databases / Caches / Queues) | [postgres/postgres](https://github.com/postgres/postgres) |
 | n8n Prometheus | `localnet-n8n-prometheus` | — | `3107`→`9090` (Web UI) | n8n-network | `localnet-n8n-prometheus-data-volume` (volume) | — | Passive (Databases / Caches / Queues) | [prometheus/prometheus](https://github.com/prometheus/prometheus) |
+| NeMo streaming STT (model runner) | `nemo-stt` | — | `8010`→`8080` (HTTP/WebSocket) | — | — | health: `/ready`<br>labels: `pipeline=none, service=nemo-stt, stage=standalone` | API (HTTP Services) | [NVIDIA/NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp) |
 | Nix Harmonia (cno) | `localnet-nix-harmonia-cno` | — | `4523`→`5000` (HTTP (local only)) | traefik-network | — | — | Infrastructure | [nix-community/harmonia](https://github.com/nix-community/harmonia) |
 | Nix Harmonia (nl) | `localnet-nix-harmonia` | — | `4523`→`5000` (HTTP (local only)) | traefik-windows-network | — | — | Infrastructure | [nix-community/harmonia](https://github.com/nix-community/harmonia) |
 | Nix ncps (cno) | `localnet-nix-ncps-cno` | `infra_domain_nix_cache_cno` (suggested) | `4524`→`8080` (HTTP (via Traefik)) | traefik-network | — | — | Infrastructure | [kalbasit/ncps](https://github.com/kalbasit/ncps) |
 | Nix ncps (nl) | `localnet-nix-ncps` | `infra_domain_nix_cache_nl` (suggested) | `4524`→`8080` (HTTP (via Traefik)) | traefik-windows-network | — | — | Infrastructure | [kalbasit/ncps](https://github.com/kalbasit/ncps) |
 | Nix ncro (cno) | `localnet-nix-ncro-cno` | — | `4525`→`8081` (HTTP (internal, behind ncps)) | traefik-network | — | — | Proxy Chain (Internal) | [manic-systems/ncro](https://github.com/manic-systems/ncro) |
 | Nix ncro (nl) | `localnet-nix-ncro` | — | `4525`→`8081` (HTTP (internal, behind ncps)) | traefik-windows-network | — | — | Proxy Chain (Internal) | [manic-systems/ncro](https://github.com/manic-systems/ncro) |
+| Nix Sidecar (nl) | `localnet-base-nix-sidecar` | — | — | null-network | — | labels: `pipeline=none, service=nix-sidecar, stage=infra` | Infrastructure | [NixOS/nix](https://github.com/NixOS/nix) |
 | no-mistakes Gate | `localnet-no-mistakes` | `infra_domain_devops_no_mistakes` (suggested) | `2222`→`2222` (SSH Git) | traefik-windows-network | — | — | Infrastructure | [kunchenguid/no-mistakes](https://github.com/kunchenguid/no-mistakes) |
 | node_exporter | `localnet-monitoring-node-exporter` | — | `9100`→`9100` (Metrics) | traefik-network | — | — | Passive (Databases / Caches / Queues) | [prometheus/node_exporter](https://github.com/prometheus/node_exporter) |
 | NordVPN | `nordvpn` | — | `51820`→`51820` (WireGuard)<br>`1080`→`1080` (SOCKS)<br>`8888`→`8888` (HTTP Proxy) | vpn-network | — | pipeline: `vpn`/`egress`<br>labels: `pipeline=vpn, service=nordvpn, stage=egress` | VPN / Mesh Networking | [qdm12/gluetun](https://github.com/qdm12/gluetun) |
@@ -246,6 +249,7 @@ flowchart TD
 | Privoxy | `privoxy` | — | `8118`→`8118` (HTTP Proxy) | localnet-network | — | pipeline: `web`/`filtering`<br>labels: `pipeline=web, service=privoxy, stage=filtering` | Proxy Chain (Internal) | [www.privoxy.org](https://www.privoxy.org/) |
 | Prometheus | `localnet-monitoring-prometheus` | — | `9090`→`9090` (Web UI) | traefik-network | — | — | Console / Dashboard | [prometheus/prometheus](https://github.com/prometheus/prometheus) |
 | Prowlarr | `localnet-media-prowlarr` | `infra_domain_media_prowlarr` (suggested) | `9696`→`9696` (Web) | traefik-windows-network | — | pipeline: `media`<br>labels: `pipeline=media, service=prowlarr, stage=indexer` | UI (Web Apps) | [Prowlarr/Prowlarr](https://github.com/Prowlarr/Prowlarr) |
+| Pushgateway | `localnet-monitoring-pushgateway` | — | `9191`→`9091` (Push ingest / Metrics) | traefik-network | — | health: `/-/healthy`<br>pipeline: `infra`/`monitoring`<br>labels: `pipeline=infra, service=pushgateway, stage=monitoring` | Passive (Databases / Caches / Queues) | [prometheus/pushgateway](https://github.com/prometheus/pushgateway) |
 | qBittorrent | `localnet-media-qbittorrent` | `infra_domain_media_qbittorrent` (suggested) | `8080` (Web UI (via nordvpn)) | container:nordvpn | — | pipeline: `media`<br>labels: `pipeline=media, service=qbittorrent, stage=download` | UI (Web Apps) | [qbittorrent/qBittorrent](https://github.com/qbittorrent/qBittorrent) |
 | QM Core | `qm-levonk-core` | — | `3104`→`8080` (Core API) | — | — | — | API (HTTP Services) | [yc-software/qm](https://github.com/yc-software/qm) |
 | QM Postgres | `qm-levonk-pg` | — | `5437`→`5432` (PostgreSQL) | qm-levonk | `localnet-qm-postgres-data-volume` (volume) | — | Passive (Databases / Caches / Queues) | [docker-library/postgres](https://github.com/docker-library/postgres) |
@@ -255,7 +259,7 @@ flowchart TD
 | RomM | `localnet-media-romm` | `infra_domain_media_romm` (suggested) | `8091`→`8080` (Web) | traefik-windows-network | — | pipeline: `media`<br>labels: `pipeline=media, service=romm, stage=library` | UI (Web Apps) | [rommapp/romm](https://github.com/rommapp/romm) |
 | RustDesk hbbr (Relay Server) | `localnet-rustdesk-server-hbbr` | — | `21117`→`21117` (Relay (TCP)) | cloud-server | — | labels: `pipeline=none, service=rustdesk-hbbr, stage=remote-desktop` | Infrastructure | [rustdesk/rustdesk-server](https://github.com/rustdesk/rustdesk-server) |
 | RustDesk hbbs (ID Server) | `localnet-rustdesk-server-hbbs` | — | `21115`→`21115` (NAT Test (TCP))<br>`21116`→`21116` (ID Registration (TCP/UDP)) | cloud-server | — | labels: `pipeline=none, service=rustdesk-hbbs, stage=remote-desktop` | Infrastructure | [rustdesk/rustdesk-server](https://github.com/rustdesk/rustdesk-server) |
-| RustFS | `localnet-rustfs` | `infra_domain_storage_rustfs` (suggested)<br>`infra_domain_storage_rustfs_console` (suggested) | `9000`→`9000` (S3 API)<br>`9001`→`9001` (Console) | — | `localnet-rustfs-data-volume` (volume) | — | Passive (Databases / Caches / Queues) | [rustfs/rustfs](https://github.com/rustfs/rustfs) |
+| RustFS | `localnet-rustfs` | `infra_domain_storage_rustfs` (suggested)<br>`infra_domain_storage_rustfs_console` (suggested) | `9000`→`9000` (S3 API)<br>`9411`→`9001` (Console) | — | `localnet-rustfs-data-volume` (volume) | — | Passive (Databases / Caches / Queues) | [rustfs/rustfs](https://github.com/rustfs/rustfs) |
 | SABnzbd | `localnet-media-sabnzbd` | `infra_domain_media_sabnzbd` (suggested) | `8081` (Web UI (via nordvpn)) | container:nordvpn | — | pipeline: `media`<br>labels: `pipeline=media, service=sabnzbd, stage=download` | UI (Web Apps) | [sabnzbd/sabnzbd](https://github.com/sabnzbd/sabnzbd) |
 | SearXNG | `searxng` | `infra_domain_proxy_search` (suggested) | `8080`→`8080` (Web) | — | — | — | UI (Web Apps) | [searxng/searxng](https://github.com/searxng/searxng) |
 | Sonarr | `localnet-media-sonarr` | `infra_domain_media_sonarr` (suggested) | `8989`→`8989` (Web) | traefik-windows-network | — | pipeline: `media`<br>labels: `pipeline=media, service=sonarr, stage=manager` | UI (Web Apps) | [Sonarr/Sonarr](https://github.com/Sonarr/Sonarr) |
@@ -280,6 +284,8 @@ flowchart TD
 | Verdaccio NPM Registry (nl) | `localnet-artifact-verdaccio-nl` | `infra_domain_artifact_verdaccio_nl` (suggested) | `4873`→`4873` (Web/API) | — | — | — | Infrastructure | [verdaccio/verdaccio](https://github.com/verdaccio/verdaccio) |
 | VPN Tailscale Exit (cno) | `{{ infra_hostname_vpn_tailscale_nordvpn }}` | — | — | vpn-network | — | — | VPN / Mesh Networking | [tailscale/tailscale](https://github.com/tailscale/tailscale) |
 | VPN Tailscale Exit (nl) | `{{ infra_hostname_vpn_tailscale_nordvpn }}` | — | — | vpn-network | — | — | VPN / Mesh Networking | [tailscale/tailscale](https://github.com/tailscale/tailscale) |
+| Whisper STT (model runner) | `whisper-stt` | — | `8006`→`9000` (HTTP) | — | — | health: `/health`<br>labels: `pipeline=none, service=whisper-stt, stage=standalone` | API (HTTP Services) | [hwdsl2/docker-whisper](https://github.com/hwdsl2/docker-whisper) |
+| whisper.cpp STT (audio pipeline) | `whisper-server` | — | `8178`→`8178` (HTTP) | — | — | health: `/health`<br>labels: `pipeline=none, service=whisper-server, stage=standalone` | API (HTTP Services) | [ggml-org/whisper.cpp](https://github.com/ggml-org/whisper.cpp) |
 | WorldMonitor | `worldmonitor-app` | — | `3000`→`8080` (Web) | worldmonitor-net | — | — | UI (Web Apps) | [koala73/worldmonitor](https://github.com/koala73/worldmonitor) |
 | WorldMonitor Redis | `worldmonitor-redis` | — | `8079`→`80` (Redis REST) | worldmonitor-net | `worldmonitor-redis-data` (volume) | — | Passive (Databases / Caches / Queues) | [redis/redis](https://github.com/redis/redis) |
 
@@ -324,11 +330,15 @@ flowchart TD
 
 | Service | Container | Suggested Hostname | Port(s) (default) | Network | Storage | Monitoring | Source |
 |---------|-----------|--------------------|-------------------|---------|---------|------------|--------|
+| ACE-Step music (model runner) | `acestep-api` | — | `8013`→`8013` (HTTP) | — | — | health: `/health`<br>labels: `pipeline=none, service=acestep-api, stage=standalone` | [ACE-Music/ACE-Step-1.5](https://github.com/ACE-Music/ACE-Step-1.5) |
 | ACRM Web | `localnet-acrm-web` | `infra_domain_ai_acrm` (suggested)<br>`infra_domain_ai_acrm_api` (suggested) | `4538`→`3000` (Web/API) | traefik-windows-network | — | health: `/`<br>labels: `pipeline=none, service=acrm, stage=api` | [levonk/acrm](https://github.com/levonk/acrm) |
+| NeMo streaming STT (model runner) | `nemo-stt` | — | `8010`→`8080` (HTTP/WebSocket) | — | — | health: `/ready`<br>labels: `pipeline=none, service=nemo-stt, stage=standalone` | [NVIDIA/NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp) |
 | Omnigent | `omnigent` | `infra_domain_ai_omnigent` (suggested) | `8000`→`8000` (Web/API) | — | — | health: `/health`<br>pipeline: `ai`/`agent`<br>labels: `pipeline=ai, service=omnigent, stage=agent` | [omnigent-ai/omnigent](https://github.com/omnigent-ai/omnigent) |
 | OmniRoute | `omniroute` | `infra_domain_ai_omniroute` (suggested) | `20128`→`20128` (API) | — | — | health: `/api/health`<br>pipeline: `ai`/`routing`<br>labels: `pipeline=ai, service=omniroute, stage=routing` | [diegosouzapw/OmniRoute](https://github.com/diegosouzapw/OmniRoute) |
 | Pi | `pi` | — | `8090`→`8090` (RPC) | proxy-chain-network | — | pipeline: `ai`/`agent`<br>labels: `pipeline=ai, service=pi, stage=agent` | [earendil-works/pi](https://github.com/earendil-works/pi) |
 | QM Core | `qm-levonk-core` | — | `3104`→`8080` (Core API) | — | — | — | [yc-software/qm](https://github.com/yc-software/qm) |
+| Whisper STT (model runner) | `whisper-stt` | — | `8006`→`9000` (HTTP) | — | — | health: `/health`<br>labels: `pipeline=none, service=whisper-stt, stage=standalone` | [hwdsl2/docker-whisper](https://github.com/hwdsl2/docker-whisper) |
+| whisper.cpp STT (audio pipeline) | `whisper-server` | — | `8178`→`8178` (HTTP) | — | — | health: `/health`<br>labels: `pipeline=none, service=whisper-server, stage=standalone` | [ggml-org/whisper.cpp](https://github.com/ggml-org/whisper.cpp) |
 
 ### 🖥️ Console / Dashboard
 
@@ -365,9 +375,10 @@ flowchart TD
 | Postiz Temporal | `localnet-postiz-temporal` | — | — | postiz-temporal-network | — | — | [temporalio/temporal](https://github.com/temporalio/temporal) |
 | Postiz Temporal Elasticsearch | `localnet-postiz-temporal-elasticsearch` | — | — | postiz-temporal-network | — | — | [elastic/elasticsearch](https://github.com/elastic/elasticsearch) |
 | Postiz Temporal Postgres | `localnet-postiz-temporal-postgres` | — | `5442`→`5432` (PostgreSQL) | postiz-temporal-network | `localnet-postiz-temporal-postgres-data-volume` (volume) | — | [postgres/postgres](https://github.com/postgres/postgres) |
+| Pushgateway | `localnet-monitoring-pushgateway` | — | `9191`→`9091` (Push ingest / Metrics) | traefik-network | — | health: `/-/healthy`<br>pipeline: `infra`/`monitoring`<br>labels: `pipeline=infra, service=pushgateway, stage=monitoring` | [prometheus/pushgateway](https://github.com/prometheus/pushgateway) |
 | QM Postgres | `qm-levonk-pg` | — | `5437`→`5432` (PostgreSQL) | qm-levonk | `localnet-qm-postgres-data-volume` (volume) | — | [docker-library/postgres](https://github.com/docker-library/postgres) |
 | Recyclarr | `localnet-media-recyclarr` | — | — | traefik-windows-network | — | pipeline: `media`<br>labels: `pipeline=media, service=recyclarr, stage=support` | [recyclarr/recyclarr](https://github.com/recyclarr/recyclarr) |
-| RustFS | `localnet-rustfs` | `infra_domain_storage_rustfs` (suggested)<br>`infra_domain_storage_rustfs_console` (suggested) | `9000`→`9000` (S3 API)<br>`9001`→`9001` (Console) | — | `localnet-rustfs-data-volume` (volume) | — | [rustfs/rustfs](https://github.com/rustfs/rustfs) |
+| RustFS | `localnet-rustfs` | `infra_domain_storage_rustfs` (suggested)<br>`infra_domain_storage_rustfs_console` (suggested) | `9000`→`9000` (S3 API)<br>`9411`→`9001` (Console) | — | `localnet-rustfs-data-volume` (volume) | — | [rustfs/rustfs](https://github.com/rustfs/rustfs) |
 | Unpackarr | `localnet-media-unpackarr` | — | — | traefik-windows-network | — | pipeline: `media`<br>labels: `pipeline=media, service=unpackarr, stage=support` | [Unpackerr/unpackerr](https://github.com/Unpackerr/unpackerr) |
 | WorldMonitor Redis | `worldmonitor-redis` | — | `8079`→`80` (Redis REST) | worldmonitor-net | `worldmonitor-redis-data` (volume) | — | [redis/redis](https://github.com/redis/redis) |
 
@@ -438,6 +449,7 @@ flowchart TD
 | Nix Harmonia (nl) | `localnet-nix-harmonia` | — | `4523`→`5000` (HTTP (local only)) | traefik-windows-network | — | — | [nix-community/harmonia](https://github.com/nix-community/harmonia) |
 | Nix ncps (cno) | `localnet-nix-ncps-cno` | `infra_domain_nix_cache_cno` (suggested) | `4524`→`8080` (HTTP (via Traefik)) | traefik-network | — | — | [kalbasit/ncps](https://github.com/kalbasit/ncps) |
 | Nix ncps (nl) | `localnet-nix-ncps` | `infra_domain_nix_cache_nl` (suggested) | `4524`→`8080` (HTTP (via Traefik)) | traefik-windows-network | — | — | [kalbasit/ncps](https://github.com/kalbasit/ncps) |
+| Nix Sidecar (nl) | `localnet-base-nix-sidecar` | — | — | null-network | — | labels: `pipeline=none, service=nix-sidecar, stage=infra` | [NixOS/nix](https://github.com/NixOS/nix) |
 | no-mistakes Gate | `localnet-no-mistakes` | `infra_domain_devops_no_mistakes` (suggested) | `2222`→`2222` (SSH Git) | traefik-windows-network | — | — | [kunchenguid/no-mistakes](https://github.com/kunchenguid/no-mistakes) |
 | RustDesk hbbr (Relay Server) | `localnet-rustdesk-server-hbbr` | — | `21117`→`21117` (Relay (TCP)) | cloud-server | — | labels: `pipeline=none, service=rustdesk-hbbr, stage=remote-desktop` | [rustdesk/rustdesk-server](https://github.com/rustdesk/rustdesk-server) |
 | RustDesk hbbs (ID Server) | `localnet-rustdesk-server-hbbs` | — | `21115`→`21115` (NAT Test (TCP))<br>`21116`→`21116` (ID Registration (TCP/UDP)) | cloud-server | — | labels: `pipeline=none, service=rustdesk-hbbs, stage=remote-desktop` | [rustdesk/rustdesk-server](https://github.com/rustdesk/rustdesk-server) |

@@ -1951,6 +1951,88 @@ services:
     stage: "standalone"
     service: "imagination-studio"
 
+# ---------------------------------------------------------------------------
+# Speech/music inference endpoints on kckinai
+# The 8178 whisper.cpp service is Ansible-deployed for the bffdwn audio
+# pipeline. The 8006/8010/8013 endpoints are operator-started levonk-ai-playground
+# model runners cataloged here for port ownership and service discovery.
+# ---------------------------------------------------------------------------
+- name: "whisper.cpp STT (audio pipeline)"
+  container: "whisper-server"
+  machine: "kckinai"
+  category: "api"
+  description: "CUDA whisper.cpp speech-to-text server consumed by the bffdwn audio pipeline"
+  source_repo: "https://github.com/ggml-org/whisper.cpp"
+  ports:
+    - host: "infra_port_ai_whisper_host"
+      container: "infra_port_ai_whisper_container"
+      label: "HTTP"
+  traefik: false
+  health_endpoint: "/health"
+  pipeline: "none"
+  pipeline_stage: "standalone"
+  alert_labels:
+    pipeline: "none"
+    stage: "standalone"
+    service: "whisper-server"
+
+- name: "Whisper STT (model runner)"
+  container: "whisper-stt"
+  machine: "kckinai"
+  category: "api"
+  description: "OpenAI-compatible Whisper large-v3-turbo transcription endpoint (model-stt.sh)"
+  source_repo: "https://github.com/hwdsl2/docker-whisper"
+  ports:
+    - host: "infra_port_ai_stt_whisper_host"
+      container: "infra_port_ai_stt_whisper_container"
+      label: "HTTP"
+  traefik: false
+  health_endpoint: "/health"
+  pipeline: "none"
+  pipeline_stage: "standalone"
+  alert_labels:
+    pipeline: "none"
+    stage: "standalone"
+    service: "whisper-stt"
+
+- name: "NeMo streaming STT (model runner)"
+  container: "nemo-stt"
+  machine: "kckinai"
+  category: "api"
+  description: "Nemotron streaming speech-to-text and speaker diarization endpoint (model-stt-nemo.sh)"
+  source_repo: "https://github.com/NVIDIA/NeMo-Speech.cpp"
+  ports:
+    - host: "infra_port_ai_stt_nemo_host"
+      container: "infra_port_ai_stt_nemo_container"
+      label: "HTTP/WebSocket"
+  traefik: false
+  health_endpoint: "/ready"
+  pipeline: "none"
+  pipeline_stage: "standalone"
+  alert_labels:
+    pipeline: "none"
+    stage: "standalone"
+    service: "nemo-stt"
+
+- name: "ACE-Step music (model runner)"
+  container: "acestep-api"
+  machine: "kckinai"
+  category: "api"
+  description: "ACE-Step 1.5 asynchronous music-generation API (model-music.sh)"
+  source_repo: "https://github.com/ACE-Music/ACE-Step-1.5"
+  ports:
+    - host: "infra_port_ai_music_acestep_host"
+      container: "infra_port_ai_music_acestep_container"
+      label: "HTTP"
+  traefik: false
+  health_endpoint: "/health"
+  pipeline: "none"
+  pipeline_stage: "standalone"
+  alert_labels:
+    pipeline: "none"
+    stage: "standalone"
+    service: "acestep-api"
+
 # ===========================================================================
 # Media Stack Services (nl region = dtop202311, Windows Docker Desktop)
 # See shared/docs/pipelines/media/PIPELINE-MEDIA.md for the full pipeline.
