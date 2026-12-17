@@ -10,7 +10,7 @@ flowchart LR
         VSC["VS Code\n(local editor)"]
         HERDR["herdr\nTerminal runtime\n(always-running)"]
         ACRYL["acryl\nPersistent dev env\n+ project context"]
-        PI["Pi\nCoding harness\n(harness)"]
+        PI["Pi\nCoding harness\n+ context-mode plugin"]
         PAXM["paxm\nLocal agent memory\n(SQLite)"]
         OMN["Omnigent\nOrchestrator\n(server, goals/work)"]
 
@@ -88,6 +88,12 @@ Agent requests (LLM calls and treg tool calls) currently egress through Iron-Pro
 This is a topology decision, not a pipeline architecture decision. See `shared/docs/pipelines/web/complete-web-proxy-chain.md` for the web proxy chain details.
 
 ## Recent Changes
+
+**2026-12-16**: Added context-mode as agent-side context reduction
+- context-mode (https://github.com/mksglu/context-mode) is installed into the development-environment coding agents: the pi image installs the pi package, the OpenCode runner installs the OpenCode plugin, and base-dev can configure other compatible CLIs when present
+- It is not a remote pipeline stage and does not run on the OCI server: Pi/OpenCode/OMP load it as an in-process plugin, while hook-based agents use local hooks plus a local MCP server over stdio. Indexes are local SQLite databases under `~/.context-mode`
+- The plugin is local-first, works offline after install, and has zero telemetry. The hosted Context Mode Gateway is a separate product and is not part of this deployment
+- The LLM request path is unchanged: context-mode reduces bulky tool output before it enters the agent's prompt, while Headroom remains the server-side compression stage
 
 **2026-12-15**: Added optional xAI Grok and Cursor API provider wiring
 - OmniRoute managed config now supports its built-in `xai` and `cursor-api` providers, gated by non-empty `vault_xai_api_key` / `vault_cursor_api_key` entries in the client vault
@@ -275,6 +281,7 @@ LOCAL MACHINE
               ├─ herdr (terminal runtime — agents always running)
               │    └─ acryl (persistent dev environment + project context)
               │         ├─ pi (coding harness — makes LLM + tool requests)
+              │         │    └─ context-mode (local context saver — plugin + SQLite)
               │         └─ paxm (local agent memory — SQLite)
               │
               ├─ Omnigent runner (orchestrates goals/work, drives pi via RPC)
@@ -289,6 +296,8 @@ LOCAL MACHINE
 - **acryl** (https://github.com/acryldev/acryl) — "Agent Context Relay Yielding Lifecycles". One persistent development environment, one persistent project context, any coding agent. Agents may come and go; the work continues. Has desktop GUI, terminal CLI, TUI, and web surfaces. Includes acryl-control, acryl-desktop, acryl-development-canvas, acryl-harness-runtime. MIT license, early development (237 stars).
 
 - **pi** (https://github.com/earendil-works/pi) — the minimal terminal coding harness. The agent that actually does the coding work (read, write, edit, bash tools). Runs in RPC mode (JSONL over stdin/stdout). Pi's LLM requests route to LiteLLM on the remote server; pi's tool calls route to treg on the remote server.
+
+- **context-mode** (https://github.com/mksglu/context-mode) — agent-side context window reduction for pi, OpenCode, and other compatible coding agents. It keeps bulky tool output out of the prompt, stores full output in local per-project SQLite indexes under `~/.context-mode`, and returns only the slices the agent requests. For Pi/OpenCode/OMP it runs as an in-process plugin; for hook-based agents it uses local hooks plus a local MCP server over stdio. It is not a remote server component, sends no telemetry, and works offline after install. The hosted Context Mode Gateway is separate and not deployed here.
 
 - **paxm** (https://github.com/pax-beehive/paxm) — local agent memory. Carries decisions, conventions, and working context into later agent sessions. Works with Codex, Claude Code, OpenCode, Pi, Cursor, Cline, and MCP clients. Starts with local SQLite — no API key, embeddings, or extra memory-layer model calls needed. Memory providers can be swapped later (Zep, Mem0, MemOS, OpenViking, JSON-RPC) without rewiring every agent. Go binary, Apache-2.0, 421 stars.
 
@@ -387,7 +396,8 @@ Omnigent + Pi are NOT mid-pipeline transformation stages like Headroom or Forge 
 ### Compression Strategy
 
 **Headroom-Primary Compression:**
-- Headroom handles all compression (60-95% token savings)
+- context-mode is complementary agent-side reduction: it keeps bulky tool output and file contents out of the agent prompt before an LLM request is emitted. It does not replace Headroom and does not add a server hop.
+- Headroom handles all server-side compression (60-95% token savings)
 - OmniRoute compression disabled to avoid redundancy
 - OmniRoute focuses on intelligent provider routing
 - Caveman compression available as fallback in OmniRoute if needed
