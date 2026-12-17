@@ -10,7 +10,7 @@ The AI agent request pipeline — from development environment to LLM providers 
 
 **Three request paths:**
 - **LLM requests**: Pi → LiteLLM (aigate) → Headroom → OmniRoute (airoute) → Iron-Proxy → Internet
-- **Tool calls**: Pi → treg (credential relay) → Iron-Proxy → Internet *(Phase 6)*
+- **Tool calls**: Pi → treg (credential relay) → Internet *(current)*; Iron-Proxy-gated path *(Phase 6 remainder)*
 - **Agent memory**: Pi → paxm (local SQLite) ← sync → agentmemory (remote MCP)
 
 **Two tiers:**
@@ -27,7 +27,7 @@ The AI agent request pipeline — from development environment to LLM providers 
 - Phase 3 (deferred): NordVPN (privacy egress)
 - Phase 4 (deferred): AI Dashboard Proxy 1/2 + DB (analytics collectors)
 - Phase 5 (deferred): Standalone Privacy Orchestrator
-- Phase 6 (deferred): treg Tool Registry (non-LLM tool call key management)
+- Phase 6 (partially implemented): treg Tool Registry is deployed on OCI; Iron-Proxy integration is pending
 
 **Key docs:**
 - [AI Pipeline](ai/PIPELINE-AI.md) — main pipeline configuration

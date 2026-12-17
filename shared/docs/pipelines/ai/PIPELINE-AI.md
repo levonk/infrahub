@@ -2,7 +2,7 @@
 
 ## Architecture
 
-The pipeline spans two tiers: a **development environment** (local machine or homelab dev container) where agents run, and a **remote server** (OCI cloud) where the LLM pipeline, tool registry, agent memory, and egress firewall live.
+The pipeline spans two tiers: a **development environment** (local machine or homelab dev container) where agents run, and a **remote server** (OCI cloud) where the LLM pipeline, tool registry, agent memory, and egress firewall live. treg is deployed on the OCI cloud server (`cno`), not on `dtop202311`; its current implementation is a standalone Traefik-exposed service with direct upstream egress, while the Iron-Proxy-gated tool-call integration remains pending.
 
 ```mermaid
 flowchart LR
@@ -62,7 +62,8 @@ flowchart LR
     LIT --> HEAD --> OR --> IP --> NET
     OR -. "free-tier leaf\nfreellmapi/* models" .-> FREE
     FREE -- "aggregates 34+\nfree providers" --> NET
-    TREG -- "credential-injected\nrelay" --> IP --> NET
+    TREG -- "credential-injected relay\ncurrent direct egress" --> NET
+    TREG -. "planned gated egress" .-> IP
 ```
 
 ### Future Evolution (Deferred)
@@ -74,13 +75,13 @@ flowchart LR
         NORD["NordVPN\nVPN tunnel\n(Phase 3)"]
         DASH["AI Dashboard Proxy 1/2 + DB\nAnalytics collectors\n(Phase 4)"]
         PRIV["Privacy Orchestrator\nStandalone PII service\n(Phase 5)"]
-        TREGPHASE["treg Tool Registry\n(Phase 6 — tool call\nkey management)"]
+        TREGPHASE["Iron-Proxy-gated treg integration\n(Phase 6 remainder — tool call\nkey management)"]
     end
 ```
 
 ### Web Proxy Chain Relationship (Undecided)
 
-Agent requests (LLM calls and treg tool calls) currently egress through Iron-Proxy directly to the Internet. The web proxy chain (MITM → Privoxy → Varnish → Gost → Direct/Tor) is a separate egress system for general LAN traffic. Two options are documented:
+Agent LLM requests currently egress through Iron-Proxy directly to the Internet. treg tool calls currently egress directly from the standalone treg service; once the planned Iron-Proxy integration is complete, they will share the same egress topology decision as LLM requests. The web proxy chain (MITM → Privoxy → Varnish → Gost → Direct/Tor) is a separate egress system for general LAN traffic. Two options are documented:
 
 - **Option A (Iron-Proxy only)**: Agent traffic goes through Iron-Proxy directly to the Internet. The web proxy chain is for general LAN traffic only (browsers, IoT). Simpler, fewer hops, no cache/filter interference with API calls.
 - **Option B (Chain through both)**: Agent traffic goes through Iron-Proxy, then through the web proxy chain (Gost egress) for Tor/anonymity routing. Adds filtering and caching but may interfere with API responses.
@@ -88,6 +89,13 @@ Agent requests (LLM calls and treg tool calls) currently egress through Iron-Pro
 This is a topology decision, not a pipeline architecture decision. See `shared/docs/pipelines/web/complete-web-proxy-chain.md` for the web proxy chain details.
 
 ## Recent Changes
+
+**2026-12-16**: Verified treg is deployed and running on OCI; corrected its pipeline-integration status
+- treg is implemented by the `ai-treg` Ansible role and `deploy-treg.yml` playbook on the OCI cloud server (`cno`), not on `dtop202311`
+- Verified live state on 2026-12-16: `localnet-ai-treg` and `treg-postgres` are running and healthy with zero restarts; `/meta` returns HTTP 200 both on the OCI host and through `https://treg.cno.<base-domain>/meta`
+- The verified instance reports treg version `0.25.0` and public URL `https://treg.cno.<base-domain>`
+- Current deployment attaches treg to `traefik-network` only and egresses upstream tool requests directly; it is not yet attached to `proxy-chain-network` or gated by Iron-Proxy
+- Therefore treg is running as an OCI service, but the full CB4A/Iron-Proxy credential-brokering integration described below remains the unfinished Phase 6 work
 
 **2026-12-16**: Added context-mode as agent-side context reduction
 - context-mode (https://github.com/mksglu/context-mode) is installed into the development-environment coding agents: the pi image installs the pi package, the OpenCode runner installs the OpenCode plugin, and base-dev can configure other compatible CLIs when present
@@ -232,22 +240,25 @@ Revisit the **AI Dashboard Proxy 1/2 collectors + shared DB** for deeper per-sta
 
 Revisit the standalone **Privacy Orchestrator** (ai-privacy-proxy) if LiteLLM's Presidio PII masking proves insufficient. The standalone service offers Candle ML-based detection across 22+ PII categories with multiple transformation modes.
 
-### Phase 6 (Future) — treg Tool Registry
+### Phase 6 (Partially Implemented) — treg Tool Registry
 
-Add **treg** (https://github.com/superdesigndev/treg) behind Iron-Proxy for non-LLM tool call key management. treg is "OpenRouter for tools" — a tool registry and credential relay that manages tool API keys (Stripe, GitHub, SEO/enrichment APIs), team key-sharing, CLI credential injection, and skill/bundle registration. Iron-Proxy's allowlist expands to permit treg as an egress destination. treg manages tool keys; Iron-Proxy remains the egress firewall. LLM provider keys continue to flow through LiteLLM + OmniRoute.
+**treg** (https://github.com/superdesigndev/treg) is deployed and running on the OCI cloud server (`cno`) for non-LLM tool call key management. treg is "OpenRouter for tools" — a tool registry and credential relay that manages tool API keys (Stripe, GitHub, SEO/enrichment APIs), team key-sharing, CLI credential injection, and skill/bundle registration. LLM provider keys continue to flow through LiteLLM + OmniRoute.
 
-**Architecture**: Iron-Proxy sits in front of treg. Iron-Proxy holds treg's `X-Treg-Token` (agent never sees it). treg holds all tool API keys and injects them server-side. Iron-Proxy's default-deny ensures the agent can only reach treg, not upstreams directly. This is CB4A Model A — two layers of credential brokering, each protecting the next.
+The implemented portion is the standalone service: `ai-treg` role, `deploy-treg.yml` playbook, PostgreSQL container, Traefik routing, Authelia-protected web UI, and token-authenticated API/proxy paths. The unfinished portion is the Iron-Proxy enforcement layer: treg is currently attached only to `traefik-network` and egresses upstream requests directly, rather than being attached to `proxy-chain-network` and gated by Iron-Proxy.
 
-**treg interfaces**: HTTP relay proxy (`/call/{upstream_url}`), MCP server (`/mcp/`), REST API (`/docs`), CLI (`treg call`, `treg run`, `treg shell`). The HTTP relay is the interface Iron-Proxy gates. The CLI/shell features (`treg run`, `treg shell`) run locally and cannot be gated by Iron-Proxy — agents must use only the HTTP relay interface for tool calls that go through the pipeline.
+**Target architecture**: Iron-Proxy sits in front of treg. Iron-Proxy holds treg's `X-Treg-Token` (agent never sees it). treg holds all tool API keys and injects them server-side. Iron-Proxy's default-deny ensures the agent can only reach treg, not upstreams directly. This is CB4A Model A — two layers of credential brokering, each protecting the next.
+
+**treg interfaces**: HTTP relay proxy (`/call/{upstream_url}`), MCP server (`/mcp/`), REST API (`/docs`), CLI (`treg call`, `treg run`, `treg shell`). The HTTP relay is the interface Iron-Proxy is intended to gate. The CLI/shell features (`treg run`, `treg shell`) run locally and cannot be gated by Iron-Proxy — agents must use only the HTTP relay interface for tool calls that go through the pipeline.
 
 ## Pipeline Architecture
 
-The pipeline has three request paths from the development environment to the Internet, all converging on Iron-Proxy as the egress firewall:
+The pipeline has three request paths from the development environment to the Internet. LLM requests converge on Iron-Proxy as the egress firewall. treg is live on OCI, but its current tool-call path egresses directly until the Iron-Proxy integration is completed:
 
 ```
-LLM requests:    Pi → LiteLLM (aigate) → Headroom → OmniRoute (airoute) → Iron-Proxy → Internet
-Tool calls:      Pi → treg (credential relay) → Iron-Proxy → Internet
-Agent memory:    Pi → paxm (local SQLite) ← sync → agentmemory (remote MCP, iii-engine)
+LLM requests:          Pi → LiteLLM (aigate) → Headroom → OmniRoute (airoute) → Iron-Proxy → Internet
+Tool calls (current):  Pi → treg (credential relay) → Internet
+Tool calls (target):   Pi → treg (credential relay) → Iron-Proxy → Internet
+Agent memory:          Pi → paxm (local SQLite) ← sync → agentmemory (remote MCP, iii-engine)
 ```
 
 ### LLM Request Path (Phase 1 MVP)
@@ -339,17 +350,26 @@ DEV CONTAINER                          REMOTE SERVER (OCI)
 
 **Sync between paxm and agentmemory**: paxm captures context locally in the dev container; agentmemory stores it persistently on the remote server. The sync path runs over Tailscale. This gives agents local-fast memory access with remote-persistent backup and cross-session/cross-agent sharing.
 
-### Tool Call Path (treg — Phase 6)
+### Tool Call Path (treg — deployed on OCI, Iron-Proxy integration pending)
 
-When agents need to call non-LLM APIs (Stripe, GitHub, SEO tools, enrichment APIs), those requests go through treg, not through the LLM pipeline. treg is "OpenRouter for tools" — a tool registry and credential relay that manages tool API keys and injects them server-side so the agent never holds the real key.
+When agents need to call non-LLM APIs (Stripe, GitHub, SEO tools, enrichment APIs), those requests can go through treg, not through the LLM pipeline. treg is "OpenRouter for tools" — a tool registry and credential relay that manages tool API keys and injects them server-side so the agent never holds the upstream provider key. In the current deployment the agent still needs a treg token; in the target deployment Iron-Proxy holds that token instead.
+
+**Current deployment:**
+- **Machine**: `oci-cloud-server` (`cno`, OCI cloud) — not `dtop202311`
+- **Containers**: `localnet-ai-treg` plus `treg-postgres`
+- **Domain**: `https://treg.cno.<base-domain>` through Traefik; web UI behind Authelia, API/proxy paths authenticated by `X-Treg-Token`
+- **Network**: `traefik-network` only; not yet attached to `proxy-chain-network`
+- **Deployment assets**: `shared/active/02-config/ansible/roles/ai-treg/` and `shared/active/02-config/ansible/playbooks/deploy-treg.yml`
+
+**Current deployed path:**
 
 ```
-Pi → treg /call/{upstream_url} → Iron-Proxy → Internet (real upstream API)
-     (agent sends X-Treg-Token)    (iron-proxy injects   (treg already injected
-                                   treg's real token)     the tool API key)
+Pi → treg /call/{upstream_url} → Internet (real upstream API)
+     (agent sends X-Treg-Token)   (treg injects the tool API key;
+                                   upstream egress is direct)
 ```
 
-**Architecture (layered credential brokering):**
+**Target architecture (layered credential brokering — not yet wired):**
 - Iron-Proxy sits in front of treg. Iron-Proxy's allowlist permits only treg as the egress destination for tool calls.
 - Iron-Proxy holds treg's `X-Treg-Token` (the agent never sees it).
 - treg holds all tool API keys and injects them server-side at the relay point.
@@ -357,7 +377,7 @@ Pi → treg /call/{upstream_url} → Iron-Proxy → Internet (real upstream API)
 - This is CB4A Model A — two layers of credential brokering, each protecting the next.
 
 **treg interfaces:**
-- **HTTP relay proxy** (`/call/{upstream_url}`) — the primary interface. Agent builds the real upstream request and prefixes it with treg's base URL. treg resolves the tool by host, injects the credential, and streams the response back faithfully (no body buffering). This is the interface Iron-Proxy gates.
+- **HTTP relay proxy** (`/call/{upstream_url}`) — the primary interface. Agent builds the real upstream request and prefixes it with treg's base URL. treg resolves the tool by host, injects the credential, and streams the response back faithfully (no body buffering). This is the interface Iron-Proxy is intended to gate.
 - **MCP server** (`/mcp/`) — exposes catalog endpoints, team-owned tools, and imported skills as MCP tools. Curated `/mcp/v2/` surface for Claude Connectors Directory.
 - **REST API** (`/docs`) — everything the CLI does is plain HTTP. OpenAPI docs at `/docs`.
 - **CLI** (`treg call`, `treg run`, `treg shell`) — runs locally on the agent's machine. `treg run` executes vendor CLIs with credentials injected. `treg shell` opens a subshell where every registered CLI auto-injects. These cannot be gated by Iron-Proxy — agents must use only the HTTP relay interface for tool calls that go through the pipeline.
@@ -377,7 +397,7 @@ Pi → treg /call/{upstream_url} → Iron-Proxy → Internet (real upstream API)
 
 **treg vs iron-proxy**: iron-proxy is the egress firewall (security). treg is the tool registry (productivity). They are complementary: iron-proxy as the egress firewall ensures nothing bypasses the proxy layer; treg as the tool registry manages which tools are available and injects their credentials. See the 2ndbrain note "Local Self-Hosted exe.dev From Devbox and Justfile.md" for the full feature matrix comparing treg, iron-proxy, Conduct, agentgateway, Infisical agent-vault, and keys-on-the-wire.
 
-**Status**: DEFERRED — Phase 6. No Ansible role exists yet. treg is documented as a future evolution. For the MVP, agents that need tool calls must use credentials directly (or through Iron-Proxy's secret injection).
+**Status**: **IMPLEMENTED AS A STANDALONE OCI SERVICE; PIPELINE INTEGRATION PENDING**. The `ai-treg` role and `deploy-treg.yml` playbook exist, and the service was verified running on `oci-cloud-server` (`cno`) on 2026-12-16: `localnet-ai-treg` and `treg-postgres` were healthy with zero restarts, and `/meta` returned HTTP 200 through both the host-local endpoint and `https://treg.cno.<base-domain>/meta`. It is not deployed on `dtop202311`. The remaining Phase 6 work is wiring treg into the Iron-Proxy enforcement path; until then, treg upstream egress is direct and agents must authenticate to treg with an `X-Treg-Token`.
 
 ### Request Origin
 
@@ -389,7 +409,7 @@ The pipeline originates from one of several **request-origin services** that orc
 
 Omnigent's runner drives pi via **RPC mode** (JSONL over stdin/stdout). Pi's LLM requests are routed to the pipeline entry at **LiteLLM (aigate)** via a custom "pipeline" provider in pi's `models.json` config. The pipeline entry speaks OpenAI-compatible API, so pi treats it as an OpenAI provider with a custom base URL (`http://litellm:4000/v1`). LiteLLM then handles auth, PII masking, spend tracking, and Langfuse logging before forwarding to Headroom for compression and OmniRoute for provider fanout.
 
-Pi's tool calls (non-LLM API calls) route to **treg** via the HTTP relay interface (`/call/{upstream_url}`). treg injects the tool API key server-side and relays through Iron-Proxy to the Internet.
+Pi's tool calls (non-LLM API calls) can route to **treg** via the HTTP relay interface (`/call/{upstream_url}`). In the current OCI deployment, treg injects the tool API key server-side and egresses directly to the Internet. Routing that branch through Iron-Proxy is the pending Phase 6 integration work.
 
 Omnigent + Pi are NOT mid-pipeline transformation stages like Headroom or Forge — they are the **source of AI work** that the pipeline observes, optimizes, and secures. The pipeline stages below describe what happens to a request after pi emits it.
 
@@ -1379,7 +1399,7 @@ Configure alerts for:
 - **agentmemory SQLite vs Postgres decision**: `shared/active/03-container/services/agentmemory/docs/why-sqlite-not-postgres.md`
 
 ### Tool Call Path
-- **treg (tool registry + credential relay — Phase 6)**: https://github.com/superdesigndev/treg
+- **treg (tool registry + credential relay — deployed on OCI; Iron-Proxy integration pending)**: https://github.com/superdesigndev/treg
 - **treg docs**: https://treg.to
 - **treg llms.txt** (agent onboarding): https://treg.to/llms.txt
 - **CB4A feature matrix** (treg vs iron-proxy vs Conduct vs agentgateway vs Infisical vs keys-on-the-wire): `~/p/gh/lrepo52/2ndbrain/2ndbrain/Default/Processes/Technology/Artificial Intelligence/Agents/Local Self-Hosted exe.dev From Devbox and Justfile.md`
