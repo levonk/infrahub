@@ -325,6 +325,39 @@ class TestOrcaInteractiveInstallPolicy(unittest.TestCase):
         self.assertIn('"stablyai/orca/orca"', homebrew)
 
 
+class TestOpenwrtInternetValidationPolicy(unittest.TestCase):
+    """OpenWrt validation must prove real outbound Internet reachability."""
+
+    def test_validate_openwrt_includes_icmp_dns_and_https_probes(self):
+        playbook_path = ANSIBLE / "playbooks" / "validate-openwrt.yml"
+        playbook = _load_yaml(playbook_path)
+        self.assertIsInstance(playbook, list)
+        tasks = []
+        for play in playbook:
+            tasks.extend(play.get("tasks", []))
+        names = {task.get("name", "") for task in tasks if isinstance(task, dict)}
+        self.assertIn("Internet ICMP reachability", names)
+        self.assertIn("Internet DNS resolution", names)
+        self.assertIn("Internet HTTPS reachability", names)
+
+        text = playbook_path.read_text()
+        self.assertIn("- networks.yml", text)
+        self.assertIn("infra_network_internet_probe_ipv4", text)
+        self.assertIn("infra_network_internet_probe_dns_name", text)
+        self.assertIn("infra_network_internet_probe_https_url", text)
+
+    def test_internet_probe_vars_are_schema_defined(self):
+        networks = _load_yaml(ANSIBLE / "infrastructure" / "networks.yml")
+        self.assertIsInstance(networks, dict)
+        for key in (
+            "infra_network_internet_probe_ipv4",
+            "infra_network_internet_probe_dns_name",
+            "infra_network_internet_probe_https_url",
+        ):
+            with self.subTest(var=key):
+                self.assertTrue(networks.get(key), f"{key} missing or empty")
+
+
 class TestInfraVarIntegrity(unittest.TestCase):
     """Cross-checks on the tailnet IP vars the A records depend on."""
 

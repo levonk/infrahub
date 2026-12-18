@@ -24,6 +24,7 @@
       ansible.builtin.include_vars:
         file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
       loop:
+        - networks.yml
         - modes.yml
         - timing.yml
       tags: ["always"]
@@ -129,6 +130,47 @@
       ansible.builtin.set_fact:
         validation_results: "{{ validation_results + [{'check': 'can ping gateway ' + openwrt_lan_gateway, 'ok': (openwrt_ping_gw.rc | default(1)) == 0}] }}"
       when: openwrt_mode == "ap"
+      tags: ["validate", "openwrt"]
+
+    - name: "Internet ICMP reachability"
+      ansible.builtin.command: ping -c 1 -W {{ infra_timeout_connect_short }} {{ infra_network_internet_probe_ipv4 }}
+      register: openwrt_internet_icmp
+      changed_when: false
+      failed_when: false
+      tags: ["validate", "openwrt"]
+
+    - name: "Record Internet ICMP check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'internet ICMP reachability ' + infra_network_internet_probe_ipv4, 'ok': (openwrt_internet_icmp.rc | default(1)) == 0, 'fix': 'cannot ping the internet probe — inspect default route, WAN link state, upstream gateway, and firewall/NAT path'}] }}"
+      tags: ["validate", "openwrt"]
+
+    - name: "Internet DNS resolution"
+      ansible.builtin.command: nslookup {{ infra_network_internet_probe_dns_name }}
+      register: openwrt_internet_dns
+      changed_when: false
+      failed_when: false
+      tags: ["validate", "openwrt"]
+
+    - name: "Record Internet DNS check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'internet DNS resolution ' + infra_network_internet_probe_dns_name, 'ok': (openwrt_internet_dns.rc | default(1)) == 0, 'fix': 'DNS lookup failed — inspect configured resolvers, dnsmasq, Tailscale DNS interaction, and upstream DNS reachability'}] }}"
+      tags: ["validate", "openwrt"]
+
+    - name: "Internet HTTPS reachability"
+      ansible.builtin.shell: >-
+        if command -v curl >/dev/null 2>&1; then
+          curl -fsS --max-time {{ infra_timeout_short }} -o /dev/null '{{ infra_network_internet_probe_https_url }}';
+        else
+          wget -q -T {{ infra_timeout_short }} -O /dev/null '{{ infra_network_internet_probe_https_url }}';
+        fi
+      register: openwrt_internet_https
+      changed_when: false
+      failed_when: false
+      tags: ["validate", "openwrt"]
+
+    - name: "Record Internet HTTPS check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'internet HTTPS reachability ' + infra_network_internet_probe_https_url, 'ok': (openwrt_internet_https.rc | default(1)) == 0, 'fix': 'HTTPS probe failed — if ICMP/DNS pass, inspect upstream filtering, proxy variables, CA certificates, clock skew, and TLS interception'}] }}"
       tags: ["validate", "openwrt"]
 
     - name: "Live dhcp UCI config"
