@@ -25,6 +25,9 @@
 #   ANSIBLE_IMAGE         (default: alpine/ansible:latest)
 #   VAULT_EDITOR          (default: vi; editor inside the container — the
 #                          alpine/ansible image only has busybox vi)
+#   APPLE_CONTAINER_PODMAN_FALLBACK
+#                          (default: 1; retry Apple container runtime/mount
+#                          failures with podman when podman is available)
 
 set -euo pipefail
 
@@ -33,9 +36,185 @@ DEFAULT_VAULT="$REPO_ROOT/levonk/active/02-config/ansible/inventories/group_vars
 VAULT_PASSWORD_FILE="${VAULT_PASSWORD_FILE:-$HOME/.ansible/vault_password}"
 ANSIBLE_IMAGE="${ANSIBLE_IMAGE:-alpine/ansible:latest}"
 CONTAINER_EDITOR="${VAULT_EDITOR:-vi}"
+RUNTIME_SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/edit-vault.XXXXXX")"
+trap 'rm -rf "$RUNTIME_SCRATCH"' EXIT
+RUNTIME_FAILURE_KIND=""
+RUNTIME_STDERR_FILE=""
+RUNTIME_EXIT_STATUS=0
+RUNTIME_ATTEMPT=0
+MOUNT_ARGS=()
+VAULT_PW_CONTAINER=""
 
 usage() {
-    sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+}
+
+runtime_name() {
+    printf '%s\n' "${1##*/}"
+}
+
+podman_machine_state() {
+    "$1" machine inspect --format '{{.State}}' 2>/dev/null || true
+}
+
+podman_usable_or_startable() {
+    if "$1" info >/dev/null 2>&1; then
+        return 0
+    fi
+    [ "$(podman_machine_state "$1")" = "stopped" ]
+}
+
+ensure_podman_ready() {
+    local rt="$1"
+    local state
+
+    if "$rt" info >/dev/null 2>&1; then
+        return 0
+    fi
+
+    state="$(podman_machine_state "$rt")"
+    if [ "$state" != "stopped" ]; then
+        echo "ERROR: Podman is unavailable and the default machine is not stopped (state: '${state:-unknown}')." >&2
+        echo "       Check 'podman machine list' and 'podman system connection list'." >&2
+        echo "       If the machine is running but its SSH connection is stale, restart it with" >&2
+        echo "       'podman machine stop && podman machine start'." >&2
+        return 1
+    fi
+
+    echo "Starting existing Podman machine..." >&2
+    if ! "$rt" machine start >&2; then
+        echo "ERROR: failed to start the Podman machine." >&2
+        return 1
+    fi
+    if ! "$rt" info >/dev/null 2>&1; then
+        echo "ERROR: Podman is still unavailable after starting its machine. Check 'podman system connection list'." >&2
+        return 1
+    fi
+}
+
+prepare_runtime() {
+    local rt="$1"
+
+    case "$(runtime_name "$rt")" in
+        podman)
+            ensure_podman_ready "$rt"
+            ;;
+        container)
+            if ! "$rt" system status >/dev/null 2>&1; then
+                echo "Starting Apple container service..." >&2
+                if ! "$rt" system start --enable-kernel-install >&2; then
+                    echo "ERROR: failed to start the Apple container service." >&2
+                    return 1
+                fi
+            fi
+            ;;
+    esac
+}
+
+qualified_ansible_image() {
+    local rt="$1"
+    local image="$ANSIBLE_IMAGE"
+
+    # podman and Apple container don't assume docker.io for unqualified image
+    # names (podman may prompt interactively for a registry) — qualify explicitly.
+    case "$(runtime_name "$rt")" in
+        podman|container)
+            case "${image%%/*}" in
+                *.*|*:*|localhost) ;;
+                *) image="docker.io/$image" ;;
+            esac
+            ;;
+    esac
+    printf '%s\n' "$image"
+}
+
+configure_mounts() {
+    local rt="$1"
+
+    # Per-runtime run arguments. Apple container needs --mount syntax (its -v
+    # read-only suffix isn't documented) and can only bind-mount directories.
+    case "$(runtime_name "$rt")" in
+        container)
+            local pw_dir
+            pw_dir="$(cd "$(dirname "$VAULT_PASSWORD_FILE")" && pwd)"
+            if [ "$pw_dir" = "$VAULT_DIR" ]; then
+                MOUNT_ARGS=(--mount "type=bind,source=$VAULT_DIR,target=/vault-dir")
+                VAULT_PW_CONTAINER="/vault-dir/$(basename "$VAULT_PASSWORD_FILE")"
+            else
+                MOUNT_ARGS=(
+                    --mount "type=bind,source=$pw_dir,target=/vault-pw-dir,readonly"
+                    --mount "type=bind,source=$VAULT_DIR,target=/vault-dir"
+                )
+                VAULT_PW_CONTAINER="/vault-pw-dir/$(basename "$VAULT_PASSWORD_FILE")"
+            fi
+            ;;
+        *)
+            MOUNT_ARGS=(
+                -v "$VAULT_PASSWORD_FILE:/vault_password:ro"
+                -v "$VAULT_DIR:/vault-dir"
+            )
+            VAULT_PW_CONTAINER="/vault_password"
+            ;;
+    esac
+}
+
+apple_container_runtime_error() {
+    [ -f "$1" ] || return 1
+    grep -Eq '^Error:|VZErrorDomain|NSPOSIXErrorDomain|directory sharing device configuration' "$1"
+}
+
+show_runtime_stderr() {
+    if [ -n "$1" ] && [ -s "$1" ]; then
+        cat "$1" >&2
+    fi
+}
+
+run_vault_container() {
+    local rt="$1"
+    local image status
+    shift
+
+    RUNTIME_FAILURE_KIND=""
+    RUNTIME_EXIT_STATUS=125
+    RUNTIME_ATTEMPT=$((RUNTIME_ATTEMPT + 1))
+    RUNTIME_STDERR_FILE="$RUNTIME_SCRATCH/runtime-$RUNTIME_ATTEMPT.stderr"
+
+    if ! prepare_runtime "$rt"; then
+        RUNTIME_FAILURE_KIND="runtime"
+        return 125
+    fi
+    if ! configure_mounts "$rt"; then
+        RUNTIME_FAILURE_KIND="runtime"
+        return 125
+    fi
+
+    image="$(qualified_ansible_image "$rt")"
+
+    # Capture stderr so an Apple container runtime/mount failure can be
+    # recognized without forcing the user to read its Virtualization.framework
+    # dump before the podman fallback is tried. Stdout and stdin stay attached
+    # to the terminal for view output and interactive editing.
+    set +e
+    # shellcheck disable=SC2086
+    "$rt" run --rm $TTY_FLAGS \
+        "${MOUNT_ARGS[@]}" \
+        -e "EDITOR=$CONTAINER_EDITOR" \
+        "$image" \
+        ansible-vault "$ACTION" "/vault-dir/$VAULT_NAME" --vault-password-file "$VAULT_PW_CONTAINER" \
+        "$@" \
+        2>"$RUNTIME_STDERR_FILE"
+    status=$?
+    set -e
+    RUNTIME_EXIT_STATUS="$status"
+
+    if [ "$status" -ne 0 ]; then
+        if [ "$(runtime_name "$rt")" = "container" ] && apple_container_runtime_error "$RUNTIME_STDERR_FILE"; then
+            RUNTIME_FAILURE_KIND="runtime"
+            return 125
+        fi
+        RUNTIME_FAILURE_KIND="command"
+    fi
+    return "$status"
 }
 
 ACTION="${1:-edit}"
@@ -104,6 +283,7 @@ else
         if command -v "$rt" >/dev/null 2>&1; then
             case "$rt" in
                 container) container system status >/dev/null 2>&1 || continue ;;
+                podman) podman_usable_or_startable "$rt" || continue ;;
                 *) "$rt" info >/dev/null 2>&1 || continue ;;
             esac
             CONTAINER_RUNTIME="$rt"
@@ -138,20 +318,6 @@ fi
 if [ "$ACTION" = "create" ] && [ -f "$VAULT_FILE" ]; then
     echo "ERROR: vault file already exists: $VAULT_FILE (use 'edit')" >&2
     exit 1
-fi
-
-if [ "${CONTAINER_RUNTIME##*/}" = "podman" ] && ! "$CONTAINER_RUNTIME" info >/dev/null 2>&1; then
-    PODMAN_STATE="$("$CONTAINER_RUNTIME" machine inspect --format '{{.State}}' 2>/dev/null || true)"
-    if [ "$PODMAN_STATE" != "stopped" ]; then
-        echo "ERROR: Podman is unavailable and no stopped default machine was found. Check 'podman machine list' and 'podman system connection list'." >&2
-        exit 1
-    fi
-    echo "Starting existing Podman machine..." >&2
-    "$CONTAINER_RUNTIME" machine start >&2
-    if ! "$CONTAINER_RUNTIME" info >/dev/null 2>&1; then
-        echo "ERROR: Podman is still unavailable after starting its machine. Check 'podman system connection list'." >&2
-        exit 1
-    fi
 fi
 
 VAULT_DIR="$(dirname "$VAULT_FILE")"
@@ -217,48 +383,6 @@ if [ "$ACTION" != "create" ] && [ -f "$VAULT_FILE" ]; then
     fi
 fi
 
-# podman and Apple container don't assume docker.io for unqualified image
-# names (podman may prompt interactively for a registry) — qualify explicitly.
-case "$CONTAINER_RUNTIME" in
-    podman|container)
-        case "${ANSIBLE_IMAGE%%/*}" in
-            *.*|*:*|localhost) ;;
-            *) ANSIBLE_IMAGE="docker.io/$ANSIBLE_IMAGE" ;;
-        esac
-        ;;
-esac
-
-# Per-runtime run arguments. Apple container needs its helper service running
-# and uses --mount syntax (its -v read-only suffix isn't documented).
-case "$CONTAINER_RUNTIME" in
-    container)
-        if ! container system status >/dev/null 2>&1; then
-            echo "Starting Apple container service..." >&2
-            container system start --enable-kernel-install
-        fi
-        # Apple container can only bind-mount directories — mount the
-        # password file's parent dir instead of the file itself.
-        PW_DIR="$(cd "$(dirname "$VAULT_PASSWORD_FILE")" && pwd)"
-        if [ "$PW_DIR" = "$VAULT_DIR" ]; then
-            MOUNT_ARGS=(--mount "type=bind,source=$VAULT_DIR,target=/vault-dir")
-            VAULT_PW_CONTAINER="/vault-dir/$(basename "$VAULT_PASSWORD_FILE")"
-        else
-            MOUNT_ARGS=(
-                --mount "type=bind,source=$PW_DIR,target=/vault-pw-dir,readonly"
-                --mount "type=bind,source=$VAULT_DIR,target=/vault-dir"
-            )
-            VAULT_PW_CONTAINER="/vault-pw-dir/$(basename "$VAULT_PASSWORD_FILE")"
-        fi
-        ;;
-    *)
-        MOUNT_ARGS=(
-            -v "$VAULT_PASSWORD_FILE:/vault_password:ro"
-            -v "$VAULT_DIR:/vault-dir"
-        )
-        VAULT_PW_CONTAINER="/vault_password"
-        ;;
-esac
-
 # -i -t only when attached to a terminal (edit/rekey need a TTY; view
 # doesn't). Separate flags — all three runtimes accept them, and Apple
 # container's parser doesn't combine shorts.
@@ -274,14 +398,45 @@ if [ -f "$VAULT_FILE" ]; then
     PRE_HASH="$(git hash-object "$VAULT_FILE" 2>/dev/null || shasum "$VAULT_FILE" 2>/dev/null || true)"
 fi
 
-# shellcheck disable=SC2086
-"$CONTAINER_RUNTIME" run --rm $TTY_FLAGS \
-    "${MOUNT_ARGS[@]}" \
-    -e "EDITOR=$CONTAINER_EDITOR" \
-    "$ANSIBLE_IMAGE" \
-    ansible-vault "$ACTION" "/vault-dir/$VAULT_NAME" --vault-password-file "$VAULT_PW_CONTAINER" \
-    "${@:3}"
-RUN_STATUS=$?
+RUN_STATUS=0
+PRIMARY_FAILURE_KIND=""
+PRIMARY_STDERR_FILE=""
+
+if run_vault_container "$CONTAINER_RUNTIME" "${@:3}"; then
+    show_runtime_stderr "$RUNTIME_STDERR_FILE"
+else
+    RUN_STATUS="$RUNTIME_EXIT_STATUS"
+    PRIMARY_FAILURE_KIND="$RUNTIME_FAILURE_KIND"
+    PRIMARY_STDERR_FILE="$RUNTIME_STDERR_FILE"
+
+    if [ "$(runtime_name "$CONTAINER_RUNTIME")" = "container" ] && \
+       [ "$PRIMARY_FAILURE_KIND" = "runtime" ] && \
+       [ "${APPLE_CONTAINER_PODMAN_FALLBACK:-1}" != "0" ]; then
+        if command -v podman >/dev/null 2>&1; then
+            echo "Apple container failed to start; retrying with podman..." >&2
+            if run_vault_container podman "${@:3}"; then
+                RUN_STATUS=0
+                show_runtime_stderr "$RUNTIME_STDERR_FILE"
+            else
+                RUN_STATUS=$?
+                echo "ERROR: podman fallback also failed." >&2
+                if [ -s "$PRIMARY_STDERR_FILE" ]; then
+                    echo "--- Apple container error ---" >&2
+                    cat "$PRIMARY_STDERR_FILE" >&2
+                fi
+                if [ -n "$RUNTIME_STDERR_FILE" ] && [ -s "$RUNTIME_STDERR_FILE" ]; then
+                    echo "--- podman error ---" >&2
+                    cat "$RUNTIME_STDERR_FILE" >&2
+                fi
+            fi
+        else
+            echo "ERROR: Apple container failed to start, and podman is not available for fallback." >&2
+            show_runtime_stderr "$PRIMARY_STDERR_FILE"
+        fi
+    else
+        show_runtime_stderr "$PRIMARY_STDERR_FILE"
+    fi
+fi
 
 # Auto-commit after a successful mutating action — an uncommitted vault edit
 # can be destroyed by any later git operation in the submodule (demonstrated
