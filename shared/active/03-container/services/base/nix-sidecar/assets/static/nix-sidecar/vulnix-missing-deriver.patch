@@ -1,86 +1,113 @@
 diff --git a/src/vulnix/nix.py b/src/vulnix/nix.py
 --- a/src/vulnix/nix.py
 +++ b/src/vulnix/nix.py
-@@ -228,11 +228,19 @@ def _update_closure_candidate(self, outpath, info, required=False):
+@@ -51,10 +51,13 @@
+                         continue
+                     for path in element["storePaths"]:
+                         try:
+-                            self.add_path(path)
+-                        except (subprocess.CalledProcessError, DeriverLookupError):
++                            self.add_path(path, strict_missing_root=True)
++                        except (subprocess.CalledProcessError, DeriverLookupError) as scan_error:
+                             attr_path = element["attrPath"]
+                             if not attr_path or not element["url"]:
++                                if isinstance(scan_error, DeriverLookupError):
++                                    self.add_path(path)
++                                    continue
+                                 raise
+                             _log.warning(
+                                 "Re-evaluating derivation for %s via %s#%s",
+@@ -63,7 +66,10 @@
+                                 attr_path,
+                             )
+                             self._call_nix(["eval", element["url"] + "#" + attr_path])
+-                            self.add_path(path)
++                            try:
++                                self.add_path(path, strict_missing_root=True)
++                            except DeriverLookupError:
++                                self.add_path(path)
+             if isinstance(elements, list):
+                 for element in elements:
+                     if not element["active"]:
+@@ -223,7 +229,9 @@
+                 result.append(output.get("path"))
+         return result
+
+-    def _update_closure_candidate(self, outpath, info, required=False):
++    def _update_closure_candidate(
++        self, outpath, info, required=False, strict_missing_root=False
++    ):
+         try:
              candidate = self._find_deriver(
                  outpath,
-                 qpi_deriver=info.get("deriver"),
+@@ -231,13 +239,23 @@
                  log_stderr=required,
              )
          except DeriverLookupError as error:
 -            if required:
--                raise
--            _log.debug("Skipping closure path without deriver: %s", error)
-+            # Substituted paths often have no loadable deriver. vulnix 1.12.4
-+            # already skips optional closure members, but a missing deriver on
-+            # the closure root (required=True) aborts the entire scan target.
-+            # Keep that one path unscanned and continue. The warning text is a
-+            # stable contract parsed by nix-vulnix-scan.sh.
++            if required and strict_missing_root:
+                 raise
++            # Substituted paths often have no loadable deriver. vulnix already
++            # skips optional closure members, but a missing deriver on the
++            # closure root otherwise aborts the entire scan target. Keep that
++            # one path unscanned and continue. The warning text is a stable
++            # contract parsed by nix-vulnix-scan.sh.
 +            _log.warning(
 +                "vulnix-coverage-gap path=%s reason=no-known-deriver root=%s",
 +                outpath,
 +                "true" if required else "false",
 +            )
-+            _log.debug("Skipping closure path without deriver: %s", error)
+             _log.debug("Skipping closure path without deriver: %s", error)
              return
          self.update(candidate)
+
+-    def add_path(self, path):
++    def add_path(self, path, strict_missing_root=False):
+         # pylint: disable=too-many-branches
+         """Add the closure of all derivations referenced by a store path."""
+         host_path = self._host_path(path)
+@@ -261,13 +279,19 @@
+                 if isinstance(data, dict):
+                     for outpath, info in data.items():
+                         self._update_closure_candidate(
+-                            outpath, info, required=outpath == root_output
++                            outpath,
++                            info,
++                            required=outpath == root_output,
++                            strict_missing_root=strict_missing_root,
+                         )
+                 elif isinstance(data, list):
+                     for info in data:
+                         outpath = info.get("path")
+                         self._update_closure_candidate(
+-                            outpath, info, required=outpath == root_output
++                            outpath,
++                            info,
++                            required=outpath == root_output,
++                            strict_missing_root=strict_missing_root,
+                         )
+                 else:
+                     _log.warning("path-info for '%s' returned unexpected json", output)
 diff --git a/src/vulnix/tests/store_test.py b/src/vulnix/tests/store_test.py
 --- a/src/vulnix/tests/store_test.py
 +++ b/src/vulnix/tests/store_test.py
-@@ -1,26 +1,36 @@
+@@ -267,7 +267,7 @@
+     assert updated == ["/nix/store/missing.drv"]
+
+
 -def test_closure_requires_canonical_root_output_deriver(monkeypatch):
--    s = Store(requisites=False, closure=True)
--
--    def fake_call_nix(args, **_kwargs):
--        if args[:3] == ["path-info", "-r", "--json"]:
--            return jsonlib.dumps(
--                [
--                    {
--                        "path": "/nix/store/root-out",
--                        "deriver": "/nix/store/missing.drv",
--                    },
--                ]
--            )
--        if args[:2] == ["derivation", "show"]:
--            raise subprocess.CalledProcessError(1, args)
--        raise AssertionError(f"unexpected nix command: {args}")
--
--    monkeypatch.setattr(s, "_call_nix", fake_call_nix)
--    monkeypatch.setattr("vulnix.nix.p.exists", lambda path: path == "./result")
--    monkeypatch.setattr(
--        "vulnix.nix.p.realpath",
--        lambda path: "/nix/store/root-out/bin/tool" if path == "./result" else path,
--    )
--
--    with pytest.raises(DeriverLookupError):
--        s.add_path("./result")
 +def test_closure_records_gap_for_canonical_root_without_deriver(monkeypatch, caplog):
-+    s = Store(requisites=False, closure=True)
-+
-+    def fake_call_nix(args, **_kwargs):
-+        if args[:3] == ["path-info", "-r", "--json"]:
-+            return jsonlib.dumps(
-+                [
-+                    {
-+                        "path": "/nix/store/root-out",
-+                        "deriver": "/nix/store/missing.drv",
-+                    },
-+                ]
-+            )
-+        if args[:2] == ["derivation", "show"]:
-+            raise subprocess.CalledProcessError(1, args)
-+        raise AssertionError(f"unexpected nix command: {args}")
-+
-+    monkeypatch.setattr(s, "_call_nix", fake_call_nix)
-+    monkeypatch.setattr("vulnix.nix.p.exists", lambda path: path == "./result")
-+    monkeypatch.setattr(
-+        "vulnix.nix.p.realpath",
-+        lambda path: "/nix/store/root-out/bin/tool" if path == "./result" else path,
-+    )
-+
+     s = Store(requisites=False, closure=True)
+
+     def fake_call_nix(args, **_kwargs):
+@@ -291,13 +291,21 @@
+         lambda path: "/nix/store/root-out/bin/tool" if path == "./result" else path,
+     )
+
+-    with pytest.raises(DeriverLookupError):
 +    with caplog.at_level(logging.WARNING, logger="vulnix.nix"):
-+        s.add_path("./result")
-+
+         s.add_path("./result")
+
 +    gaps = [
 +        record.message
 +        for record in caplog.records
@@ -90,58 +117,23 @@ diff --git a/src/vulnix/tests/store_test.py b/src/vulnix/tests/store_test.py
 +        "path=/nix/store/root-out" in message and "root=true" in message
 +        for message in gaps
 +    )
-@@ -1,26 +1,34 @@
+
 -def test_closure_requires_root_output_deriver_when_path_info_has_null_deriver(
 -    monkeypatch,
 -):
--    s = Store(requisites=False, closure=True)
--
--    def fake_call_nix(args, **_kwargs):
--        if args[:3] == ["path-info", "-r", "--json"]:
--            return jsonlib.dumps(
--                [
--                    {
--                        "path": "/nix/store/root-out",
--                        "deriver": None,
--                    },
--                ]
--            )
--        if args[:2] == ["derivation", "show"]:
--            raise subprocess.CalledProcessError(1, args)
--        raise AssertionError(f"unexpected nix command: {args}")
--
--    monkeypatch.setattr(s, "_call_nix", fake_call_nix)
--    monkeypatch.setattr(
--        "vulnix.nix.p.exists", lambda path: path == "/nix/store/root-out"
--    )
--
--    with pytest.raises(DeriverLookupError):
--        s.add_path("/nix/store/root-out")
++
 +def test_closure_records_gap_when_path_info_has_null_deriver(monkeypatch, caplog):
-+    s = Store(requisites=False, closure=True)
-+
-+    def fake_call_nix(args, **_kwargs):
-+        if args[:3] == ["path-info", "-r", "--json"]:
-+            return jsonlib.dumps(
-+                [
-+                    {
-+                        "path": "/nix/store/root-out",
-+                        "deriver": None,
-+                    },
-+                ]
-+            )
-+        if args[:2] == ["derivation", "show"]:
-+            raise subprocess.CalledProcessError(1, args)
-+        raise AssertionError(f"unexpected nix command: {args}")
-+
-+    monkeypatch.setattr(s, "_call_nix", fake_call_nix)
-+    monkeypatch.setattr(
-+        "vulnix.nix.p.exists", lambda path: path == "/nix/store/root-out"
-+    )
-+
+     s = Store(requisites=False, closure=True)
+
+     def fake_call_nix(args, **_kwargs):
+@@ -319,10 +327,20 @@
+         "vulnix.nix.p.exists", lambda path: path == "/nix/store/root-out"
+     )
+
+-    with pytest.raises(DeriverLookupError):
 +    with caplog.at_level(logging.WARNING, logger="vulnix.nix"):
-+        s.add_path("/nix/store/root-out")
-+
+         s.add_path("/nix/store/root-out")
+
 +    gaps = [
 +        record.message
 +        for record in caplog.records
@@ -151,3 +143,8 @@ diff --git a/src/vulnix/tests/store_test.py b/src/vulnix/tests/store_test.py
 +        "path=/nix/store/root-out" in message and "root=true" in message
 +        for message in gaps
 +    )
+
++
+ def test_canonical_output_path_handles_store_subpaths_without_resolving(monkeypatch):
+     monkeypatch.setattr(
+         "vulnix.nix.p.realpath",
