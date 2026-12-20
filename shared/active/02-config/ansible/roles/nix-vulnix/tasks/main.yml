@@ -107,9 +107,13 @@
     profile='{{ nix_vulnix_profile }}'
     ref='{{ nix_vulnix_package_ref }}'
 
-    desired=$("$nix_bin" --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths "$ref" 2>/dev/null)
+    desired=$("$nix_bin" --extra-experimental-features 'nix-command flakes' eval --raw "$ref.outPath" 2>/dev/null)
     if [ -z "$desired" ]; then
       echo "could not resolve vulnix package output" >&2
+      exit 2
+    fi
+    if ! "$nix_bin" --extra-experimental-features 'nix-command flakes' build --no-link "$ref" >/dev/null 2>/dev/null; then
+      echo "could not build vulnix package output" >&2
       exit 2
     fi
 
@@ -124,6 +128,9 @@
     fi
 
     mkdir -p /nix/var/nix/profiles
+    if [ -f "$profile/manifest.json" ]; then
+      "$nix_bin" --extra-experimental-features 'nix-command flakes' profile remove --profile "$profile" vulnix >/dev/null 2>&1 || true
+    fi
     "$nix_bin" --extra-experimental-features 'nix-command flakes' profile install --profile "$profile" "$ref" >/dev/null
     echo installed
   args:
