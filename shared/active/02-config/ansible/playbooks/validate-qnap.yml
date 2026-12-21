@@ -27,6 +27,8 @@
         file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
       loop:
         - ports.yml
+        - networks.yml
+        - domains.yml
       tags: ["always"]
 
     - name: "Load client infrastructure overrides (levonk)"
@@ -34,6 +36,8 @@
         file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
       loop:
         - ports.yml
+        - networks.yml
+        - domains.yml
       tags: ["always"]
 
   tasks:
@@ -119,6 +123,54 @@
         validation_results: "{{ validation_results + [{'check': 'Tailscale node is tagged (non-expiring identity)', 'ok': 'tagged=yes' in qnap_val_tailscale.stdout}] }}"
       when: storage_qnap_tailscale_require_tagged_node | bool
       tags: ["validate", "qnap", "tailscale"]
+
+    - name: "Check Tailscale Serve configuration"
+      ansible.builtin.raw: |
+        root="$(/sbin/getcfg Tailscale Install_Path -f /etc/config/qpkg.conf 2>/dev/null || true)"
+        ts="${root}/tailscale"
+        sock={{ storage_qnap_tailscale_socket | default('/tmp/tailscale/tailscaled.sock') | quote }}
+        fqdn={{ storage_qnap_tailscale_serve_fqdn | quote }}
+        port="{{ storage_qnap_tailscale_serve_port | int }}"
+        target={{ storage_qnap_tailscale_serve_target | quote }}
+        serve_json="$(${ts} --socket=${sock} serve status --json 2>/dev/null || true)"
+        serve_compact="$(printf '%s' "${serve_json}" | tr -d ' \t\r\n')"
+        web_needle="\"${fqdn}:${port}\""
+        proxy_needle="\"Proxy\":\"${target}\""
+        tcp_needle="\"${port}\":{\"HTTPS\":true}"
+        printf '%s\n' "${serve_json}"
+        printf '%s' "${serve_compact}" | grep -Fq "${web_needle}" && \
+          printf '%s' "${serve_compact}" | grep -Fq "${proxy_needle}" && \
+          printf '%s' "${serve_compact}" | grep -Fq "${tcp_needle}"
+      register: qnap_val_tailscale_serve_config
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_tailscale_serve_enabled | default(false) | bool
+      tags: ["validate", "qnap", "tailscale", "serve"]
+
+    - name: "Record Tailscale Serve configuration check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Tailscale Serve HTTPS reverse-proxy configuration matches intent', 'ok': (qnap_val_tailscale_serve_config.rc | default(1)) == 0}] }}"
+      when: storage_qnap_tailscale_serve_enabled | default(false) | bool
+      tags: ["validate", "qnap", "tailscale", "serve"]
+
+    - name: "Check trusted HTTPS through Tailscale Serve from the controller"
+      ansible.builtin.uri:
+        url: "https://{{ storage_qnap_tailscale_serve_fqdn }}:{{ storage_qnap_tailscale_serve_port | int }}/"
+        validate_certs: true
+        status_code: [200, 301, 302, 303, 307, 308, 401, 403]
+        timeout: 15
+      delegate_to: localhost
+      register: qnap_val_tailscale_serve_https
+      changed_when: false
+      failed_when: false
+      when: storage_qnap_tailscale_serve_enabled | default(false) | bool
+      tags: ["validate", "qnap", "tailscale", "serve", "tls"]
+
+    - name: "Record trusted Tailscale Serve HTTPS check"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results + [{'check': 'Tailscale Serve FQDN returns trusted HTTPS from the controller', 'ok': not (qnap_val_tailscale_serve_https.failed | default(true))}] }}"
+      when: storage_qnap_tailscale_serve_enabled | default(false) | bool
+      tags: ["validate", "qnap", "tailscale", "serve", "tls"]
 
     - name: "Check SSH authorized key state"
       ansible.builtin.raw: |
@@ -445,11 +497,14 @@
         qweb="$(/sbin/getcfg QWEB Enable -u -d 0 2>/dev/null || true)"
         proxy_state="stop"
         grep -q "= apache_proxy, start," /etc/daemon_mgr.conf 2>/dev/null && proxy_state="start"
+        qthttpd_state="stop"
+        grep -q "= Qthttpd, start," /etc/daemon_mgr.conf 2>/dev/null && qthttpd_state="start"
         echo "qweb_enable=${qweb}"
         echo "plaintext_proxy_state=${proxy_state}"
+        echo "plaintext_qthttpd_state=${qthttpd_state}"
         echo "disabled_listeners=$(printf '%s' "${disabled}" | tr '\n' ' ')"
         echo "https_listener=$(printf '%s' "${https}" | tr '\n' ' ')"
-        [ "${qweb}" = "0" ] && [ "${proxy_state}" = "stop" ] && [ -z "${disabled}" ] && [ -n "${https}" ]
+        [ "${qweb}" = "0" ] && [ "${proxy_state}" = "stop" ] && [ "${qthttpd_state}" = "stop" ] && [ -z "${disabled}" ] && [ -n "${https}" ]
       register: qnap_val_web_restricted
       changed_when: false
       failed_when: false
@@ -707,6 +762,8 @@
 
           QPKG: {{ qnap_val_qpkg.stdout | default('unavailable') }}
           Tailscale: {{ qnap_val_tailscale.stdout | default('unavailable') }}
+          Tailscale Serve config: {{ qnap_val_tailscale_serve_config.stdout | default('unavailable') }}
+          Tailscale Serve HTTPS: status={{ qnap_val_tailscale_serve_https.status | default('unavailable') }} url={{ qnap_val_tailscale_serve_https.url | default('unavailable') }}
           Backup runtime: {{ qnap_val_backup_runtime.stdout | default('unavailable') }}
           SMB config: {{ qnap_val_smb_config.stdout | default('unavailable') }}
           ========================================

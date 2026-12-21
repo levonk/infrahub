@@ -14,6 +14,12 @@
       - storage_qnap_tailscale_hostname is defined
       - storage_qnap_tailscale_auth_key is defined
       - storage_qnap_tailscale_auth_key | length > 0
+      - not (storage_qnap_tailscale_serve_enabled | bool) or (storage_qnap_tailscale_serve_fqdn is match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'))
+      - not (storage_qnap_tailscale_serve_enabled | bool) or (storage_qnap_tailscale_serve_port | int > 0 and storage_qnap_tailscale_serve_port | int < 65536)
+      - not (storage_qnap_tailscale_serve_enabled | bool) or (storage_qnap_tailscale_serve_backend_scheme in ['http', 'https', 'https+insecure'])
+      - not (storage_qnap_tailscale_serve_enabled | bool) or (storage_qnap_tailscale_serve_backend_host | length > 0)
+      - not (storage_qnap_tailscale_serve_enabled | bool) or (storage_qnap_tailscale_serve_backend_port | int > 0 and storage_qnap_tailscale_serve_backend_port | int < 65536)
+      - not (storage_qnap_tailscale_serve_enabled | bool) or (storage_qnap_tailscale_serve_command_timeout_seconds | int >= 5)
     fail_msg: "ERROR: QNAP Tailscale variables are incomplete. Check vpn_tailscale_auth_key in the client vault and storage-qnap defaults."
     success_msg: "QNAP variables validated."
   tags: ["always", "validate"]
@@ -1375,6 +1381,101 @@
   when: storage_qnap_tailscale_require_tagged_node | bool
   tags: ["qnap", "tailscale", "verify"]
 
+- name: Configure Tailscale Serve for trusted QTS HTTPS administration
+  ansible.builtin.raw: |
+    if [ "{{ storage_qnap_tailscale_serve_enabled | lower }}" != "true" ]; then
+      echo "TAILSCALE_SERVE_DISABLED_UNMANAGED"
+      exit 0
+    fi
+
+    root="$(/sbin/getcfg Tailscale Install_Path -f /etc/config/qpkg.conf 2>/dev/null || true)"
+    ts="${root}/tailscale"
+    sock={{ storage_qnap_tailscale_socket | quote }}
+    fqdn={{ storage_qnap_tailscale_serve_fqdn | quote }}
+    port="{{ storage_qnap_tailscale_serve_port | int }}"
+    target={{ storage_qnap_tailscale_serve_target | quote }}
+    timeout="{{ storage_qnap_tailscale_serve_command_timeout_seconds | int }}"
+
+    if [ ! -x "${ts}" ]; then
+      echo "ERROR: tailscale CLI missing at ${ts}" >&2
+      exit 59
+    fi
+
+    status_json="$(${ts} --socket=${sock} status --json 2>/dev/null || true)"
+    status_compact="$(printf '%s' "${status_json}" | tr -d ' \t\r\n')"
+    if printf '%s' "${status_compact}" | grep -Eq '"CertDomains":(null|\[\])'; then
+      echo "ERROR: Tailnet HTTPS certificates are not enabled. In the Tailscale admin console open DNS -> HTTPS Certificates, select Enable HTTPS, acknowledge Certificate Transparency publication, then rerun deploy-qnap.yml." >&2
+      exit 60
+    fi
+
+    serve_json="$(${ts} --socket=${sock} serve status --json 2>/dev/null || true)"
+    serve_compact="$(printf '%s' "${serve_json}" | tr -d ' \t\r\n')"
+    web_needle="\"${fqdn}:${port}\""
+    proxy_needle="\"Proxy\":\"${target}\""
+    tcp_needle="\"${port}\":{\"HTTPS\":true}"
+    if printf '%s' "${serve_compact}" | grep -Fq "${web_needle}" \
+      && printf '%s' "${serve_compact}" | grep -Fq "${proxy_needle}" \
+      && printf '%s' "${serve_compact}" | grep -Fq "${tcp_needle}"; then
+      echo "TAILSCALE_SERVE_CURRENT"
+      exit 0
+    fi
+
+    out="/tmp/qnap-tailscale-serve.$$.log"
+    timed_out="/tmp/qnap-tailscale-serve.$$.timeout"
+    rm -f "${out}" "${timed_out}"
+    "${ts}" --socket="${sock}" serve --bg --https="${port}" "${target}" >"${out}" 2>&1 &
+    cmdpid=$!
+    (
+      sleep "${timeout}"
+      : >"${timed_out}"
+      kill -TERM "${cmdpid}" 2>/dev/null || true
+      sleep 2
+      kill -KILL "${cmdpid}" 2>/dev/null || true
+    ) &
+    watchdogpid=$!
+    wait "${cmdpid}" 2>/dev/null
+    rc=$?
+    kill "${watchdogpid}" 2>/dev/null || true
+    wait "${watchdogpid}" 2>/dev/null || true
+
+    if [ -s "${out}" ]; then
+      echo "tailscale_serve_output_begin"
+      cat "${out}"
+      echo "tailscale_serve_output_end"
+    fi
+
+    if [ -f "${timed_out}" ]; then
+      rm -f "${out}" "${timed_out}"
+      echo "ERROR: tailscale serve did not complete within ${timeout}s. If the output contains a login.tailscale.com approval URL, complete that approval and rerun deploy-qnap.yml." >&2
+      exit 61
+    fi
+    rm -f "${timed_out}"
+    if [ "${rc}" -ne 0 ]; then
+      rm -f "${out}"
+      echo "ERROR: tailscale serve configuration failed with exit ${rc}" >&2
+      exit 62
+    fi
+
+    serve_json="$(${ts} --socket=${sock} serve status --json 2>/dev/null || true)"
+    serve_compact="$(printf '%s' "${serve_json}" | tr -d ' \t\r\n')"
+    if printf '%s' "${serve_compact}" | grep -Fq "${web_needle}" \
+      && printf '%s' "${serve_compact}" | grep -Fq "${proxy_needle}" \
+      && printf '%s' "${serve_compact}" | grep -Fq "${tcp_needle}"; then
+      rm -f "${out}"
+      echo "TAILSCALE_SERVE_CONFIGURED"
+      exit 0
+    fi
+
+    echo "serve_status_json_begin"
+    printf '%s\n' "${serve_json}"
+    echo "serve_status_json_end"
+    rm -f "${out}"
+    echo "ERROR: tailscale serve exited successfully but the desired HTTPS reverse-proxy configuration is absent. HTTPS certificates or tailnet Serve approval may still be incomplete." >&2
+    exit 63
+  register: qnap_tailscale_serve
+  changed_when: "'TAILSCALE_SERVE_CONFIGURED' in qnap_tailscale_serve.stdout"
+  tags: ["qnap", "tailscale", "serve", "https"]
+
 - name: Configure SMB protocol and authentication security policy
   ansible.builtin.raw: |
     minproto="{{ storage_qnap_smb_min_protocol }}"
@@ -1801,6 +1902,15 @@
     fi
 
     if [ "{{ storage_qnap_web_interface_plaintext_enabled | lower }}" != "true" ]; then
+      qthttpd_before="stop"
+      grep -q "= Qthttpd, start," /etc/daemon_mgr.conf 2>/dev/null && qthttpd_before="start"
+      qthttpd_pids="$(pidof Qthttpd 2>/dev/null || true)"
+      if [ "${qthttpd_before}" = "start" ] || [ -n "${qthttpd_pids}" ]; then
+        /sbin/daemon_mgr Qthttpd stop /usr/local/sbin/Qthttpd >/dev/null 2>&1 || true
+        for pid in ${qthttpd_pids}; do kill "${pid}" 2>/dev/null || true; done
+        changed=1
+      fi
+
       proxy_before="stop"
       grep -q "= apache_proxy, start," /etc/daemon_mgr.conf 2>/dev/null && proxy_before="start"
       if [ "${proxy_before}" = "start" ] || pidof apache_proxy >/dev/null 2>&1; then
