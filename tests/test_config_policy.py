@@ -116,6 +116,58 @@ def _dns_records():
     raise AssertionError("cloudflare_dns_records not found in vars")
 
 
+class TestQnapTailscaleServePolicy(unittest.TestCase):
+    """QNAP Tailscale Serve intent, backend isolation, and validation wiring."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.qnap_vars = _load_yaml(CLIENT / "inventories" / "group_vars" / "qnap_hosts.yml")
+        cls.domains = _load_yaml(CLIENT / "infrastructure" / "domains.yml")
+        cls.validate_play = _load_yaml(ANSIBLE / "playbooks" / "validate-qnap.yml")
+        cls.role_tasks = _load_yaml(ANSIBLE / "roles" / "storage-qnap" / "tasks" / "main.yml")
+
+    def test_serve_intent_uses_tailnet_identity_and_loopback_backend(self):
+        self.assertTrue(self.qnap_vars["storage_qnap_tailscale_serve_enabled"])
+        self.assertEqual(
+            self.qnap_vars["storage_qnap_tailscale_serve_fqdn"],
+            "{{ infra_tailscale_fqdn_qnap }}",
+        )
+        self.assertEqual(self.qnap_vars["storage_qnap_tailscale_serve_backend_scheme"], "https+insecure")
+        self.assertEqual(
+            self.qnap_vars["storage_qnap_tailscale_serve_backend_host"],
+            "{{ infra_network_bind_localhost }}",
+        )
+        self.assertIn(
+            "storage_qnap_tailscale_serve_backend_port",
+            self.qnap_vars["storage_qnap_tailscale_serve_target"],
+        )
+
+    def test_qnap_tailscale_identity_is_schema_defined(self):
+        tailnet = self.domains["infra_tailscale_tailnet"]
+        self.assertTrue(self.domains["infra_tailscale_fqdn_qnap"].endswith("." + tailnet))
+        self.assertRegex(self.domains["infra_tailscale_ip_qnap"], IPV4)
+
+    def test_validation_checks_config_and_trusted_controller_tls(self):
+        tasks = self.validate_play[0]["tasks"]
+        uri_task = next(
+            task for task in tasks
+            if task.get("name") == "Check trusted HTTPS through Tailscale Serve from the controller"
+        )
+        self.assertEqual(uri_task.get("delegate_to"), "localhost")
+        self.assertTrue(uri_task["ansible.builtin.uri"]["validate_certs"])
+        self.assertIn("storage_qnap_tailscale_serve_fqdn", uri_task["ansible.builtin.uri"]["url"])
+
+    def test_role_checks_https_prerequisite_before_mutating_serve(self):
+        task = next(
+            item for item in self.role_tasks
+            if item.get("name") == "Configure Tailscale Serve for trusted QTS HTTPS administration"
+        )
+        raw = task["ansible.builtin.raw"]
+        self.assertIn('"CertDomains":', raw)
+        self.assertIn('serve --bg --https=', raw)
+        self.assertIn('TAILSCALE_SERVE_CONFIGURED', raw)
+
+
 class TestDnsRecordPolicy(unittest.TestCase):
     """Policy checks over configure-cloudflare-dns.yml's record list."""
 
