@@ -67,6 +67,7 @@ bundle `ansible-best-practices` (`~/p/gh/levonk/skills-src/src/current/knowledge
 
 ### Vault discipline
 - The vault is one encrypted blob — git cannot merge it. Divergent lineages clobber keys silently. Always edit via `scripts/edit-vault.sh` on fresh canonical lineage; verify key counts before merging vault PRs (a PR that *reduces* keys is a clobber).
+- Before asking the user to add a locally generated password/key, refresh the vault file from canonical `master`/`main` without overwriting uncommitted or divergent local changes. The handoff must include the exact key name, a complete generation command with any required prefix/length/format, the full vault path, and the containerized edit command. See root `AGENTS.md` → "Vault Edits (Agent → User Handoff)".
 - Never bare `git commit` in the vault worktree — foreign staged content rides along. A rotation commit once reverted the entire openwrt segmentation config this way. Commit explicit paths only.
 - Verify deployed secrets against vault by hash comparison only — never print secret values to transcripts/logs.
 

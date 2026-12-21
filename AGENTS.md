@@ -43,13 +43,26 @@ scripts/edit-vault.sh            # edit the default levonk vault
 
 > **Why mount the directory, not the file?** `ansible-vault edit` writes to a temp file then atomically replaces the original via `os.remove()` + rename. Docker file bind mounts can't be removed from inside the container (`Errno 16: Resource busy`). Mounting the directory lets the atomic replace work normally.
 
+**Generated-secret handoff rule:** If the needed password/key must be generated locally (as opposed to being issued by a third-party service such as Cloudflare or GitHub), ALWAYS provide all of the following in the user handoff:
+
+- The exact vault key name.
+- A fully copyable CLI command that generates the complete value with the required prefix, length, alphabet, encoding, and format. When practical, make the command print the complete YAML line so the user can paste it directly.
+- The full path of the vault file it must go into.
+- The full command to unlock and edit that vault, preferably the containerized `scripts/edit-vault.sh` command with the vault directory mounted by the script.
+- Confirmation that the vault file has been refreshed from canonical `master`/`main` without losing any existing changes before asking the user to edit it.
+
 **Agent workflow when a new secret is needed:**
-1. Generate the secret value (e.g., `openssl rand -hex 32`)
-2. Provide the user with:
-   - The exact YAML line(s) to add (e.g., `vault_langfuse_postgres_password: "abc123..."`)
-   - The copyable `edit-vault.sh` command above (vault path already filled in)
-3. Tell the user: "Run this command, add the line(s) I listed, save and exit"
-4. Wait for the user to confirm before proceeding with deployment
+1. Refresh the vault lineage before asking the user:
+   - Fetch and fast-forward the client submodule to its canonical `origin/master` or `origin/main` lineage when no conflicting local work exists.
+   - If the vault file has uncommitted or divergent local changes, stop and surface that state; never overwrite or clobber those changes.
+2. Determine whether the secret is locally generated or third-party issued. For third-party credentials, provide the service-specific retrieval instructions instead of generating a local substitute.
+3. For a locally generated secret, provide the user with:
+   - The exact YAML key name and line format (for example, `vault_langfuse_postgres_password: "<generated-value>"`)
+   - The complete generation command (for example, `printf 'vault_langfuse_postgres_password: "%s"\n' "$(openssl rand -hex 24)"`)
+   - The absolute vault path (for the levonk vault, `<infrahub-repo-root>/levonk/active/02-config/ansible/inventories/group_vars/infrahub-levonk-all.vault.yml`)
+   - The copyable edit command (`cd <infrahub-repo-root> && scripts/edit-vault.sh`, or `scripts/edit-vault.sh edit <vault-file>`)
+4. Tell the user: "Run this command, generate the value with the command I provided, add the resulting line(s), save and exit"
+5. Wait for the user to confirm before proceeding with deployment
 
 **NEVER**:
 - ❌ Run `ansible-vault edit` yourself (no interactive TTY in the agent shell)
