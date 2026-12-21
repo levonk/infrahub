@@ -497,11 +497,14 @@
         qweb="$(/sbin/getcfg QWEB Enable -u -d 0 2>/dev/null || true)"
         proxy_state="stop"
         grep -q "= apache_proxy, start," /etc/daemon_mgr.conf 2>/dev/null && proxy_state="start"
+        qthttpd_state="stop"
+        grep -q "= Qthttpd, start," /etc/daemon_mgr.conf 2>/dev/null && qthttpd_state="start"
         echo "qweb_enable=${qweb}"
         echo "plaintext_proxy_state=${proxy_state}"
+        echo "plaintext_qthttpd_state=${qthttpd_state}"
         echo "disabled_listeners=$(printf '%s' "${disabled}" | tr '\n' ' ')"
         echo "https_listener=$(printf '%s' "${https}" | tr '\n' ' ')"
-        [ "${qweb}" = "0" ] && [ "${proxy_state}" = "stop" ] && [ -z "${disabled}" ] && [ -n "${https}" ]
+        [ "${qweb}" = "0" ] && [ "${proxy_state}" = "stop" ] && [ "${qthttpd_state}" = "stop" ] && [ -z "${disabled}" ] && [ -n "${https}" ]
       register: qnap_val_web_restricted
       changed_when: false
       failed_when: false

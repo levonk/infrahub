@@ -167,6 +167,16 @@ class TestQnapTailscaleServePolicy(unittest.TestCase):
         self.assertIn('serve --bg --https=', raw)
         self.assertIn('TAILSCALE_SERVE_CONFIGURED', raw)
 
+    def test_web_restriction_manages_plaintext_qthttpd_daemon(self):
+        task = next(
+            item for item in self.role_tasks
+            if item.get("name") == "Restrict QTS web interface to HTTPS and disable optional web server"
+        )
+        self.assertIn("daemon_mgr Qthttpd stop", task["ansible.builtin.raw"])
+        tasks = self.validate_play[0]["tasks"]
+        check = next(task for task in tasks if task.get("name") == "Check QTS web exposure restriction")
+        self.assertIn("plaintext_qthttpd_state", check["ansible.builtin.raw"])
+
 
 class TestDnsRecordPolicy(unittest.TestCase):
     """Policy checks over configure-cloudflare-dns.yml's record list."""

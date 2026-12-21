@@ -1902,6 +1902,15 @@
     fi
 
     if [ "{{ storage_qnap_web_interface_plaintext_enabled | lower }}" != "true" ]; then
+      qthttpd_before="stop"
+      grep -q "= Qthttpd, start," /etc/daemon_mgr.conf 2>/dev/null && qthttpd_before="start"
+      qthttpd_pids="$(pidof Qthttpd 2>/dev/null || true)"
+      if [ "${qthttpd_before}" = "start" ] || [ -n "${qthttpd_pids}" ]; then
+        /sbin/daemon_mgr Qthttpd stop /usr/local/sbin/Qthttpd >/dev/null 2>&1 || true
+        for pid in ${qthttpd_pids}; do kill "${pid}" 2>/dev/null || true; done
+        changed=1
+      fi
+
       proxy_before="stop"
       grep -q "= apache_proxy, start," /etc/daemon_mgr.conf 2>/dev/null && proxy_before="start"
       if [ "${proxy_before}" = "start" ] || pidof apache_proxy >/dev/null 2>&1; then
