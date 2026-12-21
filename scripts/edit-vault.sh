@@ -264,11 +264,11 @@ if [ "$ACTION" != "create" ] && [ ! -f "$VAULT_ABS" ]; then
     esac
 fi
 
-# Resolve to an absolute path (portable; no realpath/readlink -f on macOS).
-case "$VAULT_FILE" in
-    /*) ;;
-    *)  VAULT_FILE="$(cd "$(dirname "$VAULT_FILE")" && pwd)/$(basename "$VAULT_FILE")" ;;
-esac
+# Resolve to a physical absolute path (portable; no realpath/readlink -f on
+# macOS). This matters on macOS because /var is a symlink to /private/var:
+# git reports physical worktree paths, and mixing logical and physical paths
+# breaks the vault-file relative-path calculation below.
+VAULT_FILE="$(cd "$(dirname "$VAULT_FILE")" && pwd -P)/$(basename "$VAULT_FILE")"
 
 # Pick a container runtime: explicit override, else docker → podman →
 # Apple `container`.
@@ -324,25 +324,42 @@ VAULT_DIR="$(dirname "$VAULT_FILE")"
 VAULT_NAME="$(basename "$VAULT_FILE")"
 
 # Staleness check — the vault is a single encrypted blob that git cannot
-# merge, so editing a copy that is BEHIND origin/master silently reverts
-# keys other work streams added (this actually happened: PR #19 clobbered
-# 9 keys). Compare blob hashes; content equality is the common case since
-# every edit rewrites the blob anyway. Skip gracefully when offline or
-# the file is untracked/outside git.
+# merge, so editing a copy that is BEHIND the canonical remote branch silently
+# reverts keys other work streams added (this actually happened: PR #19
+# clobbered 9 keys). Compare blob hashes and branch ancestry. A topic branch
+# that is ahead of the canonical branch with committed vault changes is fresh;
+# only copies behind it or genuinely divergent copies are dangerous. Content
+# equality is the common case since every edit rewrites the blob anyway. Skip
+# gracefully when offline or the file is untracked/outside git.
 if [ "$ACTION" != "create" ] && [ -f "$VAULT_FILE" ]; then
     VAULT_REPO="$(git -C "$VAULT_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
     if [ -n "$VAULT_REPO" ]; then
         VAULT_REL="$(python3 -c "import os,sys;print(os.path.relpath(sys.argv[1],sys.argv[2]))" "$VAULT_FILE" "$VAULT_REPO" 2>/dev/null || true)"
-        git -C "$VAULT_REPO" fetch origin master --quiet 2>/dev/null || true
+        ORIGIN_HEAD="$(git -C "$VAULT_REPO" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+        DEFAULT_BRANCH="${ORIGIN_HEAD#origin/}"
+        DEFAULT_BRANCH="${DEFAULT_BRANCH:-master}"
+        REMOTE_REF="origin/$DEFAULT_BRANCH"
+        git -C "$VAULT_REPO" fetch origin "$DEFAULT_BRANCH" --quiet 2>/dev/null || true
         LOCAL_HASH="$(git -C "$VAULT_REPO" hash-object "$VAULT_FILE" 2>/dev/null || true)"
         HEAD_HASH="$(git -C "$VAULT_REPO" rev-parse "HEAD:$VAULT_REL" 2>/dev/null || true)"
-        REMOTE_HASH="$(git -C "$VAULT_REPO" rev-parse "origin/master:$VAULT_REL" 2>/dev/null || true)"
+        REMOTE_HASH="$(git -C "$VAULT_REPO" rev-parse "$REMOTE_REF:$VAULT_REL" 2>/dev/null || true)"
         STALE_STATE=""
         if [ -n "$REMOTE_HASH" ] && [ -n "$LOCAL_HASH" ]; then
+            REV_COUNTS="$(git -C "$VAULT_REPO" rev-list --left-right --count "HEAD...$REMOTE_REF" 2>/dev/null || true)"
+            AHEAD_COUNT="$(printf '%s' "$REV_COUNTS" | awk '{print $1}')"
+            BEHIND_COUNT="$(printf '%s' "$REV_COUNTS" | awk '{print $2}')"
+            AHEAD_COUNT="${AHEAD_COUNT:-0}"
+            BEHIND_COUNT="${BEHIND_COUNT:-0}"
             if [ "$LOCAL_HASH" = "$REMOTE_HASH" ]; then
                 STALE_STATE="fresh"
-            elif [ "$LOCAL_HASH" = "$HEAD_HASH" ] && [ "$HEAD_HASH" != "$REMOTE_HASH" ]; then
+            elif [ "$LOCAL_HASH" != "$HEAD_HASH" ]; then
+                STALE_STATE="diverged"
+            elif [ "$BEHIND_COUNT" -gt 0 ] && [ "$AHEAD_COUNT" -eq 0 ]; then
                 STALE_STATE="behind"
+            elif [ "$BEHIND_COUNT" -gt 0 ]; then
+                STALE_STATE="diverged"
+            elif [ "$AHEAD_COUNT" -gt 0 ]; then
+                STALE_STATE="ahead"
             else
                 STALE_STATE="diverged"
             fi
@@ -350,12 +367,12 @@ if [ "$ACTION" != "create" ] && [ -f "$VAULT_FILE" ]; then
         case "$STALE_STATE" in
             behind)
                 echo "" >&2
-                echo "WARNING: this vault is BEHIND origin/master." >&2
-                echo "The copy on origin/master has changes this file does not." >&2
+                echo "WARNING: this vault is BEHIND $REMOTE_REF." >&2
+                echo "The copy on $REMOTE_REF has changes this file does not." >&2
                 echo "Editing and committing from this copy will silently REVERT those" >&2
                 echo "changes (the vault is one encrypted blob — git cannot merge it)." >&2
                 echo "" >&2
-                echo "Safer: cd $VAULT_REPO && git pull --ff-only origin master" >&2
+                echo "Safer: cd $VAULT_REPO && git pull --ff-only origin $DEFAULT_BRANCH" >&2
                 echo "       (or git submodule update from the parent repo), then re-run." >&2
                 echo "" >&2
                 if [ "$ACTION" = "edit" ] || [ "$ACTION" = "rekey" ]; then
