@@ -8,11 +8,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "shared" / "active" / "02-config" / "ansible" / "roles" / "macos-verbose-boot" / "files" / "ensure_verbose_boot.py"
-INVENTORY = ROOT / "levonk" / "active" / "02-config" / "ansible" / "inventories" / "macos-hosts.yml"
 
 spec = importlib.util.spec_from_file_location("ensure_verbose_boot", SCRIPT)
 verbose_boot = importlib.util.module_from_spec(spec)
@@ -147,6 +145,27 @@ class TestArchitecturePolicy(unittest.TestCase):
         self.assertFalse(payload["changed"])
         self.assertEqual(payload["method"], "apple-silicon")
 
+    def test_auto_detects_oclp_and_uses_the_booted_efi_path(self):
+        def fake_oclp_value(name):
+            return "present" if name == "OCLP-Version" else None
+
+        with mock.patch.object(verbose_boot.platform, "machine", return_value="x86_64"), \
+             mock.patch.object(verbose_boot, "oclp_nvram_value", side_effect=fake_oclp_value), \
+             mock.patch.object(verbose_boot, "write_opencore_verbose", return_value=(False, False, "disk0s1", [])):
+            payload = verbose_boot.ensure_verbose("auto", check_mode=True)
+
+        self.assertEqual(payload["method"], "opencore-efi")
+        self.assertEqual(payload["status"], "ok")
+
+    def test_auto_detects_native_intel_when_oclp_is_absent(self):
+        with mock.patch.object(verbose_boot.platform, "machine", return_value="x86_64"), \
+             mock.patch.object(verbose_boot, "oclp_nvram_value", return_value=None), \
+             mock.patch.object(verbose_boot, "write_native_verbose", return_value=False):
+            payload = verbose_boot.ensure_verbose("auto", check_mode=True)
+
+        self.assertEqual(payload["method"], "native-nvram")
+        self.assertEqual(payload["status"], "ok")
+
     def test_native_declarations_are_rejected_when_oclp_is_active(self):
         def fake_oclp_value(name):
             return "present" if name == "OCLP-Version" else None
@@ -155,21 +174,6 @@ class TestArchitecturePolicy(unittest.TestCase):
              mock.patch.object(verbose_boot, "oclp_nvram_value", side_effect=fake_oclp_value):
             with self.assertRaises(verbose_boot.BootConfigError):
                 verbose_boot.ensure_verbose("native-nvram", check_mode=True)
-
-
-class TestInventoryPolicy(unittest.TestCase):
-    def test_every_fleet_mac_has_an_explicit_boot_method(self):
-        inventory = yaml.safe_load(INVENTORY.read_text())
-        hosts = inventory["all"]["children"]["infrahub-levonk-all.vault"]["children"]["macos_hosts"]["hosts"]
-        self.assertEqual(
-            {host: values.get("macos_verbose_boot_method") for host, values in hosts.items()},
-            {
-                "lzkmbp2016": "opencore-efi",
-                "lzkmbp2018": "native-nvram",
-                "lzkmm2026": "skip",
-                "baliks-mac-mini": "opencore-efi",
-            },
-        )
 
 
 if __name__ == "__main__":
