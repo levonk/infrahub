@@ -2,14 +2,18 @@
 {% macro psq(value) -%}
 '{{ value | string | replace("'", "''") }}'
 {%- endmacro -%}
-# Machine-wide application install — runs in the Ansible service account's
-# elevated context (no interactive session required, unlike desktop apps).
-# Desired-state only: presence-gated, never upgrades. Upgrades are handled by
-# the fleet-update winget lane. Entries with PinVersion get a winget gating
-# pin so `winget upgrade --all` holds them inside the pinned major line.
+# Machine-wide application install. winget cannot enumerate its per-user source
+# index in the Ansible service account's SSH/WinRM session (0x8a15000f), so the
+# playbook runs this script as the logged-on interactive user with highest
+# privileges through a one-shot scheduled task. Desired-state only:
+# presence-gated, never upgrades. Upgrades are handled by the fleet-update
+# winget lane. Entries with PinVersion get a winget gating pin so
+# `winget upgrade --all` holds them inside the pinned major line.
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
-$log = 'C:\ProgramData\system-apps-winget.log'
+$log = 'C:\Users\Public\system-apps-winget.log'
+$winget = "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe"
+if (-not (Test-Path $winget)) { $winget = 'winget' }
 
 $apps = @(
 {% for app in windows_system_apps %}
@@ -25,29 +29,43 @@ $apps = @(
 
 "=== system-apps install run $(Get-Date -Format o) ===" | Out-File $log -Append
 $currentBuild = [int](Get-CimInstance Win32_OperatingSystem).BuildNumber
+$failed = $false
 
 foreach ($app in $apps) {
     if (-not [string]::IsNullOrWhiteSpace($app.MinWindowsBuild) -and $currentBuild -lt [int]$app.MinWindowsBuild) {
         "SKIPPED: $($app.WingetId) requires Windows build $($app.MinWindowsBuild) or newer; current build is $currentBuild" | Out-File $log -Append
         continue
     }
-    $listed = winget list --id $app.WingetId --exact --accept-source-agreements --disable-interactivity 2>$null | Out-String
+    $listed = & $winget list --id $app.WingetId --exact --accept-source-agreements --disable-interactivity 2>$null | Out-String
     if ($listed -match [regex]::Escape($app.WingetId)) {
         "PRESENT: $($app.WingetId)" | Out-File $log -Append
     } else {
         "INSTALLING: $($app.WingetId)" | Out-File $log -Append
-        $installArgs = @('install', '--id', $app.WingetId, '--exact', '--silent',
+        $installArgs = @('install', '--id', $app.WingetId, '--exact', '--scope', 'machine', '--silent',
             '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
-        if ($app.Version) { $installArgs += @('--version', $app.Version) }
-        $out = winget @installArgs 2>&1 | Out-String
-        "OUT: $out" | Out-File $log -Append
+        if (-not [string]::IsNullOrWhiteSpace($app.Version)) { $installArgs += @('--version', $app.Version) }
+        $out = & $winget @installArgs 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        "OUT: $out`n<<< exit=$code" | Out-File $log -Append
+        $alreadyInstalled = -1978335135  # project-lint: disable=magic-int  winget APPINSTALLER_CLI_ERROR_PACKAGE_ALREADY_INSTALLED
+        if ($code -ne 0 -and $code -ne $alreadyInstalled) {
+            "ERROR: winget install failed for $($app.WingetId) with exit code $code" | Out-File $log -Append
+            $failed = $true
+        }
     }
     # Gating pin is idempotent: `pin add` on an existing pin errors harmlessly;
     # remove first so a changed pin_version in inventory converges.
-    if ($app.PinVersion) {
-        winget pin remove --id $app.WingetId --disable-interactivity 2>$null | Out-Null
-        $pinOut = winget pin add --id $app.WingetId --version $app.PinVersion --disable-interactivity 2>&1 | Out-String
-        "PIN $($app.WingetId) -> $($app.PinVersion): $pinOut" | Out-File $log -Append
+    if (-not [string]::IsNullOrWhiteSpace($app.PinVersion)) {
+        & $winget pin remove --id $app.WingetId --disable-interactivity 2>$null | Out-Null
+        $pinOut = & $winget pin add --id $app.WingetId --version $app.PinVersion --disable-interactivity 2>&1 | Out-String
+        $pinCode = $LASTEXITCODE
+        "PIN $($app.WingetId) -> $($app.PinVersion): $pinOut`n<<< exit=$pinCode" | Out-File $log -Append
+        if ($pinCode -ne 0) {
+            "ERROR: winget pin failed for $($app.WingetId) with exit code $pinCode" | Out-File $log -Append
+            $failed = $true
+        }
     }
 }
 "=== done ===" | Out-File $log -Append
+if ($failed) { exit 1 }
+exit 0

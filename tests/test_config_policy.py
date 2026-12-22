@@ -419,6 +419,17 @@ class TestWindowsArgusPolicy(unittest.TestCase):
             },
         )
 
+    def test_system_apps_use_interactive_elevated_winget_and_surface_failures(self):
+        playbook = (ANSIBLE / "playbooks" / "bootstrap-windows-docker-host.yml").read_text()
+        template = (ANSIBLE / "playbooks" / "templates" / "install-system-apps.ps1.j2").read_text()
+        self.assertIn("system_apps_console_user", playbook)
+        self.assertIn("InfrahubSystemAppsInstall", playbook)
+        self.assertIn("-RunLevel Highest", playbook)
+        self.assertIn("'--scope', 'machine'", template)
+        self.assertIn("$failed = $true", template)
+        self.assertIn("if ($failed) { exit 1 }", template)
+        self.assertIn("0x8a15000f", template)
+
     def test_windows_app_templates_support_version_gates_and_settings_only(self):
         template_dir = ANSIBLE / "playbooks" / "templates"
         system_template = (template_dir / "install-system-apps.ps1.j2").read_text()
