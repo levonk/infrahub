@@ -17,6 +17,8 @@ $apps = @(
     Name = {{ psq(app.name) }}
     Type = {{ psq(app.type | default('winget')) }}
     WingetId = {{ psq(app.winget_id | default('')) }}
+    RequiresWingetId = {{ psq(app.requires_winget_id | default('')) }}
+    MinWindowsBuild = {{ psq(app.min_windows_build | default('')) }}
     Version = {{ psq(app.version | default('')) }}
     InstallerUrl = {{ psq(app.installer_url | default('')) }}
     InstallerSha256 = {{ psq(app.installer_sha256 | default('')) }}
@@ -160,6 +162,19 @@ function Test-VerifyCommand {
     param([string]$Command)
     Update-SessionPath
     return ($null -ne (Get-Command $Command -ErrorAction SilentlyContinue))
+}
+
+function Set-ConfiguredSettings {
+    param([hashtable]$App)
+
+    if (-not [string]::IsNullOrWhiteSpace($App.SettingsJsonRelativePath)) {
+        $settingsPath = Join-Path $env:APPDATA $App.SettingsJsonRelativePath
+        Set-JsonSettings -Path $settingsPath -SettingsJson $App.SettingsJson
+    }
+    if (-not [string]::IsNullOrWhiteSpace($App.SettingsTomlRelativePath)) {
+        $settingsPath = Join-Path $env:APPDATA $App.SettingsTomlRelativePath
+        Set-TomlSettingsLines -Path $settingsPath -Lines $App.SettingsTomlLines
+    }
 }
 
 function Install-ScriptInstallerApp {
@@ -396,9 +411,14 @@ function Disable-ComServerRegistrations {
 
 "=== desktop apps install $(Get-Date -Format o) ===" | Out-File $log -Encoding utf8
 $failed = $false
+$currentBuild = [int](Get-CimInstance Win32_OperatingSystem).BuildNumber
 foreach ($app in $apps) {
     ">>> $($app.Name) [$($app.Type)]" | Out-File $log -Append -Encoding utf8
     try {
+        if (-not [string]::IsNullOrWhiteSpace($app.MinWindowsBuild) -and $currentBuild -lt [int]$app.MinWindowsBuild) {
+            "SKIPPED: $($app.Name) requires Windows build $($app.MinWindowsBuild) or newer; current build is $currentBuild" | Out-File $log -Append -Encoding utf8
+            continue
+        }
         if ($app.Type -eq 'winget') {
             if ([string]::IsNullOrWhiteSpace($app.WingetId)) {
                 throw "WingetId is required for winget app $($app.Name)"
@@ -423,17 +443,18 @@ foreach ($app in $apps) {
             if ($code -ne 0 -and $code -ne $noApplicableUpgrade -and $code -ne $alreadyInstalled) { throw "winget install failed for $($app.Name) with exit code $code" }
         } elseif ($app.Type -eq 'script_installer') {
             Install-ScriptInstallerApp -App $app
+        } elseif ($app.Type -eq 'settings_only') {
+            if (-not [string]::IsNullOrWhiteSpace($app.RequiresWingetId)) {
+                $listed = & $winget list --id $app.RequiresWingetId --exact --accept-source-agreements --disable-interactivity 2>$null | Out-String
+                if ($listed -notmatch [regex]::Escape($app.RequiresWingetId)) {
+                    throw "$($app.Name) requires package $($app.RequiresWingetId), but it is not installed"
+                }
+            }
+            Set-ConfiguredSettings -App $app
         } elseif ($app.Type -eq 'exe_installer') {
             $exe = Install-ExeInstallerApp -App $app
 
-            if (-not [string]::IsNullOrWhiteSpace($app.SettingsJsonRelativePath)) {
-                $settingsPath = Join-Path $env:APPDATA $app.SettingsJsonRelativePath
-                Set-JsonSettings -Path $settingsPath -SettingsJson $app.SettingsJson
-            }
-            if (-not [string]::IsNullOrWhiteSpace($app.SettingsTomlRelativePath)) {
-                $settingsPath = Join-Path $env:APPDATA $app.SettingsTomlRelativePath
-                Set-TomlSettingsLines -Path $settingsPath -Lines $app.SettingsTomlLines
-            }
+            Set-ConfiguredSettings -App $app
 
             Disable-ComServerRegistrations -App $app
 

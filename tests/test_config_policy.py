@@ -387,6 +387,51 @@ class TestOrcaInteractiveInstallPolicy(unittest.TestCase):
         self.assertIn('"stablyai/orca/orca"', homebrew)
 
 
+class TestWindowsArgusPolicy(unittest.TestCase):
+    """Argus fleet install coverage, version floor, and privacy defaults."""
+
+    def test_system_app_is_version_gated_and_fleet_updated(self):
+        group_vars = _load_yaml(CLIENT / "inventories" / "group_vars" / "windows_docker_hosts.yml")
+        apps = group_vars["windows_system_apps"]
+        argus = [app for app in apps if app.get("winget_id") == "Ray-lea.Argus"]
+        self.assertEqual(len(argus), 1)
+        self.assertEqual(argus[0]["min_windows_build"], 19045)
+        self.assertNotIn("version", argus[0], "the winget fleet-update lane owns upgrades")
+        self.assertNotIn("pin_version", argus[0], "Argus is not major-version pinned")
+
+    def test_desktop_settings_disable_self_update_and_opt_in_surfaces(self):
+        group_vars = _load_yaml(CLIENT / "inventories" / "group_vars" / "windows_docker_hosts.yml")
+        apps = group_vars["windows_desktop_apps"]
+        argus = [app for app in apps if app.get("requires_winget_id") == "Ray-lea.Argus"]
+        self.assertEqual(len(argus), 1)
+        entry = argus[0]
+        self.assertEqual(entry["type"], "settings_only")
+        self.assertEqual(entry["min_windows_build"], 19045)
+        self.assertEqual(entry["settings_json_relative_path"], r"dev.argus.taskmanager\settings.json")
+        self.assertEqual(
+            entry["settings"],
+            {
+                "updateCheck": False,
+                "updateNotify": False,
+                "updateRoute": "direct",
+                "kernelSensors": False,
+                "aiAccess": False,
+            },
+        )
+
+    def test_windows_app_templates_support_version_gates_and_settings_only(self):
+        template_dir = ANSIBLE / "playbooks" / "templates"
+        system_template = (template_dir / "install-system-apps.ps1.j2").read_text()
+        desktop_template = (template_dir / "install-desktop-apps.ps1.j2").read_text()
+        for template in (system_template, desktop_template):
+            with self.subTest(template=template[:40]):
+                self.assertIn("MinWindowsBuild", template)
+                self.assertIn("requires Windows build", template)
+        self.assertIn("settings_only", desktop_template)
+        self.assertIn("RequiresWingetId", desktop_template)
+        self.assertIn("Set-ConfiguredSettings", desktop_template)
+
+
 class TestOpenwrtInternetValidationPolicy(unittest.TestCase):
     """OpenWrt validation must prove real outbound Internet reachability."""
 
