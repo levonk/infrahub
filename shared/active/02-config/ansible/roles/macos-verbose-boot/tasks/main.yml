@@ -1,0 +1,43 @@
+---
+# Configure persistent verbose boot text (-v) without weakening SIP or boot security.
+# Apple Silicon is skipped: iBoot filters boot-args through signed LocalPolicy, so
+# making -v effective would require a Permissive Security downgrade via bputil.
+- name: Validate target is macOS
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == "MacOSX"
+      - macos_verbose_boot_method in ["auto", "native-nvram", "opencore-efi", "skip"]
+    fail_msg: >-
+      macos-verbose-boot supports only macOS and method auto, native-nvram,
+      opencore-efi, or skip.
+    success_msg: "macOS verbose-boot preconditions valid."
+  tags: ["always", "validate", "verbose-boot"]
+
+- name: Report verbose boot disabled
+  ansible.builtin.debug:
+    msg: "Verbose boot is disabled on {{ inventory_hostname }}; no NVRAM or EFI changes will be made."
+  when: not (macos_verbose_boot_enabled | bool)
+  tags: ["always", "verbose-boot"]
+
+# The script module is normally skipped wholesale in Ansible check mode. Force
+# execution and pass --check instead: the script then performs the same probing
+# and reports changed=true without writing NVRAM, config.plist, or OCLP settings.
+- name: Ensure verbose boot for the detected boot architecture
+  ansible.builtin.script:
+    cmd: >-
+      ensure_verbose_boot.py
+      --method {{ macos_verbose_boot_method }}
+      {% if ansible_check_mode %}--check{% endif %}
+  register: macos_verbose_boot_result
+  become: true
+  check_mode: false
+  changed_when: >-
+    macos_verbose_boot_result.stdout is search('"changed": true')
+  when: macos_verbose_boot_enabled | bool
+  tags: ["verbose-boot", "hardening"]
+
+- name: Report verbose boot result
+  ansible.builtin.debug:
+    msg: "{{ macos_verbose_boot_result.stdout }}"
+  when: macos_verbose_boot_enabled | bool
+  tags: ["always", "verbose-boot"]

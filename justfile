@@ -69,6 +69,7 @@ PB_CONFIGURE_MACOS := ANSIBLE_ROOT + "/playbooks/configure-macos-host.yml"
 PB_BOOTSTRAP_MACOS := ANSIBLE_ROOT + "/playbooks/bootstrap-macos-host.yml"
 PB_DEPLOY_CAMOUFOX_MACOS := ANSIBLE_ROOT + "/playbooks/deploy-camoufox-macos.yml"
 PB_VALIDATE_CAMOUFOX_MACOS := ANSIBLE_ROOT + "/playbooks/validate-camoufox-macos.yml"
+PB_VERBOSE_BOOT_MACOS := ANSIBLE_ROOT + "/playbooks/configure-macos-verbose-boot.yml"
 
 # Docker commands for Ansible test containers
 ANSIBLE_TEST_IMAGE := "ansible-test-runner:latest"
@@ -1398,6 +1399,34 @@ ansible_configure_macos_impl:
     log_start "Configuring macOS host"
     ansible-playbook -i {{MACOS_INVENTORY}} {{PB_CONFIGURE_MACOS}} \
       --vault-password-file ~/.ansible/vault_password
+
+# Configure verbose boot (-v) on eligible macOS hosts. Native Intel uses
+# NVRAM, OpenCore uses the booted EFI config, Apple Silicon is safely skipped.
+ansible-configure-macos-verbose-boot *ANSIBLE_ARGS:
+    @just _devbox ansible_configure_macos_verbose_boot_impl {{ANSIBLE_ARGS}}
+
+[private]
+ansible_configure_macos_verbose_boot_impl *ANSIBLE_ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{_log}}
+    log_start "Configuring verbose boot on macOS hosts"
+    ansible-playbook -i {{MACOS_INVENTORY}} {{PB_VERBOSE_BOOT_MACOS}} \
+      --vault-password-file ~/.ansible/vault_password {{ANSIBLE_ARGS}}
+
+# Dry-run verbose boot configuration. The role executes its probe in check
+# mode but does not write NVRAM, EFI config.plist, or OCLP settings.
+ansible-configure-macos-verbose-boot-check *ANSIBLE_ARGS:
+    @just _devbox ansible_configure_macos_verbose_boot_check_impl {{ANSIBLE_ARGS}}
+
+[private]
+ansible_configure_macos_verbose_boot_check_impl *ANSIBLE_ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{_log}}
+    log_start "Dry-run verbose boot configuration on macOS hosts"
+    ansible-playbook -i {{MACOS_INVENTORY}} {{PB_VERBOSE_BOOT_MACOS}} \
+      --check --diff --vault-password-file ~/.ansible/vault_password {{ANSIBLE_ARGS}}
 
 # Deploy Camoufox to macOS hosts (uv-installed Python interface + browser)
 ansible-deploy-camoufox-macos *ANSIBLE_ARGS:

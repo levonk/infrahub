@@ -1025,6 +1025,23 @@
       tags: ["windowserver"]
 
     # ---------------------------------------------------------------------------
+    # Verbose boot (-v) — architecture-specific, fail-safe boot configuration.
+    # Native Intel writes NVRAM directly. OpenCore/OCLP edits only the booted
+    # EFI config.plist because OpenCore deletes and rewrites boot-args on every
+    # boot. Apple Silicon is skipped because honoring boot-args would require a
+    # Permissive Security downgrade. The role validates the detected platform
+    # against the inventory-declared method before making any mutation.
+    # ---------------------------------------------------------------------------
+    - name: "Configure verbose boot"
+      ansible.builtin.include_role:
+        name: macos-verbose-boot
+        # include_role does NOT propagate tags to role tasks — apply:
+        # ensures --tags verbose-boot selects the tasks inside the role.
+        apply:
+          tags: ["verbose-boot"]
+      tags: ["verbose-boot"]
+
+    # ---------------------------------------------------------------------------
     # Hosts-file blocklist — sinkhole IP-logger/tracker/grabber domains
     # ---------------------------------------------------------------------------
     - name: "Sinkhole IP-logger/tracker domains in /etc/hosts"
