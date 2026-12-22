@@ -18,13 +18,19 @@ $apps = @(
     WingetId = {{ psq(app.winget_id) }}
     Version = {{ psq(app.version | default('')) }}
     PinVersion = {{ psq(app.pin_version | default('')) }}
+    MinWindowsBuild = {{ psq(app.min_windows_build | default('')) }}
   }
 {% endfor %}
 )
 
 "=== system-apps install run $(Get-Date -Format o) ===" | Out-File $log -Append
+$currentBuild = [int](Get-CimInstance Win32_OperatingSystem).BuildNumber
 
 foreach ($app in $apps) {
+    if (-not [string]::IsNullOrWhiteSpace($app.MinWindowsBuild) -and $currentBuild -lt [int]$app.MinWindowsBuild) {
+        "SKIPPED: $($app.WingetId) requires Windows build $($app.MinWindowsBuild) or newer; current build is $currentBuild" | Out-File $log -Append
+        continue
+    }
     $listed = winget list --id $app.WingetId --exact --accept-source-agreements --disable-interactivity 2>$null | Out-String
     if ($listed -match [regex]::Escape($app.WingetId)) {
         "PRESENT: $($app.WingetId)" | Out-File $log -Append
