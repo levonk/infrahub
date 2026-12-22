@@ -1,0 +1,25 @@
+---
+# Focused verbose-boot configuration for macOS hosts.
+# Safe architecture split:
+#   native Intel  -> append -v to NVRAM boot-args, preserving existing args
+#   OpenCore/OCLP -> append -v to the booted EFI's config.plist and persist the
+#                    OCLP GUI verbose setting for future rebuilds
+#   Apple Silicon -> skip; boot-args are filtered by signed boot policy
+#
+# Usage:
+#   ansible-playbook -i <client>/active/02-config/ansible/inventories/macos-hosts.yml \
+#     shared/active/02-config/ansible/playbooks/configure-macos-verbose-boot.yml \
+#     --vault-password-file ~/.ansible/vault_password
+
+- name: "Configure macOS verbose boot"
+  hosts: macos_hosts
+  gather_facts: true
+  become: false
+
+  tasks:
+    - name: "Apply verbose boot configuration"
+      ansible.builtin.include_role:
+        name: macos-verbose-boot
+        apply:
+          tags: ["verbose-boot"]
+      tags: ["verbose-boot"]
