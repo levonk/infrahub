@@ -17,6 +17,35 @@
       Targets must be explicit directories beneath {{ external_storage_mount_dir }}.
   tags: ["always", "validate"]
 
+- name: Reject cache redirection on macOS
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] != "MacOSX"
+    fail_msg: >-
+      Cache-directory redirection is forbidden on macOS. macOS SIP and the
+      sandbox container bootstrap require standard home and Library cache
+      locations to remain real local directories; relocating them to external
+      storage can prevent login and user services from starting. Remove the
+      mapping instead of bypassing this guard.
+  tags: ["always", "validate"]
+
+- name: Reject protected or whole-cache source paths
+  ansible.builtin.assert:
+    that:
+      - external_storage_cache_link.source is not regex('^/Users(/|$)')
+      - external_storage_cache_link.source is not regex('^/Library(/|$)')
+      - external_storage_cache_link.source is not regex('^/System(/|$)')
+      - external_storage_cache_link.source is not regex('^/private(/|$)')
+      - external_storage_cache_link.source is not regex('^/root/\.cache/?$')
+      - external_storage_cache_link.source is not regex('^/home/[^/]+/\.cache/?$')
+    fail_msg: >-
+      Refusing to redirect {{ external_storage_cache_link.source }}. Only
+      explicit application cache leaves such as /root/.cache/huggingface or
+      /home/<user>/.cache/<app> may be redirected. Whole cache roots and
+      operating-system/user-library locations must remain local real
+      directories because services may treat them as security-sensitive.
+  tags: ["always", "validate"]
+
 - name: Read cache source state
   ansible.builtin.stat:
     path: "{{ external_storage_cache_link.source }}"

@@ -56,6 +56,31 @@
         gather_subset: ["all"]
       tags: ["always"]
 
+    - name: "Detect unsafe symlinks in boot-critical macOS paths"
+      ansible.builtin.script: audit-macos-boot-critical-paths.sh
+      register: macos_symlinked_protected_home_paths
+      changed_when: false
+      failed_when: false
+      become: true
+      tags: ["always", "validate", "macos-protected-home-paths", "macos-boot-critical-paths"]
+
+    - name: "Fail when boot-critical macOS paths are unsafe"
+      ansible.builtin.assert:
+        that:
+          - macos_symlinked_protected_home_paths.rc == 0
+          - macos_symlinked_protected_home_paths.stdout_lines | length == 0
+        fail_msg: >-
+          Refusing to configure this Mac because boot-critical system,
+          standard home, or Library infrastructure paths are missing,
+          symlinked, not directories, or could not be inspected:
+          {{ macos_symlinked_protected_home_paths.stdout_lines | default([], true) | join('; ') }}
+          {{ macos_symlinked_protected_home_paths.stderr | default('') }}.
+          macOS treats these as SIP/TCC-sensitive operating-system structure,
+          and the sandbox container bootstrap requires Library infrastructure
+          paths to be real local directories. Repair them before retrying; do
+          not replace them with symlinks to external storage.
+      tags: ["always", "validate", "macos-protected-home-paths", "macos-boot-critical-paths"]
+
     - name: "Load shared infrastructure app defaults"
       ansible.builtin.include_vars:
         file: "{{ playbook_dir }}/../infrastructure/apps.yml"
@@ -179,6 +204,7 @@
       ansible.builtin.shell:
         cmd: |
           set -e
+          set -o pipefail
           workdir=$(mktemp -d)
           cd "$workdir"
           case "$(uname -m)" in
@@ -503,6 +529,7 @@
     - name: "Allow all admin users to read Homebrew's git metadata"
       ansible.builtin.shell:
         cmd: |
+          set -o pipefail
           BREW_DIR="{{ macos_brew_dir | dirname }}"
           if ! /usr/bin/git config --system --get-all safe.directory 2>/dev/null | grep -qxF "$BREW_DIR"; then
             /usr/bin/git config --system --add safe.directory "$BREW_DIR"

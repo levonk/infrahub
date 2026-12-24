@@ -87,7 +87,7 @@ def _strip_comments(text):
 
 def _load_yaml(path):
     try:
-        return yaml.safe_load(path.read_text())
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
     except yaml.YAMLError:
         return None
 
@@ -248,7 +248,7 @@ class TestDnsRecordPolicy(unittest.TestCase):
         playbook_dir = ANSIBLE / "playbooks"
         referenced = set()
         for f in playbook_dir.glob("*.yml"):
-            referenced.update(INFRA_VAR_REF.findall(_strip_comments(f.read_text())))
+            referenced.update(INFRA_VAR_REF.findall(_strip_comments(f.read_text(encoding="utf-8"))))
         referenced = {v for v in referenced if not v.endswith("_")}
         missing = sorted(v for v in referenced if v not in defined)
         new_missing = [v for v in missing if v not in KNOWN_UNDEFINED_INFRA_VARS]
@@ -371,19 +371,19 @@ class TestOrcaInteractiveInstallPolicy(unittest.TestCase):
         roles = [r["role"] if isinstance(r, dict) else r for r in play.get("roles", [])]
         self.assertIn("desktop-orca", roles)
 
-    def test_windows_orca_is_present_and_version_pinned(self):
+    def test_windows_orca_is_present_and_unpinned_for_fleet_update(self):
         group_vars = _load_yaml(CLIENT / "inventories" / "group_vars" / "windows_docker_hosts.yml")
         apps = group_vars["windows_desktop_apps"]
         orca = [app for app in apps if app.get("winget_id") == "StablyAI.Orca"]
         self.assertEqual(len(orca), 1)
-        self.assertRegex(orca[0].get("version", ""), r"^\d+\.\d+\.\d+$")
+        self.assertNotIn("version", orca[0], "the winget fleet-update lane owns Orca upgrades")
 
     def test_windows_winget_template_honors_pinned_versions(self):
-        template = (ANSIBLE / "playbooks" / "templates" / "install-desktop-apps.ps1.j2").read_text()
+        template = (ANSIBLE / "playbooks" / "templates" / "install-desktop-apps.ps1.j2").read_text(encoding="utf-8")
         self.assertIn("'--version', $app.Version", template)
 
     def test_macos_orca_cask_remains_managed(self):
-        homebrew = (ROOT / "shared" / "active" / "02-config" / "nix" / "darwin" / "modules" / "system" / "homebrew.nix").read_text()
+        homebrew = (ROOT / "shared" / "active" / "02-config" / "nix" / "darwin" / "modules" / "system" / "homebrew.nix").read_text(encoding="utf-8")
         self.assertIn('"stablyai/orca/orca"', homebrew)
 
 
@@ -420,8 +420,8 @@ class TestWindowsArgusPolicy(unittest.TestCase):
         )
 
     def test_system_apps_use_interactive_elevated_winget_and_surface_failures(self):
-        playbook = (ANSIBLE / "playbooks" / "bootstrap-windows-docker-host.yml").read_text()
-        template = (ANSIBLE / "playbooks" / "templates" / "install-system-apps.ps1.j2").read_text()
+        playbook = (ANSIBLE / "playbooks" / "bootstrap-windows-docker-host.yml").read_text(encoding="utf-8")
+        template = (ANSIBLE / "playbooks" / "templates" / "install-system-apps.ps1.j2").read_text(encoding="utf-8")
         self.assertIn("system_apps_console_user", playbook)
         self.assertIn("InfrahubSystemAppsInstall", playbook)
         self.assertIn("-RunLevel Highest", playbook)
@@ -432,8 +432,8 @@ class TestWindowsArgusPolicy(unittest.TestCase):
 
     def test_windows_app_templates_support_version_gates_and_settings_only(self):
         template_dir = ANSIBLE / "playbooks" / "templates"
-        system_template = (template_dir / "install-system-apps.ps1.j2").read_text()
-        desktop_template = (template_dir / "install-desktop-apps.ps1.j2").read_text()
+        system_template = (template_dir / "install-system-apps.ps1.j2").read_text(encoding="utf-8")
+        desktop_template = (template_dir / "install-desktop-apps.ps1.j2").read_text(encoding="utf-8")
         for template in (system_template, desktop_template):
             with self.subTest(template=template[:40]):
                 self.assertIn("MinWindowsBuild", template)
@@ -441,6 +441,143 @@ class TestWindowsArgusPolicy(unittest.TestCase):
         self.assertIn("settings_only", desktop_template)
         self.assertIn("RequiresWingetId", desktop_template)
         self.assertIn("Set-ConfiguredSettings", desktop_template)
+
+
+class TestMacosBootCriticalPathPolicy(unittest.TestCase):
+    """macOS boot/home/Library structure must never be redirected for cleaning."""
+
+    def test_storage_cache_link_rejects_macos_and_protected_sources(self):
+        tasks_path = ANSIBLE / "roles" / "storage-external-drive" / "tasks" / "cache-link.yml"
+        tasks = _load_yaml(tasks_path)
+        self.assertIsInstance(tasks, list)
+        by_name = {task.get("name"): task for task in tasks if isinstance(task, dict)}
+
+        macos_guard = by_name["Reject cache redirection on macOS"]
+        macos_conditions = macos_guard["ansible.builtin.assert"]["that"]
+        self.assertIn('ansible_facts[\'distribution\'] != "MacOSX"', macos_conditions)
+
+        source_guard = by_name["Reject protected or whole-cache source paths"]
+        source_conditions = "\n".join(source_guard["ansible.builtin.assert"]["that"])
+        for pattern in (
+            r"^/Users(/|$)",
+            r"^/Library(/|$)",
+            r"^/System(/|$)",
+            r"^/private(/|$)",
+            r"^/root/\.cache/?$",
+            r"^/home/[^/]+/\.cache/?$",
+        ):
+            with self.subTest(pattern=pattern):
+                self.assertIn(pattern, source_conditions)
+
+    def test_configure_macos_fails_on_unsafe_boot_critical_structure(self):
+        playbook_path = ANSIBLE / "playbooks" / "configure-macos-host.yml"
+        playbook = _load_yaml(playbook_path)
+        self.assertIsInstance(playbook, list)
+        pre_tasks = playbook[0].get("pre_tasks", [])
+        by_name = {task.get("name"): task for task in pre_tasks if isinstance(task, dict)}
+
+        scan = by_name["Detect unsafe symlinks in boot-critical macOS paths"]
+        script_name = "audit-macos-boot-critical-paths.sh"
+        self.assertEqual(scan["ansible.builtin.script"], script_name)
+        script_bytes = (ANSIBLE / "playbooks" / "files" / script_name).read_bytes()
+        self.assertNotIn(b"\r", script_bytes, "the transferred macOS shell script must use LF line endings")
+        script = script_bytes.decode("utf-8")
+        for critical_path in (
+            "/System",
+            "/System/Applications",
+            "/System/Cryptexes",
+            "/System/DriverKit",
+            "/System/KernelKit",
+            "/System/Volumes",
+            "/System/Volumes/Data",
+            "/System/Volumes/Preboot",
+            "/System/Volumes/VM",
+            "/System/Library",
+            "/System/Library/CoreServices",
+            "/System/Library/Frameworks",
+            "/System/Library/PrivateFrameworks",
+            "/System/Library/Extensions",
+            "/System/Library/Caches",
+            "/usr",
+            "/usr/bin",
+            "/usr/sbin",
+            "/usr/lib",
+            "/usr/libexec",
+            "/usr/local",
+            "/usr/share",
+            "/usr/standalone",
+            "/bin",
+            "/sbin",
+            "/Applications",
+            "/Library",
+            "/private",
+            "/private/etc",
+            "/private/var",
+            "/private/var/db",
+            "/private/var/empty",
+            "/private/var/folders",
+            "/private/var/log",
+            "/private/var/root",
+            "/private/var/run",
+            "/private/var/tmp",
+            "/private/var/vm",
+            "/private/tmp",
+            "/Volumes",
+            "/Users",
+            "/Users/Shared",
+        ):
+            with self.subTest(critical_path=critical_path):
+                self.assertIn(f'"{critical_path}"', script)
+        for standard_home_path in (
+            "Applications",
+            "Desktop",
+            "Documents",
+            "Downloads",
+            "Library",
+            "Movies",
+            "Music",
+            "Pictures",
+            "Public",
+            "Sites",
+            ".ssh",
+        ):
+            with self.subTest(standard_home_path=standard_home_path):
+                self.assertIn(f'"{standard_home_path}"', script)
+
+        self.assertIn('for system_child in "$system_root"/*; do', script)
+        self.assertIn('for usr_child in /usr/*; do', script)
+        self.assertIn('report_expected_symlink "/etc" "private/etc"', script)
+        self.assertIn('report_expected_symlink "/var" "private/var"', script)
+        self.assertIn('report_expected_symlink "/tmp" "private/tmp"', script)
+        self.assertIn('../private/var/select/X11', script)
+        self.assertIn('for library_child in "$library_root"/*; do', script)
+        self.assertIn('for library_child in "$home"/Library/*; do', script)
+        self.assertIn('../../Library/User Template', script)
+        self.assertIn("/usr/bin/stat", script)
+        self.assertIn("/usr/bin/readlink", script)
+        self.assertNotIn("$(readlink", script)
+        self.assertIn("MISSING_CRITICAL", script)
+        self.assertIn("UNINSPECTABLE", script)
+        self.assertIs(scan.get("become"), True)
+        self.assertIs(scan.get("changed_when"), False)
+        self.assertIs(scan.get("failed_when"), False)
+        self.assertIn("macos-boot-critical-paths", scan.get("tags", []))
+
+        assertion = by_name["Fail when boot-critical macOS paths are unsafe"]
+        conditions = assertion["ansible.builtin.assert"]["that"]
+        self.assertIn("macos_symlinked_protected_home_paths.rc == 0", conditions)
+        self.assertIn("macos_symlinked_protected_home_paths.stdout_lines | length == 0", conditions)
+        self.assertIn("macos-boot-critical-paths", assertion.get("tags", []))
+
+    def test_owner_rule_forbids_macos_boot_home_library_relocation(self):
+        agents_text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("macOS Boot/Home Library Disk-Cleaning Boundaries (Owner Rule)", agents_text)
+        self.assertIn("must never move, rename, delete, replace, bind-mount, or", agents_text)
+        self.assertIn("every direct child of `/Library`, `/System/Library`, and each user's", agents_text)
+        self.assertIn("Apple's own standard", agents_text)
+        self.assertIn("firmlinks or compatibility links such as `/etc`, `/var`, `/tmp`,", agents_text)
+        self.assertIn("`/usr/X11`, and `/System/Cryptexes/*` are not relocation precedent", agents_text)
+        self.assertIn("Never redirect a whole macOS cache root such as", agents_text)
 
 
 class TestOpenwrtInternetValidationPolicy(unittest.TestCase):
@@ -458,7 +595,7 @@ class TestOpenwrtInternetValidationPolicy(unittest.TestCase):
         self.assertIn("Internet DNS resolution", names)
         self.assertIn("Internet HTTPS reachability", names)
 
-        text = playbook_path.read_text()
+        text = playbook_path.read_text(encoding="utf-8")
         self.assertIn("- networks.yml", text)
         self.assertIn("infra_network_internet_probe_ipv4", text)
         self.assertIn("infra_network_internet_probe_dns_name", text)
