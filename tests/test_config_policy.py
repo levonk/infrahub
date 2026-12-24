@@ -371,12 +371,12 @@ class TestOrcaInteractiveInstallPolicy(unittest.TestCase):
         roles = [r["role"] if isinstance(r, dict) else r for r in play.get("roles", [])]
         self.assertIn("desktop-orca", roles)
 
-    def test_windows_orca_is_present_and_version_pinned(self):
+    def test_windows_orca_is_present_and_unpinned_for_fleet_update(self):
         group_vars = _load_yaml(CLIENT / "inventories" / "group_vars" / "windows_docker_hosts.yml")
         apps = group_vars["windows_desktop_apps"]
         orca = [app for app in apps if app.get("winget_id") == "StablyAI.Orca"]
         self.assertEqual(len(orca), 1)
-        self.assertRegex(orca[0].get("version", ""), r"^\d+\.\d+\.\d+$")
+        self.assertNotIn("version", orca[0], "the winget fleet-update lane owns Orca upgrades")
 
     def test_windows_winget_template_honors_pinned_versions(self):
         template = (ANSIBLE / "playbooks" / "templates" / "install-desktop-apps.ps1.j2").read_text(encoding="utf-8")
