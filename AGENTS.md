@@ -300,6 +300,43 @@ as `lan_registry_hosts` or designing a new cache/mirror, verify the target's
 disk replacement class instead of choosing a host only because it is fast,
 always-on, or has large free capacity.
 
+### macOS Boot/Home Library Disk-Cleaning Boundaries (Owner Rule)
+
+**Owner rule:** disk cleaning, storage migration, cache optimization, and
+external-disk setup must never move, rename, delete, replace, bind-mount, or
+symlink boot-critical macOS operating-system structure, account structure, or
+Library infrastructure. Protect the system roots `/System`, `/usr`, `/bin`,
+`/sbin`, `/Applications`, `/Library`, `/Volumes`, `/System/Volumes` and
+its boot-volume children, `/System/Cryptexes`, `/usr` and its operational
+children, `/private`, `/private/etc`, `/private/var` and its operational
+children, `/Users`, and `/Users/Shared`;
+the home directory itself; Apple's standard top-level home folders
+(`Applications`, `Desktop`, `Documents`, `Downloads`, `Library`, `Movies`,
+`Music`, `Pictures`, `Public`, and `Sites`); the operational `.ssh` folder;
+and every direct child of `/Library`, `/System/Library`, and each user's
+`~/Library`. The direct-child rule is deliberately broad because boot,
+login, sandbox, keychain, preference, container, cloud-sync, and system-service
+state is distributed across many release-specific Library directories. Do not
+narrow it to only the paths implicated in one incident. Apple's own standard
+firmlinks or compatibility links such as `/etc`, `/var`, `/tmp`,
+`/usr/X11`, and `/System/Cryptexes/*` are not relocation precedent.
+
+These paths are SIP/TCC-sensitive operating-system structure, not ordinary
+bulk data. Relocating `~/Library/Caches` to external storage has already
+broken `containermanagerd` and sandboxed user agents severely enough to block
+login after an OS upgrade.
+
+Disk cleaning on macOS is limited to deleting or archiving individually
+identified disposable contents after verification, using an application's own
+cache-location setting when one exists, or relocating clearly user-created
+data with explicit approval. Before cleaning any cache path, verify with
+`/bin/ls -ldO@` and `/usr/bin/stat` that every infrastructure path in the
+chain is a real local directory rather than a symlink. If a protected path
+has already become a symlink, stop and report it; do not compound the state
+with further cleaning. Never redirect a whole macOS cache root such as
+`~/Library/Caches` or a whole Library container. External disks are for cold
+user data and explicitly approved application data only.
+
 ## IP and Port Configuration Rules
 
 ### CRITICAL: All IP Addresses and Ports Must Be Variables

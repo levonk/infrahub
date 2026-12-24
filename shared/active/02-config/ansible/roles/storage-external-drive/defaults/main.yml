@@ -16,9 +16,13 @@ external_storage_fstab_passno: "{{ infra_storage_external_fstab_passno | default
 external_storage_mount_options: "{{ infra_storage_external_mount_options | default('defaults,nofail,x-systemd.automount,x-systemd.device-timeout=' ~ external_storage_device_timeout) }}"
 external_storage_allow_format: false
 
-# Optional whole-cache redirection. Targets live beneath the external mount;
-# original cache directories are copied first and then renamed aside as
-# non-destructive rollback backups before symlinks are installed.
+# Optional application-cache redirection. Targets live beneath the external
+# mount; original cache directories are copied first and then renamed aside as
+# non-destructive rollback backups before symlinks are installed. Redirect only
+# explicit application cache leaves. Whole cache roots, /Users, /Library,
+# /System, and /private are rejected because they contain security-sensitive
+# operating-system state. Cache redirection is forbidden entirely on macOS:
+# SIP-protected home/Library locations must remain real local directories.
 external_storage_cache_links_enabled: "{{ infra_storage_external_cache_links_enabled | default(false) }}"
 external_storage_cache_backup_suffix: ".internal-backup"
 external_storage_cache_links:

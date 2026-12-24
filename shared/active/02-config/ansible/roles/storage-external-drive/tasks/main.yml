@@ -169,11 +169,7 @@
         passno: "{{ external_storage_fstab_passno }}"
         state: mounted
       register: external_storage_mount
-
-    - name: Reload systemd after external mount changes
-      ansible.builtin.systemd:
-        daemon_reload: true
-      when: external_storage_mount is changed
+      notify: Reload systemd after external mount changes
 
     - name: Create user-writable cold-storage directories
       ansible.builtin.file:
