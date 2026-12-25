@@ -15,7 +15,7 @@ flowchart LR
     subgraph DevEnv["Development Environment (local/homelab container)"]
         VSC["VS Code\n(local editor)"]
         ORCASRV["Orca server\n(local Mac)\nagent multiplexer"]
-        CLIS["Agent CLIs\nclaude · codex · devin-cli\ngrok · cursor · hermes"]
+        CLIS["Agent harnesses\npi · claude code · codex · cursor-cli\ngrok · hermes · devin-cli"]
         HERDR["herdr\nTerminal runtime\n(always-running)"]
         ACRYL["acryl\nPersistent dev env\n+ project context"]
         PI["Pi\nCoding harness\n+ context-mode plugin"]
@@ -24,7 +24,6 @@ flowchart LR
 
         VSC -- "remote-SSH" --> HERDR
         ORCASRV --> CLIS
-        CLIS --> PI
         HERDR --> ACRYL
         ACRYL --> PI
         ACRYL --> PAXM
@@ -43,9 +42,10 @@ flowchart LR
 
     subgraph PrivateNode["Private LLM Terminal Node (NVIDIA DGX Spark)"]
         STT["STT\nspeech-to-text"]
-        DECIDE["Decision model\nlocal routing/orchestration"]
+        TTS["TTS\ntext-to-speech"]
+        DECIDE["Decision model\ngeneral-purpose decisioning\nsupport for agents"]
         PLLM["Private LLM\nlocal inference"]
-        STT --> DECIDE --> PLLM
+        STT --> DECIDE --> PLLM --> TTS
     end
 
     subgraph Remote["Remote Server (OCI cloud)"]
@@ -80,9 +80,13 @@ flowchart LR
     PAXM -. "memory sync" .-> AMEM
     BUZZ -. "events/requests" .-> LIT
     PAPER -. "agent tasks" .-> LIT
-    DEVINC -. "cloud agent sessions" .-> LIT
+    CLIS -- "LLM requests\nOpenAI-compatible" --> LIT
+    CLIS -. "decisioning support" .-> DECIDE
+    DEVINC -. "memory + tool calls\n(planned — no pipeline use)" .-> AMEM
+    DEVINC -. "tool calls (planned)" .-> TREG
     OR -. "private inference leaf\n(local, no egress)" .-> PLLM
-    ORCASRV -. "voice input" .-> STT
+    ORCASRV <-. "voice round-trip\nmic in / audio out" .-> STT
+    TTS -. "spoken responses" .-> ORCASRV
     LIT -- "forwards traces" -.-> LF
     LIT --> HEAD --> OR --> IP --> NET
     OR -. "free-tier leaf\nfreellmapi/* models" .-> FREE
@@ -114,6 +118,13 @@ Agent LLM requests currently egress through Iron-Proxy directly to the Internet.
 This is a topology decision, not a pipeline architecture decision. See `shared/docs/pipelines/web/complete-web-proxy-chain.md` for the web proxy chain details.
 
 ## Recent Changes
+
+**2026-12-25**: Corrected Orca harness topology, Devin Cloud placement, and DGX Spark node composition
+- **Orca drives harnesses as peers, not through pi**: the Orca server multiplexes across agent harnesses — pi, claude code, codex, cursor-cli, grok, hermes, and devin-cli — each of which makes its own LLM requests into the pipeline at LiteLLM. pi remains the harness inside the herdr/acryl/Omnigent stack as well; it is not a layer beneath the other harnesses
+- **hermes** is NousResearch/hermes-agent (https://github.com/NousResearch/hermes-agent), already in this repo: the `ai-nous-hermes` Ansible role installs it user-level on macOS hosts (currently lzkmm2026) pointed at the LiteLLM gateway as an OpenAI-compatible endpoint — see `deploy-nous-hermes.yml` / `validate-nous-hermes.yml`. (Distinct from the older isolation-VM `hermes-agent` container, which is a Docker-in-Docker remote-terminal environment, not the Nous agent.)
+- **Devin Cloud corrected**: Devin Cloud is on the Internet directly and does NOT use the LLM pipeline — devin-cli (the local harness under Orca) is a client of Devin Cloud. The planned integration is narrower: Devin Cloud sessions may use server-side agent memory (agentmemory) and tool calls (treg), not LiteLLM/OmniRoute routing
+- **TTS added** to the DGX Spark terminal node, completing the voice round-trip: STT (mic in) → Decision model → private LLM → TTS (spoken responses back to the Orca clients)
+- **Decision model scope corrected**: it is a general-purpose model that agents call for decisioning support, not a routing-internal component of the node
 
 **2026-12-24**: Added Orca client layer, agent CLI fanout, DGX Spark private LLM terminal node, Gemini provider, and Devin Cloud origin peer
 - **Orca client layer**: the Orca app on iPhone, Android, and Mac laptop pairs with the Orca server running on the local Mac; all clients stay in sync with each other through the server. The Orca server multiplexes work across the local agent CLIs — claude, codex, devin-cli, grok, cursor, and hermes — which in turn drive pi; pi's LLM requests flow through the LiteLLM → Headroom → OmniRoute pipeline and its traces land in Langfuse as before
@@ -319,10 +330,12 @@ CLIENT DEVICES
   ├─ Orca app (iPhone) ─┐
   ├─ Orca app (Android) ─┼─ paired sync ──→ Orca server (local Mac)
   └─ Orca app (Mac laptop)─┘         │
-                                     ├─ agent CLIs: claude, codex, devin-cli,
-                                     │   grok, cursor, hermes
-                                     │        └─ drive → pi
-                                     └─ voice input ──→ STT on DGX Spark node
+                                     ├─ agent harnesses (peers, each talks
+                                     │   to LiteLLM directly): pi, claude code,
+                                     │   codex, cursor-cli, grok, hermes, devin-cli
+                                     │        devin-cli ──→ Devin Cloud (Internet,
+                                     │        no pipeline; memory+treg planned)
+                                     └─ voice round-trip ──→ STT/TTS on DGX Spark node
 
 LOCAL MACHINE
   └─ VS Code (local editor)
@@ -340,14 +353,15 @@ LOCAL MACHINE
               └─ → all requests route to REMOTE SERVER (OCI cloud)
 
 PRIVATE LLM TERMINAL NODE (NVIDIA DGX Spark)
-  ├─ STT (speech-to-text)
-  ├─ Decision model (local routing/orchestration)
+  ├─ STT (speech-to-text — mic input from Orca clients)
+  ├─ TTS (text-to-speech — spoken responses back to Orca clients)
+  ├─ Decision model (general-purpose decisioning support for agents)
   └─ Private LLM (local inference — OmniRoute provider leaf, no egress)
 ```
 
 **Components:**
 
-- **Orca** — the client-facing agent multiplexer. The Orca app runs on iPhone, Android, and Mac laptop; all clients pair with the Orca server on the local Mac and stay in sync with each other through it. The server fans work out to the locally installed agent CLIs — claude, codex, devin-cli, grok, cursor, and hermes — which drive pi as the coding harness. pi's LLM requests enter the pipeline at LiteLLM and traces land in Langfuse, so mobile-originated work is observed by the same path as everything else. Voice input from the clients can be handed to the STT stage on the DGX Spark node.
+- **Orca** — the client-facing agent multiplexer. The Orca app runs on iPhone, Android, and Mac laptop; all clients pair with the Orca server on the local Mac and stay in sync with each other through it. The server fans work out to the locally installed agent harnesses as peers — pi, claude code, codex, cursor-cli, grok, hermes (NousResearch/hermes-agent), and devin-cli. Each harness makes its own LLM requests into the pipeline at LiteLLM, so mobile-originated work is observed by the same LiteLLM → Langfuse path as everything else. devin-cli is the exception: it is a client of Devin Cloud, which lives on the Internet and does not use the pipeline (memory + treg integration is planned). Voice is a round-trip through the DGX Spark node: client mic audio is transcribed by STT, and spoken responses come back via TTS.
 
 - **herdr** (https://github.com/herdrdev/herdr) — "the runtime your coding agents live on". A background server (one Rust binary, no Electron) that manages terminal panes for coding agents. Always running: close the lid, drop the network, or restart the machine; agents keep working and sessions come back. Reattach from any terminal or SSH. Agent-native: agents drive herdr through the CLI and socket API to spawn panes, prompt each other, and wait until another agent is genuinely blocked. Runs Claude Code, Codex, Cursor, OpenCode, Pi, and others — herdr doesn't wrap or replace them; it owns their terminals. 35.3k stars, Apache-2.0.
 
@@ -453,8 +467,8 @@ The pipeline originates from one of several **request-origin services** that orc
 - **herdr + acryl + Pi** is the primary agent execution stack in the development environment. herdr (https://github.com/herdrdev/herdr) is the always-running terminal runtime. acryl (https://github.com/acryldev/acryl) provides persistent development environment and project context. Pi (https://github.com/earendil-works/pi) is the minimal terminal coding harness — the agent that actually does the coding work (read, write, edit, bash tools). Omnigent (https://omnigent.ai/docs/deploy/overview) coexists as the orchestrator that assigns goals and tracks work, driving pi via RPC.
 - **Buzz** is a self-hostable Nostr relay workspace where humans and AI agents share rooms. It is a peer to Paperclip and Omnigent+Pi: events and requests originating from Buzz can be forwarded to the AI pipeline.
 - **Paperclip** is an agent orchestration platform (assign goals, track work/costs, agent employee management). It is a peer to Buzz and Omnigent+Pi in the request-origin layer.
-- **Orca clients** (iPhone, Android, Mac laptop apps) pair with the Orca server on the local Mac, which multiplexes work across the local agent CLIs (claude, codex, devin-cli, grok, cursor, hermes). Those CLIs drive pi, so their LLM requests enter the pipeline through the same pi → LiteLLM path — including the Langfuse observability leg. Voice input from the mobile clients can be transcribed by the STT model on the DGX Spark terminal node before reaching the agents.
-- **Devin Cloud** is the cloud-hosted Devin agent service (as distinct from devin-cli running locally under Orca). Its sessions originate in Cognition's cloud, but its LLM requests can be pointed at the pipeline entry so they are auth'd, PII-masked, compressed, routed, and traced in Langfuse like every other origin peer.
+- **Orca clients** (iPhone, Android, Mac laptop apps) pair with the Orca server on the local Mac, which multiplexes work across the local agent harnesses as peers — pi, claude code, codex, cursor-cli, grok, hermes, devin-cli. Each harness sends its own LLM requests to LiteLLM, so the pipeline — including the Langfuse observability leg — sees them individually. Voice is a round-trip through the DGX Spark terminal node: STT transcribes client mic audio, TTS speaks responses back. hermes is NousResearch/hermes-agent, deployed user-level on macOS by the `ai-nous-hermes` role and already pointed at the LiteLLM gateway.
+- **Devin Cloud** is the cloud-hosted Devin agent service that devin-cli talks to. It is on the Internet directly and does NOT use the LLM pipeline — no LiteLLM auth/PII, no OmniRoute routing, no Langfuse traces. The planned integration is narrower: Devin Cloud sessions may use server-side agent memory (agentmemory) and the treg tool-call relay, so cloud sessions share memory and credential-brokered tools with local agents without rerouting Cognition's own inference path.
 
 Omnigent's runner drives pi via **RPC mode** (JSONL over stdin/stdout). Pi's LLM requests are routed to the pipeline entry at **LiteLLM (aigate)** via a custom "pipeline" provider in pi's `models.json` config. The pipeline entry speaks OpenAI-compatible API, so pi treats it as an OpenAI provider with a custom base URL (`http://litellm:4000/v1`). LiteLLM then handles auth, PII masking, spend tracking, and Langfuse logging before forwarding to Headroom for compression and OmniRoute for provider fanout.
 
