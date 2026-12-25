@@ -7,7 +7,7 @@ prd_file: "internal-docs/feature/todo/proxy-server/feat-20261224-proxy-server.md
 phase: 5
 parallel_id: 2
 branch: "feature/current/proxy-server/story-05-001-playbooks-recipes"
-status: "todo"
+status: "done"
 dependencies: ["03-001", "04-001"]
 parallel_safe: false
 modules: ["ansible-playbook", "just", "validation"]

@@ -1,0 +1,251 @@
+---
+# Deploy ProxyFarm to Windows Docker Desktop (nl region)
+# Location: shared/active/02-config/ansible/playbooks/deploy-proxyfarm.yml
+#
+# ProxyFarm — hardened local deployment of samiahraf/proxy-server. Three
+# containers share one locally built image and one persistent data volume on
+# dtop202311 (Windows Docker Desktop):
+#   localnet-proxyfarm-console   — React console/backend, Authelia-gated
+#   localnet-proxyfarm-api       — machine REST API, upstream key auth (no SSO)
+#   localnet-proxyfarm-scheduler — scrape/validate loop, no ingress
+# Domains:
+#   proxyfarm.nl.{{ infra_domain_base }}     — console, Authelia-gated
+#   proxyfarm-api.nl.{{ infra_domain_base }} — machine API, no SSO
+#
+# Three-phase deployment:
+#   Phase 0 (localhost): Cloudflare DNS — A records for both domains pointing
+#            at the Windows Docker host's Tailscale IP.
+#   Phase 1 (Windows Docker host): deploy the three ProxyFarm containers with
+#            the proxy-proxyfarm role. Deployment-order dependency:
+#            containers must exist before Traefik routing is live; otherwise
+#            the dynamic config backends point at container names that do not
+#            yet resolve on traefik-windows-network.
+#   Phase 2 (Windows Docker host): re-run proxy_traefik_windows with
+#            proxy_traefik_windows_proxyfarm_enabled so the proxyfarm-nl.yml
+#            dynamic config is rendered/copied and Traefik routing goes live.
+#
+# First-deploy prerequisites:
+#   1. vault_proxyfarm_api_key present in
+#      levonk/.../group_vars/infrahub-levonk-all.vault.yml (user handoff — an
+#      empty key leaves the upstream API open, so the role asserts non-empty)
+#   2. localnet-proxy-proxyfarm image pushed to the LAN registry
+#   3. SSH to ansible@dtop202311.<tailnet> works from the controller
+#
+# Usage:
+#   ansible-playbook -i levonk/active/02-config/ansible/inventories/windows-docker.yml \
+#     shared/active/02-config/ansible/playbooks/deploy-proxyfarm.yml \
+#     --vault-password-file ~/.ansible/vault_password
+#   ansible-playbook -i levonk/active/02-config/ansible/inventories/windows-docker.yml \
+#     shared/active/02-config/ansible/playbooks/deploy-proxyfarm.yml \
+#     --check --diff --vault-password-file ~/.ansible/vault_password
+
+- name: "Phase Zero — Configure Cloudflare DNS for ProxyFarm (nl)"
+  hosts: localhost
+  gather_facts: false
+  become: false
+  vars_files:
+    - "{{ playbook_dir }}/../infrastructure/domains.yml"
+    - "{{ playbook_dir }}/../infrastructure/timing.yml"
+    - "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/domains.yml"
+    - "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/inventories/group_vars/infrahub-levonk-all.vault.yml"
+  vars:
+    cloudflare_api_token: "{{ vault_cloudflare_api_token | default('') }}"
+    cloudflare_zone_id: "{{ vault_cloudflare_zone_id | default('') }}"
+    cloudflare_dns_state: "present"
+    cloudflare_dns_ttl: "{{ infra_dns_ttl | int }}"
+    cloudflare_dns_proxied: false
+    cloudflare_dns_verify: true
+    cloudflare_dns_verify_propagation: false
+    cloudflare_dns_validate_ip: true
+    cloudflare_dns_allow_private_ip: false
+    # Tailscale FQDN for the Windows Docker host — defined in the client
+    # infrastructure/domains.yml (dtop202311.tale-grouper.ts.net)
+    ts_fqdn_windows_docker: "{{ infra_tailscale_fqdn_windows_docker | default(infra_tailscale_tailnet | default('example.ts.net')) }}"
+    cloudflare_dns_records:
+      # ProxyFarm console — nl (Windows Docker Desktop, Authelia-gated)
+      - name: "{{ infra_domain_proxy_proxyfarm | default('proxyfarm.nl.' ~ (infra_domain_base | default('example.com'))) }}"
+        type: "A"
+        content: "{{ infra_tailscale_ip_windows_docker | default('') }}"
+        ttl: "{{ cloudflare_dns_ttl }}"
+        proxied: "{{ cloudflare_dns_proxied }}"
+        state: "{{ cloudflare_dns_state }}"
+
+      # ProxyFarm API subdomain — no Authelia (machine clients use the upstream application key)
+      - name: "{{ infra_domain_proxy_proxyfarm_api | default('proxyfarm-api.nl.' ~ (infra_domain_base | default('example.com'))) }}"
+        type: "A"
+        content: "{{ infra_tailscale_ip_windows_docker | default('') }}"
+        ttl: "{{ cloudflare_dns_ttl }}"
+        proxied: "{{ cloudflare_dns_proxied }}"
+        state: "{{ cloudflare_dns_state }}"
+  roles:
+    - cloudflare-dns
+  tags: ["dns"]
+
+- name: "Phase One — Deploy ProxyFarm console + API + scheduler containers on Windows Docker host (nl)"
+  hosts: windows_docker_hosts
+  gather_facts: true
+  become: false
+  vars:
+    proxy_proxyfarm_enabled: true
+
+  pre_tasks:
+    - name: "Load shared infrastructure port defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/ports.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure storage defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/storage.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure domain defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/domains.yml"
+      tags: ["always"]
+
+    - name: "Load client infrastructure domain overrides"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/domains.yml"
+      tags: ["always"]
+
+    - name: "Load client infrastructure storage overrides"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/storage.yml"
+      tags: ["always"]
+
+    - name: "Load client infrastructure port overrides"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/ports.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure timing defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/timing.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure mode defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/modes.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure network defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/networks.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure app defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/apps.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure fallback values"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/values.yml"
+      tags: ["always"]
+
+    - name: "Validate required variables"
+      ansible.builtin.assert:
+        that:
+          - proxy_proxyfarm_enabled is defined
+          - infra_port_proxy_proxyfarm_console_host is defined
+          - infra_domain_proxy_proxyfarm is defined
+        fail_msg: >-
+          Missing required variables. Check infrastructure files
+          (ports.yml, domains.yml, storage.yml) and client overrides.
+        success_msg: "All required proxyfarm variables are defined."
+      tags: ["always", "validate"]
+
+  roles:
+    - role: proxy-proxyfarm
+      tags: ["deploy", "proxyfarm"]
+
+
+- name: "Phase Two — Deploy Traefik dynamic config for ProxyFarm on Windows"
+  hosts: windows_docker_hosts
+  become: false
+  gather_facts: true
+  vars:
+    proxy_proxyfarm_enabled: true
+    proxy_traefik_windows_proxyfarm_enabled: true
+
+  pre_tasks:
+    - name: "Load shared infrastructure port defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/ports.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure storage defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/storage.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure domain defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/domains.yml"
+      tags: ["always"]
+
+    - name: "Load client infrastructure domain overrides"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/domains.yml"
+      tags: ["always"]
+
+    - name: "Load client infrastructure storage overrides"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/storage.yml"
+      tags: ["always"]
+
+    - name: "Load client infrastructure port overrides"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/ports.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure timing defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/timing.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure mode defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/modes.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure network defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/networks.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure app defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/apps.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure fallback values"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/values.yml"
+      tags: ["always"]
+
+    - name: "Load proxy-proxyfarm role defaults (for container name + port vars)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../roles/proxy-proxyfarm/defaults/main.yml"
+      tags: ["always"]
+
+    - name: "Load search-hister role defaults (required by proxy_traefik_windows hister template)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../roles/search-hister/defaults/main.yml"
+      tags: ["always"]
+
+    - name: "Load media-stack role defaults (required by proxy_traefik_windows media template)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../roles/media-stack/defaults/main.yml"
+      tags: ["always"]
+
+    - name: "Load vault secrets (Cloudflare API token for ACME)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/inventories/group_vars/infrahub-levonk-all.vault.yml"
+      tags: ["always"]
+      no_log: true
+
+  roles:
+    - role: proxy_traefik_windows
+      tags: ["deploy", "traefik-windows", "proxyfarm"]
