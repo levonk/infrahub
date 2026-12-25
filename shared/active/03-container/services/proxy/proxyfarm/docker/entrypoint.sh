@@ -19,9 +19,9 @@ api)
 console)
   port="${PROXYFARM_CONSOLE_PORT:-8901}"
   if [ -n "${PROXYFARM_CONSOLE_KEY:-}" ]; then
-    exec python -I console.py --host 0.0.0.0 --port "$port" --key "$PROXYFARM_CONSOLE_KEY" "$@"
+    exec python console.py --host 0.0.0.0 --port "$port" --key "$PROXYFARM_CONSOLE_KEY" "$@"
   fi
-  exec python -I console.py --host 0.0.0.0 --port "$port" "$@"
+  exec python console.py --host 0.0.0.0 --port "$port" "$@"
   ;;
 scheduler)
   while :; do

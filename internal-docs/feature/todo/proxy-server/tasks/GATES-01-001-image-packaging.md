@@ -56,3 +56,8 @@ Scope: ProxyFarm pinned image packaging only; no registry push, no deployment, n
   CHECK: d=shared/active/03-container/services/proxy/proxyfarm; sh -n "$d/docker/entrypoint.sh" && test "$(grep -c '^FROM ' "$d/docker/Dockerfile.proxyfarm")" -ge 2 && test "$(grep -c '^ENTRYPOINT' "$d/docker/Dockerfile.proxyfarm")" -eq 1 && test "$(grep -c '^CMD' "$d/docker/Dockerfile.proxyfarm")" -eq 1 && awk 'BEGIN{bad=0} /^[[:space:]]*COPY / && $0 !~ /--from=/ && $0 !~ /^COPY (pnpm-lock.yaml|pnpm-workspace.yaml|patches\/disable-api-check.patch|docker\/entrypoint.sh) / {bad=1} END{exit bad}' "$d/docker/Dockerfile.proxyfarm" && printf 'G9_PASS'
   EXPECT: G9_PASS
   EVIDENCE: met exit=0 cwd=/Users/micro/.treehouse/infrahub-33815f/3/infrahub shell=/bin/sh fp=sha256:abe1a7a1d282f2f0/7b
+
+- [x] G10: console mode does not use python -I (isolated mode strips the script directory from sys.path, breaking console.py's sibling import web); api/scheduler may keep -I because they are stdlib-only
+  CWD: ../../../../..
+  CHECK: d=shared/active/03-container/services/proxy/proxyfarm; grep -q 'python -I scheduler.py' "$d/docker/entrypoint.sh" || { echo 'positive control failed: scheduler -I missing'; exit 1; }; awk '/^console\)/,/;;/' "$d/docker/entrypoint.sh" | grep -q -- '-I' && { echo 'console mode still uses python -I'; exit 1; }; grep -q 'python console.py' "$d/docker/entrypoint.sh" && printf 'G10_PASS'
+  EXPECT: G10_PASS
