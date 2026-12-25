@@ -7,7 +7,7 @@ prd_file: "internal-docs/feature/todo/proxy-server/feat-20261224-proxy-server.md
 phase: 2
 parallel_id: 1
 branch: "feature/current/proxy-server/story-02-001-infra-catalog"
-status: "todo"
+status: "done"
 dependencies: []
 parallel_safe: true
 modules: ["ansible-infrastructure", "service-catalog", "yaml"]

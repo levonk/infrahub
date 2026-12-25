@@ -632,6 +632,25 @@ infra_port_tools_postiz_temporal_postgres_host: "5442"
 infra_port_tools_postiz_temporal_postgres_container: "5432"
 
 # ---------------------------------------------------------------------------
+# ProxyFarm (free-proxy collector/validator — nl region, dtop202311)
+# Used by: proxy-proxyfarm role on windows_docker_hosts. Locally-built image
+# from pinned upstream samiahraf/proxy-server. Three containers (console,
+# API, scheduler) share one data volume; scheduler has no ingress port.
+# Host ports 4540/4541 follow the nl-region range (postiz=4539).
+# Conflict check (2026-12-24): scanned shared and levonk infrastructure
+# ports.yml files for "4540", "4541", "8901", and "8899" — no existing
+# allocation in either file (the nl range ends at postiz=4539; ncro fallback
+# aliases occupy only 4528-4536).
+# NOTE: host port variables are reserved/documented for catalog completeness,
+# but the runtime design intentionally publishes NO host ports — Traefik
+# reaches the containers over traefik-windows-network only.
+# ---------------------------------------------------------------------------
+infra_port_proxy_proxyfarm_console_host: "4540"
+infra_port_proxy_proxyfarm_console_container: "8901"
+infra_port_proxy_proxyfarm_api_host: "4541"
+infra_port_proxy_proxyfarm_api_container: "8899"
+
+# ---------------------------------------------------------------------------
 # Fallback ports — referenced by role defaults but not yet allocated to specific deployments
 # ---------------------------------------------------------------------------
 # agentmemory (persistent memory for AI agents — fallback aliases)

@@ -306,6 +306,18 @@ infra_network_tools_postiz_network_name: "postiz-network"
 infra_network_tools_postiz_temporal_network_name: "postiz-temporal-network"
 
 # ---------------------------------------------------------------------------
+# ProxyFarm (nl region — dtop202311, Windows Docker Desktop)
+# Used by: proxy-proxyfarm role. One dedicated bridge network for
+# inter-container traffic (console <-> api <-> scheduler, shared data volume).
+# The collector initiates arbitrary outbound connections by design, so it is
+# deliberately NOT placed on traefik-network or any proxy-chain network.
+# Only the console and API containers additionally join
+# traefik-windows-network for ingress. No subnet allocation (Docker Desktop
+# assigns), matching the postiz pattern on the same host.
+# ---------------------------------------------------------------------------
+infra_network_proxyfarm_network_name: "proxyfarm-network"
+
+# ---------------------------------------------------------------------------
 # Fallback network values — referenced by role defaults but not yet allocated
 # to specific deployments.
 # These are last-resort defaults used inside `default()` expressions in role
