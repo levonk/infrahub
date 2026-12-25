@@ -144,6 +144,8 @@ See [`internal-docs/troubleshooting/ansible-lint.md`](../../../internal-docs/tro
 | `validate-proxyfarm.yml` | `levonk/.../inventories/windows-docker.yml` | `windows_docker_hosts` | Windows Docker Desktop | dtop202311 — read-only behavioral checks: health, topology, no published host ports, Traefik/Authelia/API-key responses, `/api/check` disabled, logs |
 | `deploy-meshcentral-server.yml` | `levonk/.../inventories/windows-docker.yml` | `windows_docker_hosts` | Windows Docker Desktop | dtop202311 — experimental MeshCentral server (Tailscale/LAN-only), pinned image, seeded config.json, idempotent offline first-admin creation, backup verification |
 | `deploy-meshcentral-agent.yml` | `levonk/.../inventories/windows-docker.yml` + `macos-hosts.yml` | `windows_docker_hosts`, `macos_hosts` | Windows + macOS | server-generated agent enrollment on dtop202311 (win x64) and lzkmbp2018 (macOS x64, manual TCC handoff); use `--limit 'dtop202311:lzkmbp2018'` |
+| `deploy-kuku-relay.yml` | `levonk/.../inventories/windows-docker.yml` | `windows_docker_hosts` | Windows Docker Desktop | experimental KuKu private relay container on dtop202311 (Tailscale/LAN only) — delegate/SSH Docker endpoint pattern, pre-1.0 pinned image |
+| `deploy-kuku-client.yml` | `levonk/.../inventories/windows-docker.yml` + `macos-hosts.yml` | `windows_docker_hosts`, `macos_hosts` | Windows + macOS | experimental KuKu client install on x64 experiment endpoints (dtop202311 MSI, lzkmbp2018 DMG); relay-import + macOS TCC grants are manual handoffs |
 
 When adding a new role to a playbook, check this table to know which playbook(s) cover which hosts. Use `--tags <role-tag>` to deploy only that role across all inventories.
 

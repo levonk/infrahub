@@ -1,0 +1,69 @@
+---
+# KuKu Remote client — default variables
+# Upstream: https://github.com/kukuvm/kuku-remote (AGPL-3.0, pre-1.0 — EXPERIMENTAL)
+#
+# Installs the official KuKu Remote client on the two x86_64 experiment
+# endpoints:
+#   - dtop202311  — Windows x64 MSI
+#   - lzkmbp2018  — macOS x64 DMG (Intel)
+#
+# Windows ARM64 has NO official upstream artifact — unsupported, documented.
+
+# ---------------------------------------------------------------------------
+# Version — pinned to the same deliberate release as the relay image.
+# See roles/remote-kuku-relay/defaults/main.yml for the pin policy.
+# ---------------------------------------------------------------------------
+remote_kuku_client_version: "0.1.9.016"
+remote_kuku_client_release_tag: "v0.1.9.016"
+remote_kuku_client_release_base: >-
+  https://github.com/kukuvm/kuku-remote/releases/download/{{ remote_kuku_client_release_tag }}
+
+# Windows x64 MSI artifact (no Windows ARM64 artifact exists upstream)
+remote_kuku_client_windows_msi_filename: "KuKu-Remote-windows-x64.msi"
+remote_kuku_client_windows_msi_url: "{{ remote_kuku_client_release_base }}/{{ remote_kuku_client_windows_msi_filename }}"
+remote_kuku_client_windows_msi_sha256_url: "{{ remote_kuku_client_windows_msi_url }}.sha256"
+remote_kuku_client_windows_download_dir: "C:\\Windows\\Temp\\kuku-remote-client"
+remote_kuku_client_windows_import_code_file: "C:\\Windows\\Temp\\kuku-relay-import-code.txt"
+
+# macOS x64 DMG artifact (arm64 DMG exists upstream for Apple Silicon;
+# lzkmbp2018 is Intel x86_64)
+remote_kuku_client_macos_dmg_filename: "KuKu-Remote-{{ remote_kuku_client_version }}-x64.dmg"
+remote_kuku_client_macos_dmg_url: "{{ remote_kuku_client_release_base }}/{{ remote_kuku_client_macos_dmg_filename }}"
+remote_kuku_client_macos_dmg_sha256_url: "{{ remote_kuku_client_macos_dmg_url }}.sha256"
+remote_kuku_client_macos_app_path: "/Applications/KuKu Remote.app"
+remote_kuku_client_macos_download_dir: "/tmp/kuku-remote-client"
+
+# ---------------------------------------------------------------------------
+# Relay endpoint — rendered from infra variables and Tailscale host
+# information. Matches roles/remote-kuku-relay/defaults/main.yml.
+# ---------------------------------------------------------------------------
+remote_kuku_client_relay_port_host: "{{ infra_port_remote_kuku_relay_host }}"
+remote_kuku_client_relay_ws_url: >-
+  ws://{{ windows_tailscale_hostname | default('dtop202311') }}.{{ infra_tailscale_tailnet }}:{{ remote_kuku_client_relay_port_host }}
+remote_kuku_client_relay_name: "{{ infra_hostname_remote_kuku_relay }}"
+
+# Access key — same vault reference as the relay. No default secret.
+remote_kuku_client_access_key: "{{ vault_kuku_relay_access_key | default('') }}"
+
+# Quick-import code delivery: written to a restricted file on the endpoint
+# for the one-time manual paste into KuKu Remote → Import Relay Code.
+remote_kuku_client_import_code_dir_mode: "0700"
+remote_kuku_client_import_code_file_mode: "0600"
+
+# ---------------------------------------------------------------------------
+# macOS GUI user / TCC handoff controls (mirrors rustdesk-client conventions)
+# ---------------------------------------------------------------------------
+remote_kuku_client_macos_gui_user: "{{ macos_gui_user | default('') }}"
+# TCC grants (Screen Recording, Accessibility) are SIP-protected manual
+# steps. They are NEVER truthfully automatable; this role only reports the
+# handoff. Set true in inventory after the human grant is confirmed.
+remote_kuku_client_macos_permissions_granted: false
+
+remote_kuku_client_enabled: true
+
+# Experiment-endpoint guard: KuKu is pre-1.0/experimental and must only land
+# on the two designated x86_64 endpoints. Plays may target whole inventory
+# groups; only these hosts receive the client. Override deliberately.
+remote_kuku_client_target_hosts:
+  - "dtop202311"
+  - "lzkmbp2018"
