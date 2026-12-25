@@ -40,11 +40,11 @@ flowchart LR
         DEVINC["Devin Cloud\n(cloud-hosted agent service)"]
     end
 
-    subgraph PrivateNode["Private LLM Terminal Node (NVIDIA DGX Spark)"]
-        STT["STT\nspeech-to-text"]
-        TTS["TTS\ntext-to-speech"]
-        DECIDE["Decision model\ngeneral-purpose decisioning\nsupport for agents"]
-        PLLM["Private LLM\nlocal inference"]
+    subgraph PrivateNode["kckinai — Private LLM Terminal Node (NVIDIA DGX Spark, GB10)"]
+        STT["STT — whisper-server\n(deployed, :8178)"]
+        TTS["TTS\ntext-to-speech\n(planned)"]
+        DECIDE["Decision model\ngeneral-purpose decisioning\nsupport for agents (planned)"]
+        PLLM["Private LLM\nkckinai-vllm :8002\n+ abliterated :8008"]
         STT --> DECIDE --> PLLM --> TTS
     end
 
@@ -118,6 +118,12 @@ Agent LLM requests currently egress through Iron-Proxy directly to the Internet.
 This is a topology decision, not a pipeline architecture decision. See `shared/docs/pipelines/web/complete-web-proxy-chain.md` for the web proxy chain details.
 
 ## Recent Changes
+
+**2026-12-25**: Identified the DGX Spark terminal node as kckinai; dropped the redundant `dgxspark` provider
+- **kckinai IS the NVIDIA DGX Spark** (GB10 Grace Blackwell) — the private LLM terminal node and the existing kckinai inference host are the same machine, not two nodes
+- The node's **private LLM** is the already-deployed `kckinai-vllm` endpoint (`:8002/v1`, plus the opt-in abliterated SGLang endpoint on `:8008`); the separate `dgxspark` OmniRoute provider/combo/LiteLLM entries from 2026-12-24 are removed as redundant
+- The node's **STT** is the already-deployed whisper-server (`ai-whisper-server` role, CUDA whisper.cpp, `:8178`, Silero VAD — currently consumed by the bffdwn audio pipeline); the Orca voice path reuses it rather than adding a second STT deployment
+- **TTS** and the **Decision model** have no deployment yet — both are planned components of the node
 
 **2026-12-25**: Corrected Orca harness topology, Devin Cloud placement, and DGX Spark node composition
 - **Orca drives harnesses as peers, not through pi**: the Orca server multiplexes across agent harnesses — pi, claude code, codex, cursor-cli, grok, hermes, and devin-cli — each of which makes its own LLM requests into the pipeline at LiteLLM. pi remains the harness inside the herdr/acryl/Omnigent stack as well; it is not a layer beneath the other harnesses
@@ -352,11 +358,11 @@ LOCAL MACHINE
               │
               └─ → all requests route to REMOTE SERVER (OCI cloud)
 
-PRIVATE LLM TERMINAL NODE (NVIDIA DGX Spark)
-  ├─ STT (speech-to-text — mic input from Orca clients)
-  ├─ TTS (text-to-speech — spoken responses back to Orca clients)
-  ├─ Decision model (general-purpose decisioning support for agents)
-  └─ Private LLM (local inference — OmniRoute provider leaf, no egress)
+PRIVATE LLM TERMINAL NODE — kckinai (NVIDIA DGX Spark, GB10)
+  ├─ STT: whisper-server (deployed — whisper.cpp CUDA, :8178; mic input from Orca clients)
+  ├─ TTS (planned — spoken responses back to Orca clients)
+  ├─ Decision model (planned — general-purpose decisioning support for agents)
+  └─ Private LLM: kckinai-vllm :8002 (+ opt-in abliterated :8008) — OmniRoute provider leaf, no egress
 ```
 
 **Components:**
@@ -529,9 +535,8 @@ Omnigent + Pi are NOT mid-pipeline transformation stages like Headroom or Forge 
      - `cursor-api` — Cursor user API key provider (`crsr_...` from cursor.com/dashboard/api), pushed only when the vault carries a non-empty `vault_cursor_api_key`; direct combo default `cursor-api/auto`
      - `openrouter` — paid OpenRouter catalog (`https://openrouter.ai/api/v1`), pushed only when the vault carries a non-empty `vault_openrouter_api_key`
      - `gemini` — Google Gemini API catalog, pushed only when the vault carries a non-empty `vault_gemini_api_key`; direct combo default `gemini/auto`
-     - `dgxspark` — private LLM terminal node on the NVIDIA DGX Spark (local, no egress): STT, Decision model, and private LLM; reached as a local provider leaf like `kckinai-vllm`
-   - **Managed combos**: `kckinaicombo` (broad weighted fallback incl. UI-managed cloud plus conditional xAI/Cursor — NOT strictly free), `kckinai-abliterated` (opt-in uncensored), `free` (strict free+local: kckinai + freellmapi only), `kckinai` (local inference host: vllm primary, abliterated fallback), `grok` (direct xAI, conditional), `cursor` (direct Cursor API, conditional), `openrouter` (`openrouter/auto`, conditional), `gemini` (direct Gemini, conditional), `dgxspark` (private local inference on the DGX Spark terminal node)
-   - **LiteLLM model entries**: `auto` → kckinaicombo, `free` → free, `kckinai` → kckinai, `kckinai-abliterated` → kckinai-abliterated, `freellmapi` → freellmapi/auto, `grok` → grok (conditional), `cursor` → cursor (conditional), `openrouter` → openrouter (conditional), `gemini` → gemini (conditional), `dgxspark` → dgxspark
+   - **Managed combos**: `kckinaicombo` (broad weighted fallback incl. UI-managed cloud plus conditional xAI/Cursor — NOT strictly free), `kckinai-abliterated` (opt-in uncensored), `free` (strict free+local: kckinai + freellmapi only), `kckinai` (local inference host: vllm primary, abliterated fallback), `grok` (direct xAI, conditional), `cursor` (direct Cursor API, conditional), `openrouter` (`openrouter/auto`, conditional), `gemini` (direct Gemini, conditional)
+   - **LiteLLM model entries**: `auto` → kckinaicombo, `free` → free, `kckinai` → kckinai, `kckinai-abliterated` → kckinai-abliterated, `freellmapi` → freellmapi/auto, `grok` → grok (conditional), `cursor` → cursor (conditional), `openrouter` → openrouter (conditional), `gemini` → gemini (conditional)
 
 4. **Forge (Tool Calling Reliability Layer)** — **DEFERRED — Future Evolution (Phase 2)**
    - Fixes tool calling issues in AI requests
