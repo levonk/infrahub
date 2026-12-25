@@ -1774,6 +1774,50 @@ services:
     stage: "remote-desktop"
     service: "rustdesk-hbbr"
 
+- name: "KuKu Remote Relay"
+  container: "{{ infra_hostname_remote_kuku_relay }}"
+  machine: "dtop202311"
+  category: "infra"
+  description: "Experimental KuKu Remote private relay — relays remote desktop traffic for enrolled KuKu clients (Tailscale/LAN only)"
+  source_repo: "https://github.com/kukuvm/kuku-relay"
+  ports:
+    - host: "infra_port_remote_kuku_relay_host"
+      container: "infra_port_remote_kuku_relay_container"
+      label: "Relay (TCP/UDP)"
+  network: "infra_network_remote_kuku_network_name"
+  storage:
+    - "{{ infra_storage_remote_kuku_relay_data_volume }} (relay runtime state — /data)"
+  health_endpoint: null
+  pipeline: "none"
+  pipeline_stage: "remote-desktop"
+  alert_labels:
+    pipeline: "none"
+    stage: "remote-desktop"
+    service: "kuku-relay"
+
+- name: "MeshCentral"
+  container: "{{ infra_hostname_remote_meshcentral }}"
+  machine: "dtop202311"
+  category: "infra"
+  description: "Experimental MeshCentral server — clientless remote management web UI and endpoint agent control plane (Tailscale/LAN only)"
+  source_repo: "https://github.com/Ylianst/MeshCentral"
+  ports:
+    - host: "infra_port_remote_meshcentral_https_host"
+      container: "infra_port_remote_meshcentral_https_container"
+      label: "HTTPS/Agents (TCP)"
+  network: "infra_network_remote_meshcentral_network_name"
+  storage:
+    - "{{ infra_storage_remote_meshcentral_data_volume }} (server identity, config, device database — /opt/meshcentral/meshcentral-data)"
+    - "{{ infra_storage_remote_meshcentral_files_volume }} (uploaded/shared files — /opt/meshcentral/meshcentral-files)"
+    - "{{ infra_storage_remote_meshcentral_backups_volume }} (server backup artifacts — /opt/meshcentral/meshcentral-backups)"
+  health_endpoint: "/"
+  pipeline: "none"
+  pipeline_stage: "remote-desktop"
+  alert_labels:
+    pipeline: "none"
+    stage: "remote-desktop"
+    service: "meshcentral"
+
 - name: "Buzz Relay"
   container: "{{ infra_hostname_buzz }}"
   machine: "oci-cloud-server"

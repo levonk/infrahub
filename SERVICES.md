@@ -1,11 +1,11 @@
 # Infrahub Service Catalog (Shared Defaults)
 
-> **Auto-generated** from `infrastructure/*.yml` (shared defaults only) — last updated: 2026-12-24 21:04
+> **Auto-generated** from `infrastructure/*.yml` (shared defaults only) — last updated: 2026-12-25 11:47
 > Regenerate with: `just generate-service-catalog-shared`
 > Source: `shared/active/02-config/ansible/infrastructure/services.yml`
 > Note: This catalog shows **default ports and suggested hostnames** only. Client-specific deployment details (custom domains, deployed machines, client port overrides) are not included. See `levonk/SERVICES.md` for the deployed client catalog.
 
-**137 services** (shared defaults — no deployment info)
+**139 services** (shared defaults — no deployment info)
 
 ## Table of Contents
 
@@ -205,6 +205,7 @@ flowchart TD
 | Kavita | `localnet-media-kavita` | `infra_domain_media_kavita` (suggested) | `5060`→`5000` (Web) | traefik-windows-network | — | pipeline: `media`<br>labels: `pipeline=media, service=kavita, stage=library` | UI (Web Apps) | [Kareadita/Kavita](https://github.com/Kareadita/Kavita) |
 | kckinai Host | `kckinai` | `infra_domain_inference_host` (suggested) | — | — | — | — | Infrastructure | [tailscale.com](https://tailscale.com/) |
 | Komga | `localnet-media-komga` | `infra_domain_media_komga` (suggested) | `25600`→`25600` (Web) | traefik-windows-network | — | pipeline: `media`<br>labels: `pipeline=media, service=komga, stage=library` | UI (Web Apps) | [gotson/komga](https://github.com/gotson/komga) |
+| KuKu Remote Relay | `localnet-remote-kuku-relay` | — | `17690`→`17690` (Relay (TCP/UDP)) | remote-kuku-network | — | labels: `pipeline=none, service=kuku-relay, stage=remote-desktop` | Infrastructure | [kukuvm/kuku-relay](https://github.com/kukuvm/kuku-relay) |
 | Langfuse ClickHouse | `langfuse-clickhouse` | — | `8123` (HTTP)<br>`9000` (TCP) | langfuse-network | — | pipeline: `ai`/`observability` | Passive (Databases / Caches / Queues) | [ClickHouse/ClickHouse](https://github.com/ClickHouse/ClickHouse) |
 | Langfuse MinIO | `langfuse-minio` | — | `9190`→`9000` (S3 API)<br>`9001` (Console) | langfuse-network | — | pipeline: `ai`/`observability` | Passive (Databases / Caches / Queues) | [minio/minio](https://github.com/minio/minio) |
 | Langfuse Postgres | `langfuse-postgres` | — | `5434`→`5432` (PostgreSQL) | langfuse-network | — | pipeline: `ai`/`observability` | Passive (Databases / Caches / Queues) | [docker-library/postgres](https://github.com/docker-library/postgres) |
@@ -218,6 +219,7 @@ flowchart TD
 | Local Registry | `registry` | — | `5000`→`5000` (Registry) | traefik-network | — | — | Infrastructure | [distribution/distribution](https://github.com/distribution/distribution) |
 | Local Watch Party | `localnet-media-watch-party` | `infra_domain_media_watch_party` (suggested) | `3137`→`3001` (Web UI + Socket.IO) | traefik-network | — | health: `/api/health`<br>labels: `pipeline=none, service=watch-party, stage=standalone` | UI (Web Apps) | [smSamani/Local-Watch-Party](https://github.com/smSamani/Local-Watch-Party) |
 | Loki | `localnet-monitoring-loki` | — | `3135`→`3100` (API) | traefik-network | — | — | Passive (Databases / Caches / Queues) | [grafana/loki](https://github.com/grafana/loki) |
+| MeshCentral | `localnet-remote-meshcentral` | — | `20843`→`20843` (HTTPS/Agents (TCP)) | remote-meshcentral-network | — | health: `/`<br>labels: `pipeline=none, service=meshcentral, stage=remote-desktop` | Infrastructure | [Ylianst/MeshCentral](https://github.com/Ylianst/MeshCentral) |
 | MITM Proxy | `mitmproxy` | — | `3128`→`3128` (HTTP Proxy) | localnet-network | — | pipeline: `web`/`interception`<br>labels: `pipeline=web, service=mitm, stage=interception` | Proxy Chain (Internal) | [mitmproxy/mitmproxy](https://github.com/mitmproxy/mitmproxy) |
 | Moonlight | `—` | — | — | — | — | — | tools | [moonlight-stream/moonlight-qt](https://github.com/moonlight-stream/moonlight-qt) |
 | n8n | `localnet-n8n` | `infra_domain_ai_n8n` (suggested) | `3106`→`5678` (Web UI) | n8n-network | `localnet-n8n-data-volume` (volume) | — | UI (Web Apps) | [n8n-io/n8n](https://github.com/n8n-io/n8n) |
@@ -453,7 +455,9 @@ flowchart TD
 | Homepage | `homepage` | `infra_domain_dashboard_homepage` (suggested) | `8084`→`3000` (Web) | — | — | — | [gethomepage/homepage](https://github.com/gethomepage/homepage) |
 | Isolation VM | `isolation-vm` | — | — | — | — | — | [www.qemu.org](https://www.qemu.org/) |
 | kckinai Host | `kckinai` | `infra_domain_inference_host` (suggested) | — | — | — | — | [tailscale.com](https://tailscale.com/) |
+| KuKu Remote Relay | `localnet-remote-kuku-relay` | — | `17690`→`17690` (Relay (TCP/UDP)) | remote-kuku-network | — | labels: `pipeline=none, service=kuku-relay, stage=remote-desktop` | [kukuvm/kuku-relay](https://github.com/kukuvm/kuku-relay) |
 | Local Registry | `registry` | — | `5000`→`5000` (Registry) | traefik-network | — | — | [distribution/distribution](https://github.com/distribution/distribution) |
+| MeshCentral | `localnet-remote-meshcentral` | — | `20843`→`20843` (HTTPS/Agents (TCP)) | remote-meshcentral-network | — | health: `/`<br>labels: `pipeline=none, service=meshcentral, stage=remote-desktop` | [Ylianst/MeshCentral](https://github.com/Ylianst/MeshCentral) |
 | Nix Harmonia (cno) | `localnet-nix-harmonia-cno` | — | `4523`→`5000` (HTTP (local only)) | traefik-network | — | — | [nix-community/harmonia](https://github.com/nix-community/harmonia) |
 | Nix Harmonia (nl) | `localnet-nix-harmonia` | — | `4523`→`5000` (HTTP (local only)) | traefik-windows-network | — | — | [nix-community/harmonia](https://github.com/nix-community/harmonia) |
 | Nix ncps (cno) | `localnet-nix-ncps-cno` | `infra_domain_nix_cache_cno` (suggested) | `4524`→`8080` (HTTP (via Traefik)) | traefik-network | — | — | [kalbasit/ncps](https://github.com/kalbasit/ncps) |
