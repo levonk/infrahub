@@ -18,9 +18,17 @@ to explicitly allow only required build scripts through pnpm's current
 configuration mechanism, not to disable script protections globally.
 
 For pnpm 12.x, the legacy `package.json` `pnpm.onlyBuiltDependencies` field is
-ignored and pnpm warns that settings moved to the new settings home. The image
-build must use the currently supported `pnpm-workspace.yaml`/settings form or
-an equivalent version-correct configuration.
+ignored. The validated configuration is a `pnpm-workspace.yaml` file beside
+the console `package.json`:
+
+```yaml
+allowBuilds:
+  esbuild: true
+```
+
+With that file present, `pnpm install --frozen-lockfile` and `pnpm run build`
+succeed. The production build emits a single `dist/index.html` of about 674 KB
+(342 KB gzip).
 
 ## Docker design constraints
 
