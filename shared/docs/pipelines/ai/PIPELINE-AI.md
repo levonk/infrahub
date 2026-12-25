@@ -6,8 +6,16 @@ The pipeline spans two tiers: a **development environment** (local machine or ho
 
 ```mermaid
 flowchart LR
+    subgraph Clients["Client Devices"]
+        IPH["Orca app\n(iPhone)"]
+        AND["Orca app\n(Android)"]
+        MLP["Orca app\n(Mac laptop)"]
+    end
+
     subgraph DevEnv["Development Environment (local/homelab container)"]
         VSC["VS Code\n(local editor)"]
+        ORCASRV["Orca server\n(local Mac)\nagent multiplexer"]
+        CLIS["Agent CLIs\nclaude · codex · devin-cli\ngrok · cursor · hermes"]
         HERDR["herdr\nTerminal runtime\n(always-running)"]
         ACRYL["acryl\nPersistent dev env\n+ project context"]
         PI["Pi\nCoding harness\n+ context-mode plugin"]
@@ -15,15 +23,29 @@ flowchart LR
         OMN["Omnigent\nOrchestrator\n(server, goals/work)"]
 
         VSC -- "remote-SSH" --> HERDR
+        ORCASRV --> CLIS
+        CLIS --> PI
         HERDR --> ACRYL
         ACRYL --> PI
         ACRYL --> PAXM
         OMN -- "RPC (JSONL)" --> PI
     end
 
+    IPH <-- "paired sync\n(mobile ↔ local Mac)" --> ORCASRV
+    AND <-- "paired sync" --> ORCASRV
+    MLP <-- "paired sync" --> ORCASRV
+
     subgraph Origins["Request Origin Peers"]
         BUZZ["Buzz\n(Nostr relay)"]
         PAPER["Paperclip\n(agent orchestration)"]
+        DEVINC["Devin Cloud\n(cloud-hosted agent service)"]
+    end
+
+    subgraph PrivateNode["Private LLM Terminal Node (NVIDIA DGX Spark)"]
+        STT["STT\nspeech-to-text"]
+        DECIDE["Decision model\nlocal routing/orchestration"]
+        PLLM["Private LLM\nlocal inference"]
+        STT --> DECIDE --> PLLM
     end
 
     subgraph Remote["Remote Server (OCI cloud)"]
@@ -58,6 +80,9 @@ flowchart LR
     PAXM -. "memory sync" .-> AMEM
     BUZZ -. "events/requests" .-> LIT
     PAPER -. "agent tasks" .-> LIT
+    DEVINC -. "cloud agent sessions" .-> LIT
+    OR -. "private inference leaf\n(local, no egress)" .-> PLLM
+    ORCASRV -. "voice input" .-> STT
     LIT -- "forwards traces" -.-> LF
     LIT --> HEAD --> OR --> IP --> NET
     OR -. "free-tier leaf\nfreellmapi/* models" .-> FREE
@@ -89,6 +114,12 @@ Agent LLM requests currently egress through Iron-Proxy directly to the Internet.
 This is a topology decision, not a pipeline architecture decision. See `shared/docs/pipelines/web/complete-web-proxy-chain.md` for the web proxy chain details.
 
 ## Recent Changes
+
+**2026-12-24**: Added Orca client layer, agent CLI fanout, DGX Spark private LLM terminal node, Gemini provider, and Devin Cloud origin peer
+- **Orca client layer**: the Orca app on iPhone, Android, and Mac laptop pairs with the Orca server running on the local Mac; all clients stay in sync with each other through the server. The Orca server multiplexes work across the local agent CLIs — claude, codex, devin-cli, grok, cursor, and hermes — which in turn drive pi; pi's LLM requests flow through the LiteLLM → Headroom → OmniRoute pipeline and its traces land in Langfuse as before
+- **Private LLM terminal node**: an NVIDIA DGX Spark hosts the private terminal node running three local models — STT (speech-to-text), a Decision model (local routing/orchestration), and the private LLM itself. OmniRoute reaches the private LLM as a local provider leaf (no Internet egress); voice input from the Orca clients can enter the node at the STT stage
+- **Google Gemini** is one of the OmniRoute provider models (managed provider alongside xAI, cursor-api, openrouter, kckinai, and freellmapi)
+- **Devin Cloud** documented as a request-origin peer: cloud-hosted agent sessions whose LLM requests enter the pipeline at LiteLLM alongside Buzz and Paperclip
 
 **2026-12-16**: Verified treg is deployed and running on OCI; corrected its pipeline-integration status
 - treg is implemented by the `ai-treg` Ansible role and `deploy-treg.yml` playbook on the OCI cloud server (`cno`), not on `dtop202311`
@@ -284,6 +315,15 @@ Omnigent → Pi → LiteLLM (aigate) → Headroom → OmniRoute (airoute) → Ir
 The development environment is where coding agents run. It can be a local dev container on the developer's machine or a container on a homelab server. The key property is that agents are always running and survive laptop close/lid drop — this is the exe.dev "work continues when laptop closes" property, achieved locally via herdr.
 
 ```
+CLIENT DEVICES
+  ├─ Orca app (iPhone) ─┐
+  ├─ Orca app (Android) ─┼─ paired sync ──→ Orca server (local Mac)
+  └─ Orca app (Mac laptop)─┘         │
+                                     ├─ agent CLIs: claude, codex, devin-cli,
+                                     │   grok, cursor, hermes
+                                     │        └─ drive → pi
+                                     └─ voice input ──→ STT on DGX Spark node
+
 LOCAL MACHINE
   └─ VS Code (local editor)
        └─ remote-SSH into →
@@ -298,9 +338,16 @@ LOCAL MACHINE
               ├─ Omnigent runner (orchestrates goals/work, drives pi via RPC)
               │
               └─ → all requests route to REMOTE SERVER (OCI cloud)
+
+PRIVATE LLM TERMINAL NODE (NVIDIA DGX Spark)
+  ├─ STT (speech-to-text)
+  ├─ Decision model (local routing/orchestration)
+  └─ Private LLM (local inference — OmniRoute provider leaf, no egress)
 ```
 
 **Components:**
+
+- **Orca** — the client-facing agent multiplexer. The Orca app runs on iPhone, Android, and Mac laptop; all clients pair with the Orca server on the local Mac and stay in sync with each other through it. The server fans work out to the locally installed agent CLIs — claude, codex, devin-cli, grok, cursor, and hermes — which drive pi as the coding harness. pi's LLM requests enter the pipeline at LiteLLM and traces land in Langfuse, so mobile-originated work is observed by the same path as everything else. Voice input from the clients can be handed to the STT stage on the DGX Spark node.
 
 - **herdr** (https://github.com/herdrdev/herdr) — "the runtime your coding agents live on". A background server (one Rust binary, no Electron) that manages terminal panes for coding agents. Always running: close the lid, drop the network, or restart the machine; agents keep working and sessions come back. Reattach from any terminal or SSH. Agent-native: agents drive herdr through the CLI and socket API to spawn panes, prompt each other, and wait until another agent is genuinely blocked. Runs Claude Code, Codex, Cursor, OpenCode, Pi, and others — herdr doesn't wrap or replace them; it owns their terminals. 35.3k stars, Apache-2.0.
 
@@ -406,6 +453,8 @@ The pipeline originates from one of several **request-origin services** that orc
 - **herdr + acryl + Pi** is the primary agent execution stack in the development environment. herdr (https://github.com/herdrdev/herdr) is the always-running terminal runtime. acryl (https://github.com/acryldev/acryl) provides persistent development environment and project context. Pi (https://github.com/earendil-works/pi) is the minimal terminal coding harness — the agent that actually does the coding work (read, write, edit, bash tools). Omnigent (https://omnigent.ai/docs/deploy/overview) coexists as the orchestrator that assigns goals and tracks work, driving pi via RPC.
 - **Buzz** is a self-hostable Nostr relay workspace where humans and AI agents share rooms. It is a peer to Paperclip and Omnigent+Pi: events and requests originating from Buzz can be forwarded to the AI pipeline.
 - **Paperclip** is an agent orchestration platform (assign goals, track work/costs, agent employee management). It is a peer to Buzz and Omnigent+Pi in the request-origin layer.
+- **Orca clients** (iPhone, Android, Mac laptop apps) pair with the Orca server on the local Mac, which multiplexes work across the local agent CLIs (claude, codex, devin-cli, grok, cursor, hermes). Those CLIs drive pi, so their LLM requests enter the pipeline through the same pi → LiteLLM path — including the Langfuse observability leg. Voice input from the mobile clients can be transcribed by the STT model on the DGX Spark terminal node before reaching the agents.
+- **Devin Cloud** is the cloud-hosted Devin agent service (as distinct from devin-cli running locally under Orca). Its sessions originate in Cognition's cloud, but its LLM requests can be pointed at the pipeline entry so they are auth'd, PII-masked, compressed, routed, and traced in Langfuse like every other origin peer.
 
 Omnigent's runner drives pi via **RPC mode** (JSONL over stdin/stdout). Pi's LLM requests are routed to the pipeline entry at **LiteLLM (aigate)** via a custom "pipeline" provider in pi's `models.json` config. The pipeline entry speaks OpenAI-compatible API, so pi treats it as an OpenAI provider with a custom base URL (`http://litellm:4000/v1`). LiteLLM then handles auth, PII masking, spend tracking, and Langfuse logging before forwarding to Headroom for compression and OmniRoute for provider fanout.
 
@@ -465,8 +514,10 @@ Omnigent + Pi are NOT mid-pipeline transformation stages like Headroom or Forge 
      - `xai` — official xAI Grok API catalog, pushed only when the vault carries a non-empty `vault_xai_api_key`; direct combo default `xai/grok-4.6` (configurable via `ai_omniroute_managed_xai_model`)
      - `cursor-api` — Cursor user API key provider (`crsr_...` from cursor.com/dashboard/api), pushed only when the vault carries a non-empty `vault_cursor_api_key`; direct combo default `cursor-api/auto`
      - `openrouter` — paid OpenRouter catalog (`https://openrouter.ai/api/v1`), pushed only when the vault carries a non-empty `vault_openrouter_api_key`
-   - **Managed combos**: `kckinaicombo` (broad weighted fallback incl. UI-managed cloud plus conditional xAI/Cursor — NOT strictly free), `kckinai-abliterated` (opt-in uncensored), `free` (strict free+local: kckinai + freellmapi only), `kckinai` (local inference host: vllm primary, abliterated fallback), `grok` (direct xAI, conditional), `cursor` (direct Cursor API, conditional), `openrouter` (`openrouter/auto`, conditional)
-   - **LiteLLM model entries**: `auto` → kckinaicombo, `free` → free, `kckinai` → kckinai, `kckinai-abliterated` → kckinai-abliterated, `freellmapi` → freellmapi/auto, `grok` → grok (conditional), `cursor` → cursor (conditional), `openrouter` → openrouter (conditional)
+     - `gemini` — Google Gemini API catalog, pushed only when the vault carries a non-empty `vault_gemini_api_key`; direct combo default `gemini/auto`
+     - `dgxspark` — private LLM terminal node on the NVIDIA DGX Spark (local, no egress): STT, Decision model, and private LLM; reached as a local provider leaf like `kckinai-vllm`
+   - **Managed combos**: `kckinaicombo` (broad weighted fallback incl. UI-managed cloud plus conditional xAI/Cursor — NOT strictly free), `kckinai-abliterated` (opt-in uncensored), `free` (strict free+local: kckinai + freellmapi only), `kckinai` (local inference host: vllm primary, abliterated fallback), `grok` (direct xAI, conditional), `cursor` (direct Cursor API, conditional), `openrouter` (`openrouter/auto`, conditional), `gemini` (direct Gemini, conditional), `dgxspark` (private local inference on the DGX Spark terminal node)
+   - **LiteLLM model entries**: `auto` → kckinaicombo, `free` → free, `kckinai` → kckinai, `kckinai-abliterated` → kckinai-abliterated, `freellmapi` → freellmapi/auto, `grok` → grok (conditional), `cursor` → cursor (conditional), `openrouter` → openrouter (conditional), `gemini` → gemini (conditional), `dgxspark` → dgxspark
 
 4. **Forge (Tool Calling Reliability Layer)** — **DEFERRED — Future Evolution (Phase 2)**
    - Fixes tool calling issues in AI requests
@@ -523,6 +574,7 @@ The xAI and Cursor provider integrations are opt-in by key presence. Add these e
 ```yaml
 vault_xai_api_key: "<xai-api-key>"
 vault_cursor_api_key: "<cursor-user-api-key>"
+vault_gemini_api_key: "<google-gemini-api-key>"
 ```
 
 Use the standard interactive vault edit flow from the infrahub repo root:
