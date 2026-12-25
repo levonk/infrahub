@@ -1151,14 +1151,16 @@ services:
   source_repo: "https://github.com/samiahraf/proxy-server"
   domains:
     - "infra_domain_proxy_proxyfarm"
-    - "infra_domain_proxy_proxyfarm_api"
   ports:
-    - host: "infra_port_proxy_proxyfarm_console_host"
-      container: "infra_port_proxy_proxyfarm_console_container"
-      label: "Web"
+    - container: "infra_port_proxy_proxyfarm_console_container"
+      label: "Web (via Traefik)"
   traefik: true
   network: "traefik-windows-network"
-  notes: "Also joined to proxyfarm-network for API/scheduler/data access. Host port variable reserved but intentionally NOT published — Traefik ingress only. /api/check disabled by hardening patch."
+  probe:
+    type: "http"
+    url: "https://{{ infra_domain_proxy_proxyfarm }}/"
+    service: "proxyfarm-console"
+  notes: "Also joined to proxyfarm-network for API/scheduler/data access. Host port variable reserved in ports.yml but intentionally NOT published — Traefik ingress only, so no host key in the catalog ports entry. /api/check disabled by hardening patch."
   storage:
     - "localnet-proxyfarm-data-volume (shared SQLite + scrape cache — /app/data)"
   health_endpoint: "/"
@@ -1178,12 +1180,15 @@ services:
   domains:
     - "infra_domain_proxy_proxyfarm_api"
   ports:
-    - host: "infra_port_proxy_proxyfarm_api_host"
-      container: "infra_port_proxy_proxyfarm_api_container"
-      label: "API"
+    - container: "infra_port_proxy_proxyfarm_api_container"
+      label: "API (via Traefik)"
   traefik: true
-  network: "proxyfarm-network"
-  notes: "Also joined to traefik-windows-network for ingress. Host port variable reserved but intentionally NOT published — Traefik ingress only. /stats requires the vaulted API key."
+  network: "traefik-windows-network"
+  probe:
+    type: "http"
+    url: "https://{{ infra_domain_proxy_proxyfarm_api }}/stats"
+    service: "proxyfarm-api"
+  notes: "Also joined to proxyfarm-network for console/scheduler/data access. Host port variable reserved in ports.yml but intentionally NOT published — Traefik ingress only, so no host key in the catalog ports entry. /stats requires the vaulted API key; blackbox treats 401/403 as valid reachability."
   storage:
     - "localnet-proxyfarm-data-volume (shared SQLite + scrape cache — /app/data)"
   health_endpoint: "/stats"
@@ -1201,6 +1206,8 @@ services:
   description: "ProxyFarm scheduler — repeating scrape/validate loop (scheduler.py run, every 15 minutes); no ingress port"
   source_repo: "https://github.com/samiahraf/proxy-server"
   network: "proxyfarm-network"
+  probe:
+    skip: true  # no ingress, no listening port — health is process liveness
   notes: "No ingress, no Traefik, no host ports. Health is process liveness, not an HTTP endpoint."
   storage:
     - "localnet-proxyfarm-data-volume (shared SQLite + scrape cache — /app/data)"
