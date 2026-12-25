@@ -7,7 +7,7 @@ prd_file: "internal-docs/feature/todo/proxy-server/feat-20261224-proxy-server.md
 phase: 4
 parallel_id: 2
 branch: "feature/current/proxy-server/story-04-001-traefik-dns"
-status: "todo"
+status: "done"
 dependencies: ["02-001", "03-001"]
 parallel_safe: false
 modules: ["traefik", "cloudflare-dns", "windows"]
