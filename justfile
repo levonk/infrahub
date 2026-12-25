@@ -57,6 +57,8 @@ PB_VAL_AUTHELIA := ANSIBLE_ROOT + "/playbooks/validate-authelia.yml"
 PB_ACRM := ANSIBLE_ROOT + "/playbooks/deploy-acrm.yml"
 PB_ACRM_PLUGIN := ANSIBLE_ROOT + "/playbooks/deploy-acrm-plugin.yml"
 PB_POSTIZ := ANSIBLE_ROOT + "/playbooks/deploy-postiz.yml"
+PB_PROXYFARM := ANSIBLE_ROOT + "/playbooks/deploy-proxyfarm.yml"
+PB_VAL_PROXYFARM := ANSIBLE_ROOT + "/playbooks/validate-proxyfarm.yml"
 PB_IMAGINATION_STUDIO := ANSIBLE_ROOT + "/playbooks/deploy-imagination-studio.yml"
 PB_IMAGINATION_STUDIO_MODELS := ANSIBLE_ROOT + "/playbooks/deploy-imagination-studio-models.yml"
 PB_WHISPER := ANSIBLE_ROOT + "/playbooks/deploy-whisper-server.yml"
@@ -851,6 +853,45 @@ ansible_deploy_postiz_check_impl:
     {{_log}}
     log_start "Checking Postiz deployment on Windows Docker host (--check --diff)"
     ansible-playbook -i {{WINDOWS_INVENTORY}} {{PB_POSTIZ}} --check --diff --vault-password-file ~/.ansible/vault_password
+
+# Deploy ProxyFarm (console + API + scheduler) on Windows Docker host (nl region).
+# Deployment order is intentional: Phase 1 creates the containers before the
+# Phase 2 Traefik dynamic config makes routing live. Prerequisites:
+# vault_proxyfarm_api_key, image pushed to the LAN registry, SSH to the host.
+ansible-deploy-proxyfarm:
+    @just _devbox ansible_deploy_proxyfarm_impl
+
+[private]
+ansible_deploy_proxyfarm_impl:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{_log}}
+    log_start "Deploying ProxyFarm on Windows Docker host"
+    ansible-playbook -i {{WINDOWS_INVENTORY}} {{PB_PROXYFARM}} --vault-password-file ~/.ansible/vault_password
+
+# Dry-run ProxyFarm deployment (--check --diff; limited fidelity — role tasks are shell/command)
+ansible-deploy-proxyfarm-check:
+    @just _devbox ansible_deploy_proxyfarm_check_impl
+
+[private]
+ansible_deploy_proxyfarm_check_impl:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{_log}}
+    log_start "Checking ProxyFarm deployment on Windows Docker host (--check --diff)"
+    ansible-playbook -i {{WINDOWS_INVENTORY}} {{PB_PROXYFARM}} --check --diff --vault-password-file ~/.ansible/vault_password
+
+# Validate ProxyFarm deployment on Windows Docker host (read-only behavioral checks)
+ansible-validate-proxyfarm:
+    @just _devbox ansible_validate_proxyfarm_impl
+
+[private]
+ansible_validate_proxyfarm_impl:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{_log}}
+    log_start "Validating ProxyFarm on Windows Docker host"
+    ansible-playbook -i {{WINDOWS_INVENTORY}} {{PB_VAL_PROXYFARM}} --vault-password-file ~/.ansible/vault_password
 
 # Deploy Imagination Studio (native install) on kckinai (localnet)
 # Converges the ai-imagination-studio role: deps, checkout @ v4.5.0, dirs,

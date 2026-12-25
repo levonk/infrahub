@@ -1,0 +1,72 @@
+# syntax=docker/dockerfile:1
+
+# ProxyFarm image: pinned upstream source + reproducible React console build.
+# The archive hash is intentionally verified before extraction; any upstream or
+# GitHub archive-generation change fails the build closed.
+
+FROM node:22-bookworm-slim AS frontend
+
+ARG UPSTREAM_COMMIT=b268b7419313b83d1b26f473ab478b2e54b5b63d
+ARG UPSTREAM_SHA256=9960d9a17a667353c8b8c10c520b41f6ca953c3ded29fb9e005b51b8b6e20653
+ARG PNPM_VERSION=12.30.1
+
+WORKDIR /build
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl patch \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY pnpm-lock.yaml /build/pnpm-lock.yaml
+COPY pnpm-workspace.yaml /build/pnpm-workspace.yaml
+COPY patches/disable-api-check.patch /build/patches/disable-api-check.patch
+
+RUN curl -fsSL "https://github.com/samiahraf/proxy-server/archive/${UPSTREAM_COMMIT}.tar.gz" -o proxy-server.tar.gz \
+    && { printf '%s  %s\n' "${UPSTREAM_SHA256}" "proxy-server.tar.gz" | sha256sum -c - || { echo "upstream archive SHA256 mismatch" >&2; exit 1; }; } \
+    && mkdir /build/upstream \
+    && tar -xzf proxy-server.tar.gz -C /build/upstream --strip-components=1 \
+    && rm proxy-server.tar.gz \
+    && sed -i 's/\r$//' /build/upstream/web.py \
+    && patch -d /build/upstream -p1 < /build/patches/disable-api-check.patch \
+    && cp /build/pnpm-lock.yaml /build/upstream/console/pnpm-lock.yaml \
+    && cp /build/pnpm-workspace.yaml /build/upstream/console/pnpm-workspace.yaml \
+    && cd /build/upstream/console \
+    && corepack enable \
+    && corepack prepare "pnpm@${PNPM_VERSION}" --activate \
+    && pnpm install --frozen-lockfile \
+    && pnpm run build
+
+FROM python:3.12-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN groupadd --system proxyfarm \
+    && useradd --system --gid proxyfarm --home-dir /app --shell /usr/sbin/nologin proxyfarm \
+    && mkdir -p /app/data \
+    && chown -R proxyfarm:proxyfarm /app
+
+WORKDIR /app
+
+# Copy only the runtime entry points, checker, source lists, and built console.
+COPY --from=frontend --chown=proxyfarm:proxyfarm /build/upstream/api.py /app/api.py
+COPY --from=frontend --chown=proxyfarm:proxyfarm /build/upstream/checker.py /app/checker.py
+COPY --from=frontend --chown=proxyfarm:proxyfarm /build/upstream/console.py /app/console.py
+COPY --from=frontend --chown=proxyfarm:proxyfarm /build/upstream/scheduler.py /app/scheduler.py
+COPY --from=frontend --chown=proxyfarm:proxyfarm /build/upstream/web.py /app/web.py
+COPY --from=frontend --chown=proxyfarm:proxyfarm /build/upstream/LICENSE /app/LICENSE
+COPY --from=frontend --chown=proxyfarm:proxyfarm /build/upstream/sources_extra.txt /app/sources_extra.txt
+COPY --from=frontend --chown=proxyfarm:proxyfarm /build/upstream/sources_mix.txt /app/sources_mix.txt
+COPY --from=frontend --chown=proxyfarm:proxyfarm /build/upstream/sources_us.txt /app/sources_us.txt
+COPY --from=frontend --chown=proxyfarm:proxyfarm /build/upstream/sources_web.txt /app/sources_web.txt
+COPY --from=frontend --chown=proxyfarm:proxyfarm /build/upstream/console/dist /app/console/dist
+COPY docker/entrypoint.sh /usr/local/bin/proxyfarm-entrypoint
+
+RUN chmod 0555 /usr/local/bin/proxyfarm-entrypoint \
+    && chown -R proxyfarm:proxyfarm /app
+
+USER proxyfarm
+
+EXPOSE 8899 8901
+
+ENTRYPOINT ["/usr/local/bin/proxyfarm-entrypoint"]
+CMD ["console"]

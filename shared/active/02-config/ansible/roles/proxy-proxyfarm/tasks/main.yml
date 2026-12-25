@@ -1,0 +1,46 @@
+---
+# ProxyFarm — Deployment Tasks
+# Deploys localnet-proxyfarm-console + localnet-proxyfarm-api +
+# localnet-proxyfarm-scheduler on Windows Docker Desktop (dtop202311, nl
+# region). nl-only role — structured with a group_names dispatch
+# (ai-acrm/search-hister pattern) so a future cno path can slot in.
+#
+# Uses the ssh-tunneled Docker CLI pattern (DOCKER_HOST: ssh:// +
+# delegate_to: localhost) because community.docker modules can't run on
+# Windows (Ansible core basic.py imports grp, Unix-only).
+
+# 1. Validate required variables — empty PROXYFARM_API_KEY leaves the machine
+#    API open (upstream treats an unset key as no auth), so the vaulted key is
+#    asserted non-empty.
+- name: Validate required variables are defined
+  ansible.builtin.assert:
+    that:
+      - proxy_proxyfarm_container_name_console is defined
+      - proxy_proxyfarm_container_name_api is defined
+      - proxy_proxyfarm_container_name_scheduler is defined
+      - proxy_proxyfarm_image is defined
+      - proxy_proxyfarm_image_tag is defined
+      - proxy_proxyfarm_console_container_port is defined
+      - proxy_proxyfarm_api_container_port is defined
+      - proxy_proxyfarm_network_name is defined
+      - proxy_proxyfarm_traefik_network_name is defined
+      - proxy_proxyfarm_data_volume is defined
+      - proxy_proxyfarm_docker_host is defined
+      - proxy_proxyfarm_api_key is defined
+      - proxy_proxyfarm_api_key | length > 0
+    fail_msg: >-
+      Missing required proxy_proxyfarm variables, or vault_proxyfarm_api_key
+      is empty (an empty PROXYFARM_API_KEY leaves the machine API open).
+      Check infrastructure files (ports.yml, domains.yml, networks.yml,
+      storage.yml) and add vault_proxyfarm_api_key to the client vault via
+      the vault handoff documented in the role README.
+    success_msg: "All required proxy_proxyfarm variables are defined."
+  tags: ["always", "validate"]
+
+# 2. Dispatch to Windows deployment (nl region)
+- name: Deploy ProxyFarm on Windows Docker host
+  ansible.builtin.include_tasks: deploy-windows.yml
+  when:
+    - proxy_proxyfarm_enabled | bool
+    - "'windows_docker_hosts' in group_names"
+  tags: ["deploy"]
