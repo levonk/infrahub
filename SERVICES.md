@@ -1,11 +1,11 @@
 # Infrahub Service Catalog (Shared Defaults)
 
-> **Auto-generated** from `infrastructure/*.yml` (shared defaults only) — last updated: 2026-12-16 09:51
+> **Auto-generated** from `infrastructure/*.yml` (shared defaults only) — last updated: 2026-12-24 20:53
 > Regenerate with: `just generate-service-catalog-shared`
 > Source: `shared/active/02-config/ansible/infrastructure/services.yml`
 > Note: This catalog shows **default ports and suggested hostnames** only. Client-specific deployment details (custom domains, deployed machines, client port overrides) are not included. See `levonk/SERVICES.md` for the deployed client catalog.
 
-**134 services** (shared defaults — no deployment info)
+**137 services** (shared defaults — no deployment info)
 
 ## Table of Contents
 
@@ -251,6 +251,9 @@ flowchart TD
 | Privoxy | `privoxy` | — | `8118`→`8118` (HTTP Proxy) | localnet-network | — | pipeline: `web`/`filtering`<br>labels: `pipeline=web, service=privoxy, stage=filtering` | Proxy Chain (Internal) | [www.privoxy.org](https://www.privoxy.org/) |
 | Prometheus | `localnet-monitoring-prometheus` | — | `9090`→`9090` (Web UI) | traefik-network | — | — | Console / Dashboard | [prometheus/prometheus](https://github.com/prometheus/prometheus) |
 | Prowlarr | `localnet-media-prowlarr` | `infra_domain_media_prowlarr` (suggested) | `9696`→`9696` (Web) | traefik-windows-network | — | pipeline: `media`<br>labels: `pipeline=media, service=prowlarr, stage=indexer` | UI (Web Apps) | [Prowlarr/Prowlarr](https://github.com/Prowlarr/Prowlarr) |
+| ProxyFarm API | `localnet-proxyfarm-api` | `infra_domain_proxy_proxyfarm_api` (suggested) | `4541`→`8899` (API) | proxyfarm-network | — | health: `/stats`<br>labels: `pipeline=none, service=proxyfarm-api, stage=proxy` | Proxy Chain (Internal) | [samiahraf/proxy-server](https://github.com/samiahraf/proxy-server) |
+| ProxyFarm Console | `localnet-proxyfarm-console` | `infra_domain_proxy_proxyfarm` (suggested)<br>`infra_domain_proxy_proxyfarm_api` (suggested) | `4540`→`8901` (Web) | traefik-windows-network | — | health: `/`<br>labels: `pipeline=none, service=proxyfarm-console, stage=proxy` | Proxy Chain (Internal) | [samiahraf/proxy-server](https://github.com/samiahraf/proxy-server) |
+| ProxyFarm Scheduler | `localnet-proxyfarm-scheduler` | — | — | proxyfarm-network | — | labels: `pipeline=none, service=proxyfarm-scheduler, stage=proxy` | Passive (Databases / Caches / Queues) | [samiahraf/proxy-server](https://github.com/samiahraf/proxy-server) |
 | Pushgateway | `localnet-monitoring-pushgateway` | — | `9191`→`9091` (Push ingest / Metrics) | traefik-network | — | health: `/-/healthy`<br>pipeline: `infra`/`monitoring`<br>labels: `pipeline=infra, service=pushgateway, stage=monitoring` | Passive (Databases / Caches / Queues) | [prometheus/pushgateway](https://github.com/prometheus/pushgateway) |
 | qBittorrent | `localnet-media-qbittorrent` | `infra_domain_media_qbittorrent` (suggested) | `8080` (Web UI (via nordvpn)) | container:nordvpn | — | pipeline: `media`<br>labels: `pipeline=media, service=qbittorrent, stage=download` | UI (Web Apps) | [qbittorrent/qBittorrent](https://github.com/qbittorrent/qBittorrent) |
 | QM Core | `qm-levonk-core` | — | `3104`→`8080` (Core API) | — | — | — | API (HTTP Services) | [yc-software/qm](https://github.com/yc-software/qm) |
@@ -378,6 +381,7 @@ flowchart TD
 | Postiz Temporal | `localnet-postiz-temporal` | — | — | postiz-temporal-network | — | — | [temporalio/temporal](https://github.com/temporalio/temporal) |
 | Postiz Temporal Elasticsearch | `localnet-postiz-temporal-elasticsearch` | — | — | postiz-temporal-network | — | — | [elastic/elasticsearch](https://github.com/elastic/elasticsearch) |
 | Postiz Temporal Postgres | `localnet-postiz-temporal-postgres` | — | `5442`→`5432` (PostgreSQL) | postiz-temporal-network | `localnet-postiz-temporal-postgres-data-volume` (volume) | — | [postgres/postgres](https://github.com/postgres/postgres) |
+| ProxyFarm Scheduler | `localnet-proxyfarm-scheduler` | — | — | proxyfarm-network | — | labels: `pipeline=none, service=proxyfarm-scheduler, stage=proxy` | [samiahraf/proxy-server](https://github.com/samiahraf/proxy-server) |
 | Pushgateway | `localnet-monitoring-pushgateway` | — | `9191`→`9091` (Push ingest / Metrics) | traefik-network | — | health: `/-/healthy`<br>pipeline: `infra`/`monitoring`<br>labels: `pipeline=infra, service=pushgateway, stage=monitoring` | [prometheus/pushgateway](https://github.com/prometheus/pushgateway) |
 | QM Postgres | `qm-levonk-pg` | — | `5437`→`5432` (PostgreSQL) | qm-levonk | `localnet-qm-postgres-data-volume` (volume) | — | [docker-library/postgres](https://github.com/docker-library/postgres) |
 | Recyclarr | `localnet-media-recyclarr` | — | — | traefik-windows-network | — | pipeline: `media`<br>labels: `pipeline=media, service=recyclarr, stage=support` | [recyclarr/recyclarr](https://github.com/recyclarr/recyclarr) |
@@ -399,6 +403,8 @@ flowchart TD
 | Nix ncro (nl) | `localnet-nix-ncro` | — | `4525`→`8081` (HTTP (internal, behind ncps)) | traefik-windows-network | — | — | [manic-systems/ncro](https://github.com/manic-systems/ncro) |
 | Privacy Orchestrator | `privacy-orchestrator` | — | `8082`→`8082` (API) | proxy-chain-network | — | health: `/health`<br>pipeline: `ai`/`privacy`<br>labels: `pipeline=ai, service=privacy-orchestrator, stage=privacy` | [levonk/ai-dashboard](https://github.com/levonk/ai-dashboard) |
 | Privoxy | `privoxy` | — | `8118`→`8118` (HTTP Proxy) | localnet-network | — | pipeline: `web`/`filtering`<br>labels: `pipeline=web, service=privoxy, stage=filtering` | [www.privoxy.org](https://www.privoxy.org/) |
+| ProxyFarm API | `localnet-proxyfarm-api` | `infra_domain_proxy_proxyfarm_api` (suggested) | `4541`→`8899` (API) | proxyfarm-network | — | health: `/stats`<br>labels: `pipeline=none, service=proxyfarm-api, stage=proxy` | [samiahraf/proxy-server](https://github.com/samiahraf/proxy-server) |
+| ProxyFarm Console | `localnet-proxyfarm-console` | `infra_domain_proxy_proxyfarm` (suggested)<br>`infra_domain_proxy_proxyfarm_api` (suggested) | `4540`→`8901` (Web) | traefik-windows-network | — | health: `/`<br>labels: `pipeline=none, service=proxyfarm-console, stage=proxy` | [samiahraf/proxy-server](https://github.com/samiahraf/proxy-server) |
 | Varnish Cache | `varnish` | — | `6081`→`6081` (HTTP) | localnet-network | — | pipeline: `web`/`cache`<br>labels: `pipeline=web, service=varnish, stage=cache` | [varnishcache/varnish-cache](https://github.com/varnishcache/varnish-cache) |
 
 ### 🔒 VPN / Mesh Networking

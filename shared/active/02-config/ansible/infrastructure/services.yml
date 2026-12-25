@@ -1134,6 +1134,82 @@ services:
   storage:
     - "localnet-postiz-temporal-es-data-volume (indices — /usr/share/elasticsearch/data)"
 
+# ---------------------------------------------------------------------------
+# ProxyFarm (free-proxy collector/validator — nl region, dtop202311)
+# Locally-built hardened image from pinned upstream samiahraf/proxy-server.
+# Three containers share one data volume on proxyfarm-network. No host ports
+# are published — Traefik reaches console/API over traefik-windows-network.
+# proxyfarm.nl (console) is Authelia-gated; proxyfarm-api.nl uses the vaulted
+# upstream application key (no SSO). The scheduler has no ingress.
+# ---------------------------------------------------------------------------
+
+- name: "ProxyFarm Console"
+  container: "{{ infra_hostname_proxyfarm_console }}"
+  machine: "dtop202311"
+  category: "proxy"
+  description: "ProxyFarm operator console — browse/validate free-proxy pool, trigger rescrape/recheck jobs (React UI + backend)"
+  source_repo: "https://github.com/samiahraf/proxy-server"
+  domains:
+    - "infra_domain_proxy_proxyfarm"
+    - "infra_domain_proxy_proxyfarm_api"
+  ports:
+    - host: "infra_port_proxy_proxyfarm_console_host"
+      container: "infra_port_proxy_proxyfarm_console_container"
+      label: "Web"
+  traefik: true
+  network: "traefik-windows-network"
+  notes: "Also joined to proxyfarm-network for API/scheduler/data access. Host port variable reserved but intentionally NOT published — Traefik ingress only. /api/check disabled by hardening patch."
+  storage:
+    - "localnet-proxyfarm-data-volume (shared SQLite + scrape cache — /app/data)"
+  health_endpoint: "/"
+  metrics_path: null
+  pipeline: "none"
+  alert_labels:
+    pipeline: "none"
+    stage: "proxy"
+    service: "proxyfarm-console"
+
+- name: "ProxyFarm API"
+  container: "{{ infra_hostname_proxyfarm_api }}"
+  machine: "dtop202311"
+  category: "proxy"
+  description: "ProxyFarm machine REST API — /grab /proxies /stats for validated free proxies (upstream key auth, no SSO)"
+  source_repo: "https://github.com/samiahraf/proxy-server"
+  domains:
+    - "infra_domain_proxy_proxyfarm_api"
+  ports:
+    - host: "infra_port_proxy_proxyfarm_api_host"
+      container: "infra_port_proxy_proxyfarm_api_container"
+      label: "API"
+  traefik: true
+  network: "proxyfarm-network"
+  notes: "Also joined to traefik-windows-network for ingress. Host port variable reserved but intentionally NOT published — Traefik ingress only. /stats requires the vaulted API key."
+  storage:
+    - "localnet-proxyfarm-data-volume (shared SQLite + scrape cache — /app/data)"
+  health_endpoint: "/stats"
+  metrics_path: null
+  pipeline: "none"
+  alert_labels:
+    pipeline: "none"
+    stage: "proxy"
+    service: "proxyfarm-api"
+
+- name: "ProxyFarm Scheduler"
+  container: "{{ infra_hostname_proxyfarm_scheduler }}"
+  machine: "dtop202311"
+  category: "passive"
+  description: "ProxyFarm scheduler — repeating scrape/validate loop (scheduler.py run, every 15 minutes); no ingress port"
+  source_repo: "https://github.com/samiahraf/proxy-server"
+  network: "proxyfarm-network"
+  notes: "No ingress, no Traefik, no host ports. Health is process liveness, not an HTTP endpoint."
+  storage:
+    - "localnet-proxyfarm-data-volume (shared SQLite + scrape cache — /app/data)"
+  pipeline: "none"
+  alert_labels:
+    pipeline: "none"
+    stage: "proxy"
+    service: "proxyfarm-scheduler"
+
 # ===========================================================================
 # Dashboards / Start Pages
 # ===========================================================================
