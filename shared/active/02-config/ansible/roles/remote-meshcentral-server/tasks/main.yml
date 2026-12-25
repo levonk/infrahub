@@ -1,0 +1,286 @@
+---
+# MeshCentral server deployment (experimental, Tailscale/LAN-only).
+# Target: Windows Docker Desktop (dtop202311).
+#
+# Pattern: community.docker modules execute on the Ansible controller
+# (delegate_to: localhost) and reach the Windows Docker daemon over SSH
+# (docker_host + use_ssh_client). The docker CLI is used ONLY for short-lived
+# run-to-completion initialization/verification containers and docker exec/cp
+# operations that community.docker cannot express; it never manages the
+# persistent server container lifecycle.
+#
+# Configuration approach: config.json SEEDING (not DYNAMIC_CONFIG).
+# Why: with the image default DYNAMIC_CONFIG=false the entrypoint leaves a
+# pre-existing config.json untouched, so Ansible fully owns the declarative
+# configuration. Dynamic config would regenerate managed keys on every boot
+# and requires careful env ownership; seeding is simpler, keeps secrets out of
+# container env entirely, and makes the rendered config reviewable. The image
+# default settings.port is 443 — seeding is mandatory or the container never
+# listens on the allocated port.
+
+# ============================================================================
+# Validation
+# ============================================================================
+- name: Validate required MeshCentral variables
+  ansible.builtin.assert:
+    that:
+      - remote_meshcentral_container_name is defined
+      - remote_meshcentral_container_name | length > 0
+      - remote_meshcentral_image is defined
+      - remote_meshcentral_image_tag is defined
+      - remote_meshcentral_image_tag != "latest"
+      - remote_meshcentral_network_name is defined
+      - remote_meshcentral_https_port_host is defined
+      - remote_meshcentral_https_port_container is defined
+      - remote_meshcentral_data_volume is defined
+      - remote_meshcentral_files_volume is defined
+      - remote_meshcentral_backups_volume is defined
+      - remote_meshcentral_docker_host is defined
+    fail_msg: >-
+      Missing required MeshCentral infrastructure variables. Load
+      infrastructure storage/ports/networks/domains/timing/values files first.
+    success_msg: "MeshCentral variables are defined."
+  tags: ["always", "validate"]
+
+- name: Validate vault admin credential presence when admin creation is enabled
+  ansible.builtin.assert:
+    that:
+      - remote_meshcentral_admin_username | length > 0
+      - remote_meshcentral_admin_password | length > 0
+    fail_msg: >-
+      vault_meshcentral_admin_username / vault_meshcentral_admin_password are
+      not set. Complete the vault handoff in the role README before deploying,
+      or skip admin creation with --tags '!meshcentral-admin'.
+    success_msg: "MeshCentral vault admin credentials are present."
+  when: remote_meshcentral_admin_create | bool
+  no_log: true
+  tags: ["always", "validate"]
+
+# ============================================================================
+# Network + volumes + image (community.docker over SSH-tunneled endpoint)
+# ============================================================================
+- name: Ensure MeshCentral Docker network exists
+  community.docker.docker_network:
+    name: "{{ remote_meshcentral_network_name }}"
+    state: present
+    docker_host: "{{ remote_meshcentral_docker_host }}"
+    use_ssh_client: true
+  delegate_to: localhost
+  tags: ["deploy", "network"]
+
+- name: Ensure MeshCentral Docker volumes exist
+  community.docker.docker_volume:
+    name: "{{ item }}"
+    state: present
+    docker_host: "{{ remote_meshcentral_docker_host }}"
+    use_ssh_client: true
+  delegate_to: localhost
+  loop:
+    - "{{ remote_meshcentral_data_volume }}"
+    - "{{ remote_meshcentral_files_volume }}"
+    - "{{ remote_meshcentral_backups_volume }}"
+  tags: ["deploy", "volume"]
+
+- name: Pull pinned MeshCentral image
+  community.docker.docker_image:
+    name: "{{ remote_meshcentral_image }}"
+    tag: "{{ remote_meshcentral_image_tag }}"
+    source: pull
+    docker_host: "{{ remote_meshcentral_docker_host }}"
+    use_ssh_client: true
+  delegate_to: localhost
+  tags: ["deploy", "pull"]
+
+# ============================================================================
+# Seed config.json into the data volume (Ansible owns this file declaratively)
+# ============================================================================
+- name: Ensure controller temp directory for MeshCentral config exists
+  ansible.builtin.file:
+    path: "{{ remote_meshcentral_controller_tmp }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  run_once: true
+  tags: ["deploy", "config"]
+
+- name: Render MeshCentral config.json locally
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: "{{ remote_meshcentral_controller_tmp }}/config.json"
+    mode: "0600"
+  delegate_to: localhost
+  run_once: true
+  register: remote_meshcentral_config_render
+  tags: ["deploy", "config"]
+
+- name: Pull seed helper image
+  community.docker.docker_image:
+    name: "{{ remote_meshcentral_seed_image.split(':')[0] }}"
+    tag: "{{ remote_meshcentral_seed_image.split(':')[1] }}"
+    source: pull
+    docker_host: "{{ remote_meshcentral_docker_host }}"
+    use_ssh_client: true
+  delegate_to: localhost
+  tags: ["deploy", "config"]
+
+- name: Create ephemeral seed container on the data volume
+  community.docker.docker_container:
+    name: "{{ remote_meshcentral_container_name }}-config-seed"
+    image: "{{ remote_meshcentral_seed_image }}"
+    state: started
+    command: ["sleep", "infinity"]
+    volumes:
+      - "{{ remote_meshcentral_data_volume }}:{{ remote_meshcentral_data_container_dir }}:rw"
+    docker_host: "{{ remote_meshcentral_docker_host }}"
+    use_ssh_client: true
+  delegate_to: localhost
+  tags: ["deploy", "config"]
+
+- name: Copy rendered config.json into the data volume
+  community.docker.docker_container_copy_into:
+    container: "{{ remote_meshcentral_container_name }}-config-seed"
+    path: "{{ remote_meshcentral_controller_tmp }}/config.json"
+    container_path: "{{ remote_meshcentral_data_container_dir }}/config.json"
+    mode: "0644"
+    mode_parse: modern
+    docker_host: "{{ remote_meshcentral_docker_host }}"
+    use_ssh_client: true
+  delegate_to: localhost
+  tags: ["deploy", "config"]
+
+- name: Remove ephemeral seed container
+  community.docker.docker_container:
+    name: "{{ remote_meshcentral_container_name }}-config-seed"
+    state: absent
+    docker_host: "{{ remote_meshcentral_docker_host }}"
+    use_ssh_client: true
+  delegate_to: localhost
+  tags: ["deploy", "config"]
+
+# ============================================================================
+# Server container
+# ============================================================================
+- name: Deploy MeshCentral server container
+  community.docker.docker_container:
+    name: "{{ remote_meshcentral_container_name }}"
+    image: "{{ remote_meshcentral_image }}:{{ remote_meshcentral_image_tag }}"
+    state: started
+    restart_policy: unless-stopped
+    networks:
+      - name: "{{ remote_meshcentral_network_name }}"
+    published_ports:
+      - "{{ remote_meshcentral_https_port_host }}:{{ remote_meshcentral_https_port_container }}/tcp"
+    volumes:
+      - "{{ remote_meshcentral_data_volume }}:{{ remote_meshcentral_data_container_dir }}:rw"
+      - "{{ remote_meshcentral_files_volume }}:{{ remote_meshcentral_files_container_dir }}:rw"
+      - "{{ remote_meshcentral_backups_volume }}:{{ remote_meshcentral_backups_container_dir }}:rw"
+    env:
+      TZ: "{{ remote_meshcentral_timezone }}"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "wget --no-check-certificate -qO /dev/null https://localhost:{{ remote_meshcentral_https_port_container }}/ || exit 1"
+      interval: "30s"
+      timeout: "10s"
+      retries: 5
+      start_period: "40s"
+    log_driver: json-file
+    log_options:
+      max-size: "{{ remote_meshcentral_log_max_size }}"
+      max-file: "{{ remote_meshcentral_log_max_file }}"
+    security_opts:
+      - no-new-privileges:true
+    docker_host: "{{ remote_meshcentral_docker_host }}"
+    use_ssh_client: true
+  delegate_to: localhost
+  register: remote_meshcentral_server_deploy
+  notify: restart meshcentral server
+  tags: ["deploy", "container"]
+
+- name: Flush config-change restart before health wait
+  ansible.builtin.meta: flush_handlers
+  tags: ["deploy", "container"]
+
+- name: Wait for MeshCentral container health
+  ansible.builtin.command:
+    argv:
+      - docker
+      - inspect
+      - "--format"
+      - "{% raw %}{{.State.Health.Status}}{% endraw %}"
+      - "{{ remote_meshcentral_container_name }}"
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  delegate_to: localhost
+  register: remote_meshcentral_health
+  until: remote_meshcentral_health.stdout == "healthy"
+  retries: "{{ remote_meshcentral_health_retries | int }}"
+  delay: "{{ remote_meshcentral_health_delay | int }}"
+  changed_when: false
+  tags: ["deploy", "verify"]
+
+# ============================================================================
+# First-admin creation — idempotent, offline-operation safe.
+# Upstream facts (verified against meshcentral.js master, 2026-12):
+#   - meshcentral_* environment variables are parsed by MeshCentral itself as
+#     CLI arguments (ENVVAR_PREFIX "meshcentral_"), so the stock image
+#     entrypoint performs --createaccount/--adminaccount and exits.
+#   - "--createaccount" prints "User already exists." and exits when the user
+#     record is present — naturally idempotent.
+#   - These commands are offline operations: they write to the embedded NeDB
+#     database directly and are only safe while the server is STOPPED.
+#   - The password travels only inside the short-lived init container's env,
+#     never on the persistent server container (never inspectable long-term),
+#     never in logs (no_log), never on disk.
+# ============================================================================
+- name: Probe for existing MeshCentral admin user record in NeDB
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - "--rm"
+      - "-v"
+      - "{{ remote_meshcentral_data_volume }}:/mcdata:ro"
+      - "{{ remote_meshcentral_seed_image }}"
+      - grep
+      - "-qF"
+      - "\"user//{{ remote_meshcentral_admin_username | lower }}\""
+      - "/mcdata/{{ remote_meshcentral_nedb_file }}"
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  delegate_to: localhost
+  register: remote_meshcentral_user_probe
+  changed_when: false
+  failed_when: remote_meshcentral_user_probe.rc not in [0, 1]
+  no_log: true
+  when: remote_meshcentral_admin_create | bool
+  tags: ["deploy", "meshcentral-admin"]
+
+- name: Create first admin account when missing
+  ansible.builtin.include_tasks: create-admin.yml
+  when:
+    - remote_meshcentral_admin_create | bool
+    - remote_meshcentral_user_probe is defined
+    - remote_meshcentral_user_probe.rc == 1
+  tags: ["deploy", "meshcentral-admin"]
+
+- name: Note when admin account already exists
+  ansible.builtin.debug:
+    msg: >-
+      MeshCentral admin user record already present in meshcentral-data;
+      skipping offline account creation (server was not stopped).
+  when:
+    - remote_meshcentral_admin_create | bool
+    - remote_meshcentral_user_probe is defined
+    - remote_meshcentral_user_probe.rc == 0
+  tags: ["deploy", "meshcentral-admin"]
+
+# ============================================================================
+# Backup verification — proves archives are non-empty and zip-intact.
+# ============================================================================
+- name: Verify MeshCentral backup archives
+  ansible.builtin.include_tasks: backup-verify.yml
+  when: remote_meshcentral_backup_verify_enabled | bool
+  tags: ["deploy", "backup-verify"]

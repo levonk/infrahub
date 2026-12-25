@@ -1,0 +1,16 @@
+---
+# Restart uses the docker CLI deliberately: community.docker.docker_container
+# would re-evaluate the full desired configuration from a partial parameter
+# set and could recreate the container incorrectly. `docker restart` only
+# restarts the existing container in place.
+- name: restart meshcentral server
+  ansible.builtin.command:
+    argv:
+      - docker
+      - restart
+      - "{{ remote_meshcentral_container_name }}"
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  delegate_to: localhost
+  listen: restart meshcentral server
