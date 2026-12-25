@@ -55,6 +55,12 @@ flowchart LR
         DORY -. "candidate weights for\ndecision model / private LLM" .-> DECIDE
     end
 
+    subgraph FutureInfra["Future Inference Hardware"]
+        MACST["Mac Studio\nhigh-bandwidth unified memory\n(DEFER — not purchased)\ndecode node for P/D split"]
+    end
+
+    VRTR -. "decode workers\n(P/D disaggregation)" .-> MACST
+
     subgraph Remote["Remote Server (OCI cloud)"]
         subgraph Memory["Agent Memory"]
             AMEM["agentmemory\nServer-side persistent memory\n(MCP, iii-engine, SQLite)"]
@@ -116,6 +122,7 @@ flowchart LR
         PRIV["Privacy Orchestrator\nStandalone PII service\n(Phase 5)"]
         TREGPHASE["Iron-Proxy-gated treg integration\n(Phase 6 remainder — tool call\nkey management)"]
         VRTRDEF["vLLM Router + 2nd inference host\n(Mac Studio decode node,\nP/D disaggregation — DEFER)"]
+        MACSTDEF["Mac Studio inference machine\n(DEFER — hardware not yet purchased;\nhigh-memory-bandwidth decode node,\n10GbE+ LAN link preferred)"]
     end
 ```
 
@@ -129,6 +136,9 @@ Agent LLM requests currently egress through Iron-Proxy directly to the Internet.
 This is a topology decision, not a pipeline architecture decision. See `shared/docs/pipelines/web/complete-web-proxy-chain.md` for the web proxy chain details.
 
 ## Recent Changes
+
+**2026-12-25**: Added the Mac Studio as a DEFER future-inference-hardware node
+- Diagrammed as its own "Future Inference Hardware" node (not purchased): high-memory-bandwidth decode node for the eventual prefill/decode split, fed by the deferred vLLM Router. Includes the networking caveat: P/D KV transfer rides NIXL/Mooncake-class connectors over the LAN, so both nodes should share a wired 10GbE+ segment — Wi-Fi or gigabit weakens the disaggregation story
 
 **2026-12-25**: Added vLLM Router as a DEFER leaf-local layer keyed to a future second inference host
 - vLLM Router (https://github.com/vllm-project/router) evaluated: cache-aware load balancing, prefill/decode disaggregation, admission control — but useless on a single-worker leaf and overlapping with OmniRoute. Status: **DEFER**, diagrammed as a leaf-local node under OmniRoute (never a serial pipeline stage)
@@ -722,7 +732,7 @@ vLLM Router (https://github.com/vllm-project/router) is a high-performance reque
 
 **Revisit triggers** (any one suffices):
 
-1. **The eventual Mac Studio inference machine** — the strongest trigger. P/D disaggregation becomes architecturally natural across the two nodes: prefill is compute-bound and belongs on kckinai (GB10 Blackwell tensor cores, NVFP4), decode is memory-bandwidth-bound and belongs on the Mac Studio (high unified-memory bandwidth, large KV capacity). The router's `--vllm-pd-disaggregation` mode with consistent-hash prefill/decode policies is designed for exactly this split
+1. **The eventual Mac Studio inference machine** (DEFER — not yet purchased) — the strongest trigger. P/D disaggregation becomes architecturally natural across the two nodes: prefill is compute-bound and belongs on kckinai (GB10 Blackwell tensor cores, NVFP4), decode is memory-bandwidth-bound and belongs on the Mac Studio (high unified-memory bandwidth, large KV capacity). The router's `--vllm-pd-disaggregation` mode with consistent-hash prefill/decode policies is designed for exactly this split. **Networking prerequisite**: KV transfer rides NIXL/Mooncake-class connectors over the LAN — both nodes should share a wired 10GbE+ segment; Wi-Fi or gigabit weakens the disaggregation story
 2. A second DGX Spark or any additional vLLM worker host joins the tailnet — even without disaggregation, cache-aware balancing across 2+ replicas improves prefix-cache hit rates
 3. Multi-replica data parallelism on a larger node (`--intra-node-data-parallel-size` DP-aware routing)
 
