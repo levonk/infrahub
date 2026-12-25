@@ -7,7 +7,7 @@ prd_file: "internal-docs/feature/todo/proxy-server/feat-20261224-proxy-server.md
 phase: 1
 parallel_id: 1
 branch: "feature/current/proxy-server/story-01-001-image-packaging"
-status: "todo"
+status: "done"
 dependencies: []
 parallel_safe: true
 modules: ["container", "dockerfile", "pnpm", "security-hardening"]

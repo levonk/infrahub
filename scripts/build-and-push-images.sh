@@ -77,6 +77,7 @@ IMAGES=(
   "localnet-proxy-tor|docker/Dockerfile.tor|proxy/tor|"
   "localnet-proxy-gost|docker/Dockerfile.gost|proxy/gost|"
   "localnet-proxy-9router|Dockerfile|proxy/9router|"
+  "localnet-proxy-proxyfarm|docker/Dockerfile.proxyfarm|proxy/proxyfarm|linux/amd64"
   "localnet-base-alpine|Dockerfile.base-alpine|base/base-alpine|"
   "localnet-base-debian|Dockerfile.base-debian|base/base-debian|"
   "localnet-volume-init|Dockerfile.volume-init|base/volume-init|"

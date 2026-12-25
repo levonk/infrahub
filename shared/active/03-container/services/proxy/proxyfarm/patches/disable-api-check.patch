@@ -1,0 +1,22 @@
+--- a/web.py
++++ b/web.py
+@@ -1094,14 +1094,7 @@
+     def _check(self, q):
+-        target = q.get("target", [""])[0].strip()
+-        parts = target.split(":")
+-        if len(parts) < 2 or not parts[1].strip().isdigit():
+-            self._send(400, "target must be ip:port[:protocol]")
+-            return
+-        proto = parts[2].strip().lower() if len(parts) > 2 and parts[2].strip() else "auto"
+-        row = (parts[0].strip(), int(parts[1]), proto)
+-        alive = verify_now([row], workers=4, tmp_name="_check.txt")
+-        if alive:
+-            self._json({"alive": True, **alive[0]})
+-        else:
+-            self._json({"alive": False, "ip": row[0], "port": row[1], "protocol": proto})
++        # Local hardening: this endpoint accepts arbitrary host:port targets and
++        # can be used as an internal-network scanning oracle. Keep the route
++        # present for API compatibility, but disable active probing.
++        self._send(403, "/api/check is disabled in this deployment")
++        return
+ 
