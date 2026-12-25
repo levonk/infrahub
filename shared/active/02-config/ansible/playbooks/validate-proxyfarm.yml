@@ -1,0 +1,313 @@
+---
+# Validate ProxyFarm deployment on Windows Docker Desktop (nl region)
+# Location: shared/active/02-config/ansible/playbooks/validate-proxyfarm.yml
+#
+# Read-only post-deployment checks. The playbook never uses or prints the
+# machine API key: unauthenticated responses are the expected security signal.
+# Behavioral HTTP expectations are deliberate: this playbook matches the blackbox probe expectations
+# in infrastructure/services.yml — the console is healthy when
+# Traefik/Authelia answers 401/302, and the API is healthy when /stats without
+# a key answers 401/403.
+#
+# Checks:
+#   1. console/api/scheduler containers exist, are running and healthy, and
+#      have bounded restart counts
+#   2. no direct host-port bindings exist
+#   3. all containers share proxyfarm-network and /app/data; console/API also
+#      join traefik-windows-network while the scheduler does not
+#   4. the console is reachable through Traefik and is Authelia-gated
+#   5. the machine API is reachable through Traefik and key-gated without a key
+#   6. the hardened /api/check endpoint returns 403 inside the console backend
+#   7. recent logs do not show repeated crash/error signatures (the log scan
+#      reports counts only and does not print secrets)
+#
+# Usage:
+#   ansible-playbook -i levonk/active/02-config/ansible/inventories/windows-docker.yml \
+#     shared/active/02-config/ansible/playbooks/validate-proxyfarm.yml \
+#     --vault-password-file ~/.ansible/vault_password
+
+- name: "Validate ProxyFarm on Windows Docker Desktop"
+  hosts: windows_docker_hosts
+  gather_facts: true
+  become: false
+  vars:
+    validation_results: {}
+    proxyfarm_validation_max_restart_count: "3"
+    proxyfarm_validation_max_repeated_errors: "5"
+
+  pre_tasks:
+    - name: "Load shared infrastructure variables"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+        - networks.yml
+        - domains.yml
+        - storage.yml
+        - timing.yml
+        - values.yml
+      tags: ["always"]
+
+    - name: "Load client infrastructure overrides"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+        - networks.yml
+        - domains.yml
+        - storage.yml
+      tags: ["always"]
+
+    - name: "Load proxy-proxyfarm role defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../roles/proxy-proxyfarm/defaults/main.yml"
+      tags: ["always"]
+
+    - name: "Initialize validation results"
+      ansible.builtin.set_fact:
+        validation_results:
+          containers_present: false
+          containers_running: false
+          containers_healthy: false
+          restart_counts_bounded: false
+          no_host_port_bindings: false
+          network_membership_correct: false
+          scheduler_not_on_traefik: false
+          shared_volume_attached: false
+          console_traefik_gated: false
+          api_stats_key_gated: false
+          api_check_disabled: false
+          dns_resolves: false
+          logs_clean: false
+      tags: ["always"]
+
+  tasks:
+    # Docker inspection is read-only and uses the established ssh-tunneled
+    # Docker CLI pattern because community.docker cannot execute on Windows.
+    - name: "Inspect ProxyFarm containers"
+      ansible.builtin.command: >-
+        docker inspect
+        {{ proxy_proxyfarm_container_name_console }}
+        {{ proxy_proxyfarm_container_name_api }}
+        {{ proxy_proxyfarm_container_name_scheduler }}
+      environment:
+        DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+      delegate_to: localhost
+      register: proxyfarm_inspect
+      failed_when: false
+      changed_when: false
+      tags: ["validate", "proxyfarm"]
+
+    - name: "Parse container inspection"
+      ansible.builtin.set_fact:
+        proxyfarm_containers: "{{ proxyfarm_inspect.stdout | from_json }}"
+      when: proxyfarm_inspect.rc == 0
+      tags: ["validate", "proxyfarm"]
+
+    - name: "Index inspected containers by role"
+      ansible.builtin.set_fact:
+        proxyfarm_console_inspect: "{{ proxyfarm_containers | selectattr('Name', 'eq', '/' ~ proxy_proxyfarm_container_name_console) | list | first | default({}) }}"
+        proxyfarm_api_inspect: "{{ proxyfarm_containers | selectattr('Name', 'eq', '/' ~ proxy_proxyfarm_container_name_api) | list | first | default({}) }}"
+        proxyfarm_scheduler_inspect: "{{ proxyfarm_containers | selectattr('Name', 'eq', '/' ~ proxy_proxyfarm_container_name_scheduler) | list | first | default({}) }}"
+      when: proxyfarm_containers is defined
+      tags: ["validate", "proxyfarm"]
+
+    - name: "Record container presence"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'containers_present': (proxyfarm_containers | length) == 3}) }}"
+      when: proxyfarm_containers is defined
+      tags: ["validate", "proxyfarm"]
+
+    - name: "Record running state"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'containers_running': (proxyfarm_containers | selectattr('State.Status', 'eq', 'running') | list | length) == 3}) }}"
+      when: proxyfarm_containers is defined
+      tags: ["validate", "proxyfarm"]
+
+    - name: "Record health state"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'containers_healthy': (proxyfarm_containers | selectattr('State.Health.Status', 'eq', 'healthy') | list | length) == 3}) }}"
+      when: proxyfarm_containers is defined
+      tags: ["validate", "proxyfarm"]
+
+    - name: "Record bounded restart counts"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'restart_counts_bounded': (proxyfarm_containers | selectattr('RestartCount', 'le', proxyfarm_validation_max_restart_count | int) | list | length) == 3}) }}"
+      when: proxyfarm_containers is defined
+      tags: ["validate", "proxyfarm"]
+
+    # Dockerfile EXPOSE entries may appear in NetworkSettings.Ports with null
+    # values; those are metadata, not host bindings. Only non-null values fail.
+    - name: "Record absence of direct host-port bindings"
+      ansible.builtin.set_fact:
+        validation_results: >-
+          {{ validation_results | combine({'no_host_port_bindings':
+          (((proxyfarm_console_inspect.HostConfig.PortBindings | default({}, true)) | length == 0) and
+           ((proxyfarm_api_inspect.HostConfig.PortBindings | default({}, true)) | length == 0) and
+           ((proxyfarm_scheduler_inspect.HostConfig.PortBindings | default({}, true)) | length == 0) and
+           ((proxyfarm_console_inspect.NetworkSettings.Ports | default({}, true) | dict2items | selectattr('value') | list | length) == 0) and
+           ((proxyfarm_api_inspect.NetworkSettings.Ports | default({}, true) | dict2items | selectattr('value') | list | length) == 0) and
+           ((proxyfarm_scheduler_inspect.NetworkSettings.Ports | default({}, true) | dict2items | selectattr('value') | list | length) == 0))}) }}
+      when: proxyfarm_containers is defined
+      tags: ["validate", "proxyfarm"]
+
+    - name: "Record dedicated and Traefik network membership"
+      ansible.builtin.set_fact:
+        validation_results: >-
+          {{ validation_results | combine({'network_membership_correct':
+          ((proxy_proxyfarm_network_name in proxyfarm_console_inspect.NetworkSettings.Networks.keys()) and
+           (proxy_proxyfarm_network_name in proxyfarm_api_inspect.NetworkSettings.Networks.keys()) and
+           (proxy_proxyfarm_network_name in proxyfarm_scheduler_inspect.NetworkSettings.Networks.keys()) and
+           (proxy_proxyfarm_traefik_network_name in proxyfarm_console_inspect.NetworkSettings.Networks.keys()) and
+           (proxy_proxyfarm_traefik_network_name in proxyfarm_api_inspect.NetworkSettings.Networks.keys()))}) }}
+      when: proxyfarm_containers is defined
+      tags: ["validate", "proxyfarm"]
+
+    - name: "Record scheduler absence from Traefik network"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'scheduler_not_on_traefik': proxy_proxyfarm_traefik_network_name not in proxyfarm_scheduler_inspect.NetworkSettings.Networks.keys()}) }}"
+      when: proxyfarm_containers is defined
+      tags: ["validate", "proxyfarm"]
+
+    - name: "Record shared data volume attachment"
+      ansible.builtin.set_fact:
+        validation_results: >-
+          {{ validation_results | combine({'shared_volume_attached':
+          (((proxyfarm_console_inspect.Mounts | selectattr('Name', 'eq', proxy_proxyfarm_data_volume) | selectattr('Destination', 'eq', '/app/data') | list | length) == 1) and
+           ((proxyfarm_api_inspect.Mounts | selectattr('Name', 'eq', proxy_proxyfarm_data_volume) | selectattr('Destination', 'eq', '/app/data') | list | length) == 1) and
+           ((proxyfarm_scheduler_inspect.Mounts | selectattr('Name', 'eq', proxy_proxyfarm_data_volume) | selectattr('Destination', 'eq', '/app/data') | list | length) == 1))}) }}
+      when: proxyfarm_containers is defined
+      tags: ["validate", "proxyfarm"]
+
+    # Behavioral edge checks run from the controller against the tailnet-only
+    # domains. 401/302 for the console and 401/403 for /stats without a key are
+    # successful reachability outcomes, not outages.
+    - name: "Check console through Traefik is Authelia-gated"
+      ansible.builtin.uri:
+        url: "https://{{ infra_domain_proxy_proxyfarm }}/"
+        method: GET
+        return_content: false
+        follow_redirects: false
+        status_code: ["401", "302"]
+      delegate_to: localhost
+      run_once: true
+      register: proxyfarm_console_edge
+      failed_when: false
+      tags: ["validate", "proxyfarm", "traefik"]
+
+    - name: "Record console Traefik/Authelia behavior"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'console_traefik_gated': proxyfarm_console_edge.status | default(0) | int in [401, 302]}) }}"
+      tags: ["validate", "proxyfarm", "traefik"]
+
+    - name: "Check API /stats without a key is key-gated"
+      ansible.builtin.uri:
+        url: "https://{{ infra_domain_proxy_proxyfarm_api }}/stats"
+        method: GET
+        return_content: false
+        follow_redirects: false
+        status_code: ["401", "403"]
+      delegate_to: localhost
+      run_once: true
+      register: proxyfarm_api_edge
+      failed_when: false
+      tags: ["validate", "proxyfarm", "traefik"]
+
+    - name: "Record API key-gating behavior"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'api_stats_key_gated': proxyfarm_api_edge.status | default(0) | int in [401, 403]}) }}"
+      tags: ["validate", "proxyfarm", "traefik"]
+
+    - name: "Check hardened /api/check returns forbidden"
+      ansible.builtin.shell: >-
+        docker exec {{ proxy_proxyfarm_container_name_console }}
+        python -c "import http.client; c=http.client.HTTPConnection('127.0.0.1', {{ proxy_proxyfarm_console_container_port }}, timeout=5); c.request('GET', '/api/check'); r=c.getresponse(); print(r.status)"
+      environment:
+        DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+      delegate_to: localhost
+      register: proxyfarm_api_check
+      failed_when: false
+      changed_when: false
+      tags: ["validate", "proxyfarm", "security"]
+
+    - name: "Record /api/check disabled behavior"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'api_check_disabled': proxyfarm_api_check.stdout | default('') | trim == '403'}) }}"
+      tags: ["validate", "proxyfarm", "security"]
+
+    - name: "Check ProxyFarm DNS resolution"
+      ansible.builtin.command: "dig +short {{ item }} A"
+      delegate_to: localhost
+      run_once: true
+      loop:
+        - "{{ infra_domain_proxy_proxyfarm }}"
+        - "{{ infra_domain_proxy_proxyfarm_api }}"
+      register: proxyfarm_dns
+      failed_when: false
+      changed_when: false
+      tags: ["validate", "proxyfarm", "dns"]
+
+    - name: "Record DNS resolution"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'dns_resolves': (proxyfarm_dns.results | selectattr('stdout', 'search', '\\S') | list | length) == 2}) }}"
+      tags: ["validate", "proxyfarm", "dns"]
+
+    # The log scan does not include secrets: it reports only counts of repeated
+    # error signatures, never log lines.
+    - name: "Scan recent ProxyFarm logs for repeated errors"
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        bad=0;
+        for c in {{ proxy_proxyfarm_container_name_console }} {{ proxy_proxyfarm_container_name_api }} {{ proxy_proxyfarm_container_name_scheduler }}; do
+          n=$(docker logs --tail 200 "$c" 2>&1 | grep -Ei 'traceback|critical|fatal|permission denied|crash' | wc -l | tr -d ' ');
+          echo "$c:$n";
+          if [ "$n" -gt "{{ proxyfarm_validation_max_repeated_errors }}" ]; then bad=1; fi;
+        done;
+        echo "violations=$bad"
+      environment:
+        DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+      delegate_to: localhost
+      register: proxyfarm_log_scan
+      failed_when: false
+      changed_when: false
+      tags: ["validate", "proxyfarm", "logs"]
+
+    - name: "Record log scan result"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'logs_clean': proxyfarm_log_scan.rc == 0 and 'violations=0' in proxyfarm_log_scan.stdout}) }}"
+      tags: ["validate", "proxyfarm", "logs"]
+
+  post_tasks:
+    - name: "Display validation results"
+      ansible.builtin.debug:
+        msg: "{{ validation_results | to_nice_json }}"
+      tags: ["always"]
+
+    - name: "Display log scan counts"
+      ansible.builtin.debug:
+        var: proxyfarm_log_scan.stdout_lines
+      when: proxyfarm_log_scan is defined
+      tags: ["always"]
+
+    - name: "Fail if critical ProxyFarm validation checks failed"
+      ansible.builtin.assert:
+        that:
+          - validation_results.containers_present
+          - validation_results.containers_running
+          - validation_results.containers_healthy
+          - validation_results.restart_counts_bounded
+          - validation_results.no_host_port_bindings
+          - validation_results.network_membership_correct
+          - validation_results.scheduler_not_on_traefik
+          - validation_results.shared_volume_attached
+          - validation_results.console_traefik_gated
+          - validation_results.api_stats_key_gated
+          - validation_results.api_check_disabled
+          - validation_results.dns_resolves
+          - validation_results.logs_clean
+        fail_msg: >-
+          One or more ProxyFarm validation checks failed. Review the JSON
+          result map and log-count summary above. All checks are read-only;
+          no container, network, volume, DNS, or host state was changed.
+        success_msg: "All critical ProxyFarm validation checks passed."
+      tags: ["always"]

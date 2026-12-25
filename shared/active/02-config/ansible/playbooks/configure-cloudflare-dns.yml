@@ -241,6 +241,25 @@
         proxied: "{{ cloudflare_dns_proxied }}"
         state: "{{ cloudflare_dns_state }}"
 
+      # ProxyFarm console — nl (Windows Docker Desktop, Authelia-gated)
+      # A record to the Tailscale IP (not CNAME→ts.net FQDN): MagicDNS
+      # intermittently NXDOMAINs tailnet names reached by chasing a CNAME
+      # from a public zone. Same pattern as acrm.nl.
+      - name: "{{ infra_domain_proxy_proxyfarm | default('proxyfarm.nl.' ~ (infra_domain_base | default('example.com'))) }}"
+        type: "A"
+        content: "{{ ts_ip_windows_docker }}"
+        ttl: "{{ cloudflare_dns_ttl }}"
+        proxied: "{{ cloudflare_dns_proxied }}"
+        state: "{{ cloudflare_dns_state }}"
+
+      # ProxyFarm machine API — no Authelia (upstream key auth)
+      - name: "{{ infra_domain_proxy_proxyfarm_api | default('proxyfarm-api.nl.' ~ (infra_domain_base | default('example.com'))) }}"
+        type: "A"
+        content: "{{ ts_ip_windows_docker }}"
+        ttl: "{{ cloudflare_dns_ttl }}"
+        proxied: "{{ cloudflare_dns_proxied }}"
+        state: "{{ cloudflare_dns_state }}"
+
       # Media Stack — nl (Windows Docker Desktop)
       # All media services run on dtop202311 behind Traefik.
       # See shared/docs/pipelines/media/PIPELINE-MEDIA.md for the full pipeline.
