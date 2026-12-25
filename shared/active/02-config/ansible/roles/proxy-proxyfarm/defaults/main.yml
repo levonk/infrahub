@@ -1,0 +1,72 @@
+---
+# ProxyFarm — free-proxy collector/validator (nl region only)
+# Three containers from one locally built image on Windows Docker Desktop
+# (dtop202311):
+#   localnet-proxyfarm-console   — React console/backend (container port 8901)
+#   localnet-proxyfarm-api       — machine REST API (container port 8899, keyed)
+#   localnet-proxyfarm-scheduler — repeating scrape/validate loop (no ingress)
+# Image is built by the story-01 pipeline and pushed to the LAN registry; this
+# role consumes only the registry image and never builds on the target.
+# Domains: proxyfarm.nl.{{ infra_domain_base }}     — console, Authelia-gated
+#          proxyfarm-api.nl.{{ infra_domain_base }} — API, upstream key (no SSO)
+# NO host ports are published for any container — Traefik ingress only.
+
+# Service toggles
+proxy_proxyfarm_enabled: true
+proxy_proxyfarm_verify_health: true
+
+# Container names (reference infrastructure variables)
+proxy_proxyfarm_container_name_console: "{{ infra_hostname_proxyfarm_console }}"
+proxy_proxyfarm_container_name_api: "{{ infra_hostname_proxyfarm_api }}"
+proxy_proxyfarm_container_name_scheduler: "{{ infra_hostname_proxyfarm_scheduler }}"
+
+# Image — LAN registry, never built on target
+proxy_proxyfarm_image: "{{ local_registry | default(infra_registry) }}/localnet-proxy-proxyfarm"
+proxy_proxyfarm_image_tag: "latest"
+
+# Container ports (reference infrastructure variables — required).
+# The *_host variables exist in ports.yml only as reserved allocations; they
+# are intentionally NOT published (Traefik ingress only).
+proxy_proxyfarm_console_container_port: "{{ infra_port_proxy_proxyfarm_console_container }}"
+proxy_proxyfarm_api_container_port: "{{ infra_port_proxy_proxyfarm_api_container }}"
+
+# Networks — dedicated bridge for console <-> api <-> scheduler; console and
+# api also join traefik-windows-network so Traefik routes to them by name.
+proxy_proxyfarm_network_name: "{{ infra_network_proxyfarm_network_name }}"
+proxy_proxyfarm_traefik_network_name: "{{ proxy_traefik_windows_network_name | default('traefik-windows-network') }}"
+
+# Shared data volume — one SQLite/scrape-state volume mounted at /app/data in
+# all three containers. Never deleted by this role.
+proxy_proxyfarm_data_volume: "{{ infra_storage_proxyfarm_data_volume }}"
+
+# API key — required by the machine REST API. Empty means the API is OPEN
+# (upstream treats an unset key as no auth) — the role asserts non-empty.
+proxy_proxyfarm_api_key: "{{ vault_proxyfarm_api_key | default('') }}"
+
+# Docker host for Windows deployment (ssh-tunneled)
+# community.docker modules can't run on Windows (Ansible core basic.py imports
+# grp, Unix-only) and can't use the system SSH client for delegate_to:
+# localhost (paramiko auth fails). We use the established ssh-tunneled Docker
+# CLI pattern: ansible.builtin.shell/command with DOCKER_HOST: ssh:// and
+# delegate_to: localhost. Requires SSH config entry for the Windows host.
+proxy_proxyfarm_docker_host: "ssh://ansible@{{ infra_tailscale_fqdn_windows_docker | default('dtop202311.' ~ (infra_tailscale_tailnet | default('example.ts.net'))) }}"
+
+# Timezone
+proxy_proxyfarm_tz: "{{ localnet_tz | default('UTC') }}"
+
+# Healthchecks — MUST use strings with unit suffix, NOT bare integers
+proxy_proxyfarm_healthcheck_interval: "30s"
+proxy_proxyfarm_healthcheck_timeout: "10s"
+proxy_proxyfarm_healthcheck_retries: 3
+proxy_proxyfarm_healthcheck_start_period: "60s"
+
+# Resource limits — the validator intentionally creates hundreds of concurrent
+# network connections, so memory/PID ceilings are mandatory (PRD NFR).
+proxy_proxyfarm_console_memory: "512m"
+proxy_proxyfarm_api_memory: "1g"
+proxy_proxyfarm_scheduler_memory: "1g"
+proxy_proxyfarm_pids_limit: "512"
+
+# Logging
+proxy_proxyfarm_log_max_size: "{{ infra_log_max_size | default('10m') }}"
+proxy_proxyfarm_log_max_file: "{{ infra_log_max_file | default('5') }}"

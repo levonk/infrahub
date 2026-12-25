@@ -1,0 +1,295 @@
+---
+# ProxyFarm Windows (nl) deployment — ssh-tunneled Docker CLI pattern
+# Target: Windows Docker Desktop (dtop202311, X86).
+#
+# community.docker modules can't run on Windows (Ansible core basic.py imports
+# grp, Unix-only). We use ansible.builtin.shell/command with DOCKER_HOST:
+# ssh:// and delegate_to: localhost, matching the ai-acrm / search-hister
+# pattern.
+#
+# Layout: console + api + scheduler share the dedicated proxyfarm-network
+# bridge and one data volume at /app/data. Console and api also join
+# traefik-windows-network so Traefik can route proxyfarm.nl / proxyfarm-api.nl
+# to them by container name. NO host ports are published — Traefik ingress
+# only. The scheduler has no ingress at all.
+#
+# Healthcheck probes use python (guaranteed in the python:3.12-slim image —
+# slim carries neither curl nor wget). 127.0.0.1 inside the probe is the
+# container's own loopback, not a deployment value.
+
+# ============================================================================
+# Network Management — dedicated bridge for console <-> api <-> scheduler
+# ============================================================================
+- name: Ensure proxyfarm network exists
+  ansible.builtin.shell: "docker network inspect {{ proxy_proxyfarm_network_name }} 2>/dev/null || docker network create {{ proxy_proxyfarm_network_name }}"
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+  delegate_to: localhost
+  changed_when: false
+  tags: ["deploy", "network"]
+
+# ============================================================================
+# Volume Management — inspect-or-create; never deleted by this role
+# ============================================================================
+- name: Ensure proxyfarm data volume exists
+  ansible.builtin.shell: "docker volume inspect {{ proxy_proxyfarm_data_volume }} 2>/dev/null || docker volume create {{ proxy_proxyfarm_data_volume }}"
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+  delegate_to: localhost
+  changed_when: false
+  tags: ["deploy", "volume"]
+
+# ============================================================================
+# Pull Image
+# DOCKER_CONFIG points at ~/.docker-no-creds (a dir containing just `{}`) so
+# registry pulls don't trigger the macOS keychain unlock modal — the LAN
+# registry is plain HTTP over the tailnet and needs no credentials.
+# ============================================================================
+- name: Pull proxyfarm image
+  ansible.builtin.command: "docker pull {{ proxy_proxyfarm_image }}:{{ proxy_proxyfarm_image_tag }}"
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  delegate_to: localhost
+  changed_when: true
+  tags: ["deploy", "pull"]
+
+# ============================================================================
+# Volume ownership — the container runs as the in-image non-root `proxyfarm`
+# user, whose UID is assigned dynamically at image build time (useradd
+# --system without -u). Rather than hardcoding a UID, run the proxyfarm image
+# itself as root with an entrypoint override and chown by NAME — correct for
+# whatever UID the pinned build assigned. Windows Docker Desktop volumes are
+# root-owned by default (no userns-remap), so without this the containers
+# crash-loop on /app/data permission denied.
+# ============================================================================
+- name: Fix proxyfarm data volume ownership (in-image proxyfarm user)
+  ansible.builtin.shell: >-
+    docker run --rm
+    --user root
+    --entrypoint sh
+    -v {{ proxy_proxyfarm_data_volume }}:/data
+    {{ proxy_proxyfarm_image }}:{{ proxy_proxyfarm_image_tag }}
+    -c 'chown -R proxyfarm:proxyfarm /data && chmod 755 /data'
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+  delegate_to: localhost
+  changed_when: false
+  tags: ["deploy", "volume"]
+
+# ============================================================================
+# Console Deployment — React console/backend, mode `console`, no upstream app
+# key (the only ingress is the Authelia-protected Traefik route). Healthcheck:
+# HTTP GET / via python urllib — a 200 (or followed redirect) means the console
+# backend is serving.
+# ============================================================================
+- name: Stop existing proxyfarm console container
+  ansible.builtin.shell: "docker rm -f {{ proxy_proxyfarm_container_name_console }} 2>/dev/null || true"
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+  delegate_to: localhost
+  changed_when: false
+  tags: ["deploy", "container"]
+
+- name: Deploy proxyfarm console container
+  ansible.builtin.shell: >-
+    docker run -d
+    --name {{ proxy_proxyfarm_container_name_console }}
+    --restart unless-stopped
+    --network {{ proxy_proxyfarm_network_name }}
+    -v {{ proxy_proxyfarm_data_volume }}:/app/data:rw
+    -e "PROXYFARM_CONSOLE_PORT={{ proxy_proxyfarm_console_container_port }}"
+    -e "TZ={{ proxy_proxyfarm_tz }}"
+    --memory {{ proxy_proxyfarm_console_memory }}
+    --pids-limit {{ proxy_proxyfarm_pids_limit }}
+    --log-driver json-file
+    --log-opt max-size={{ proxy_proxyfarm_log_max_size }}
+    --log-opt max-file={{ proxy_proxyfarm_log_max_file }}
+    --health-cmd "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:{{ proxy_proxyfarm_console_container_port }}/',timeout=5)\""
+    --health-interval {{ proxy_proxyfarm_healthcheck_interval }}
+    --health-timeout {{ proxy_proxyfarm_healthcheck_timeout }}
+    --health-retries {{ proxy_proxyfarm_healthcheck_retries }}
+    --health-start-period {{ proxy_proxyfarm_healthcheck_start_period }}
+    --security-opt no-new-privileges:true
+    {{ proxy_proxyfarm_image }}:{{ proxy_proxyfarm_image_tag }}
+    console
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+  delegate_to: localhost
+  changed_when: true
+  tags: ["deploy", "container"]
+
+# ============================================================================
+# API Deployment — machine REST API, mode `api`, keyed. The key is forwarded
+# as a bare `-e PROXYFARM_API_KEY` reference: docker CLI copies the value from
+# its own process environment (supplied via the task `environment:`), so the
+# secret never appears in the shell command string. Healthcheck: python urllib
+# probe of /stats WITHOUT the key — the keyed upstream answers 401/403, and
+# any HTTPError still proves the HTTP layer is up; only a connection failure
+# is unhealthy. Baking the key into the healthcheck would expose it in
+# `docker inspect` output, so it is deliberately absent.
+# ============================================================================
+- name: Stop existing proxyfarm api container
+  ansible.builtin.shell: "docker rm -f {{ proxy_proxyfarm_container_name_api }} 2>/dev/null || true"
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+  delegate_to: localhost
+  changed_when: false
+  tags: ["deploy", "container"]
+
+- name: Deploy proxyfarm api container
+  ansible.builtin.shell: >-
+    docker run -d
+    --name {{ proxy_proxyfarm_container_name_api }}
+    --restart unless-stopped
+    --network {{ proxy_proxyfarm_network_name }}
+    -v {{ proxy_proxyfarm_data_volume }}:/app/data:rw
+    -e PROXYFARM_API_KEY
+    -e "PROXYFARM_API_PORT={{ proxy_proxyfarm_api_container_port }}"
+    -e "TZ={{ proxy_proxyfarm_tz }}"
+    --memory {{ proxy_proxyfarm_api_memory }}
+    --pids-limit {{ proxy_proxyfarm_pids_limit }}
+    --log-driver json-file
+    --log-opt max-size={{ proxy_proxyfarm_log_max_size }}
+    --log-opt max-file={{ proxy_proxyfarm_log_max_file }}
+    --health-cmd "python -c \"import urllib.request,sys,os;sys.excepthook=lambda t,v,b:os._exit(0 if t.__name__=='HTTPError' else 1);urllib.request.urlopen('http://127.0.0.1:{{ proxy_proxyfarm_api_container_port }}/stats',timeout=5)\""
+    --health-interval {{ proxy_proxyfarm_healthcheck_interval }}
+    --health-timeout {{ proxy_proxyfarm_healthcheck_timeout }}
+    --health-retries {{ proxy_proxyfarm_healthcheck_retries }}
+    --health-start-period {{ proxy_proxyfarm_healthcheck_start_period }}
+    --security-opt no-new-privileges:true
+    {{ proxy_proxyfarm_image }}:{{ proxy_proxyfarm_image_tag }}
+    api
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+    PROXYFARM_API_KEY: "{{ proxy_proxyfarm_api_key }}"
+  delegate_to: localhost
+  changed_when: true
+  no_log: true
+  tags: ["deploy", "container"]
+
+# ============================================================================
+# Scheduler Deployment — repeating scrape/validate loop, mode `scheduler`, no
+# ingress. The entrypoint loop always has a live child (the python pass or the
+# sleep it waits on); if the loop dies the container exits nonzero and the
+# restart policy recreates it. Healthcheck: process liveness — PID 1 plus at
+# least one child visible in /proc. There is no HTTP endpoint to probe.
+# ============================================================================
+- name: Stop existing proxyfarm scheduler container
+  ansible.builtin.shell: "docker rm -f {{ proxy_proxyfarm_container_name_scheduler }} 2>/dev/null || true"
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+  delegate_to: localhost
+  changed_when: false
+  tags: ["deploy", "container"]
+
+- name: Deploy proxyfarm scheduler container
+  ansible.builtin.shell: >-
+    docker run -d
+    --name {{ proxy_proxyfarm_container_name_scheduler }}
+    --restart unless-stopped
+    --network {{ proxy_proxyfarm_network_name }}
+    -v {{ proxy_proxyfarm_data_volume }}:/app/data:rw
+    -e "TZ={{ proxy_proxyfarm_tz }}"
+    --memory {{ proxy_proxyfarm_scheduler_memory }}
+    --pids-limit {{ proxy_proxyfarm_pids_limit }}
+    --log-driver json-file
+    --log-opt max-size={{ proxy_proxyfarm_log_max_size }}
+    --log-opt max-file={{ proxy_proxyfarm_log_max_file }}
+    --health-cmd "python -c \"import glob,sys;sys.exit(0 if len(glob.glob('/proc/[0-9]*/stat')) >= 2 else 1)\""
+    --health-interval {{ proxy_proxyfarm_healthcheck_interval }}
+    --health-timeout {{ proxy_proxyfarm_healthcheck_timeout }}
+    --health-retries {{ proxy_proxyfarm_healthcheck_retries }}
+    --health-start-period {{ proxy_proxyfarm_healthcheck_start_period }}
+    --security-opt no-new-privileges:true
+    {{ proxy_proxyfarm_image }}:{{ proxy_proxyfarm_image_tag }}
+    scheduler
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+  delegate_to: localhost
+  changed_when: true
+  tags: ["deploy", "container"]
+
+# ============================================================================
+# Traefik reachability — join traefik-windows-network so Traefik resolves the
+# console/api containers by name (proxyfarm.nl / proxyfarm-api.nl routers,
+# story 04-001). The scheduler never joins — it has no ingress. `|| true`
+# keeps the connect idempotent when already connected.
+# ============================================================================
+- name: Connect proxyfarm console container to traefik-windows network
+  ansible.builtin.shell: "docker network connect {{ proxy_proxyfarm_traefik_network_name }} {{ proxy_proxyfarm_container_name_console }} 2>/dev/null || true"
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+  delegate_to: localhost
+  changed_when: false
+  tags: ["deploy", "network"]
+
+- name: Connect proxyfarm api container to traefik-windows network
+  ansible.builtin.shell: "docker network connect {{ proxy_proxyfarm_traefik_network_name }} {{ proxy_proxyfarm_container_name_api }} 2>/dev/null || true"
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+  delegate_to: localhost
+  changed_when: false
+  tags: ["deploy", "network"]
+
+# ============================================================================
+# Wait for health
+# ============================================================================
+- name: Wait for proxyfarm console to be healthy
+  ansible.builtin.command: >-
+    docker inspect --format '{% raw %}{{.State.Health.Status}}{% endraw %}' {{ proxy_proxyfarm_container_name_console }}
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+  delegate_to: localhost
+  register: proxy_proxyfarm_console_health
+  until: proxy_proxyfarm_console_health.stdout == "healthy"
+  retries: "{{ infra_retry_long | default(10) }}"
+  delay: "{{ infra_delay_default | default(5) }}"
+  changed_when: false
+  ignore_errors: true
+  when: proxy_proxyfarm_verify_health | bool
+  tags: ["deploy", "container"]
+
+- name: Wait for proxyfarm api to be healthy
+  ansible.builtin.command: >-
+    docker inspect --format '{% raw %}{{.State.Health.Status}}{% endraw %}' {{ proxy_proxyfarm_container_name_api }}
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+  delegate_to: localhost
+  register: proxy_proxyfarm_api_health
+  until: proxy_proxyfarm_api_health.stdout == "healthy"
+  retries: "{{ infra_retry_long | default(10) }}"
+  delay: "{{ infra_delay_default | default(5) }}"
+  changed_when: false
+  ignore_errors: true
+  when: proxy_proxyfarm_verify_health | bool
+  tags: ["deploy", "container"]
+
+# ============================================================================
+# Status Report
+# ============================================================================
+- name: Get proxyfarm container status
+  ansible.builtin.command: >-
+    docker inspect --format '{% raw %}{{.Name}}={{.State.Status}} health={{.State.Health.Status}}{% endraw %}'
+    {{ proxy_proxyfarm_container_name_console }} {{ proxy_proxyfarm_container_name_api }} {{ proxy_proxyfarm_container_name_scheduler }}
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+  delegate_to: localhost
+  register: proxy_proxyfarm_status
+  changed_when: false
+  ignore_errors: true
+  tags: ["always", "info"]
+
+- name: Report proxyfarm status
+  ansible.builtin.debug:
+    msg: |
+      ProxyFarm deployed:
+        - Console URL: https://{{ infra_domain_proxy_proxyfarm | default('proxyfarm.nl.' ~ (infra_domain_base | default('example.com'))) }} (Authelia-gated via Traefik)
+        - API URL: https://{{ infra_domain_proxy_proxyfarm_api | default('proxyfarm-api.nl.' ~ (infra_domain_base | default('example.com'))) }} (upstream key, no SSO)
+        - Console container: {{ proxy_proxyfarm_container_name_console }}
+        - API container: {{ proxy_proxyfarm_container_name_api }}
+        - Scheduler container: {{ proxy_proxyfarm_container_name_scheduler }}
+        - Networks: {{ proxy_proxyfarm_network_name }} (all three), {{ proxy_proxyfarm_traefik_network_name }} (console + api only)
+        - Host ports published: NONE — Traefik ingress only
+        - Status: {{ proxy_proxyfarm_status.stdout_lines | default(['unknown']) | join(', ') }}
+  tags: ["always", "info"]

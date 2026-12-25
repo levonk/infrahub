@@ -7,7 +7,7 @@ prd_file: "internal-docs/feature/todo/proxy-server/feat-20261224-proxy-server.md
 phase: 3
 parallel_id: 2
 branch: "feature/current/proxy-server/story-03-001-ansible-role"
-status: "todo"
+status: "done"
 dependencies: ["01-001", "02-001"]
 parallel_safe: false
 modules: ["ansible-role", "windows-docker", "containers"]
