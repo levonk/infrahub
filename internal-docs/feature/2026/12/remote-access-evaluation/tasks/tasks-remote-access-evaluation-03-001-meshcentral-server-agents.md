@@ -78,7 +78,7 @@ Out of scope:
 - [ ] Create `roles/remote-meshcentral-server/` with defaults, meta, tasks, handlers, templates, and README.
 - [ ] Role defaults must reference only infra vars for host/port/network/volume/container naming:
   - `remote_meshcentral_image: "ghcr.io/ylianst/meshcentral"`
-  - `remote_meshcentral_image_tag` deliberately pinned for the experiment; record resolved digest for story 04-001
+  - `remote_meshcentral_image_tag` deliberately pinned for the experiment (never `latest`; `1.3.2` was the newest >=7-day-old release at planning time because `1.3.3` was newly published, but reconfirm before implementation); record resolved digest for story 04-001
   - `remote_meshcentral_container_name: "{{ infra_hostname_remote_meshcentral }}"`
   - `remote_meshcentral_network_name: "{{ infra_network_remote_meshcentral_network_name }}"`
   - `remote_meshcentral_https_port_host: "{{ infra_port_remote_meshcentral_https_host }}"`
@@ -92,11 +92,13 @@ Out of scope:
 - [ ] Use the established Windows Docker Desktop delegate/SSH pattern: `delegate_to: localhost`, `DOCKER_HOST: ssh://...`, credential-free `DOCKER_CONFIG`; copy the exact existing working pattern.
 - [ ] Publish only the configured TCP HTTPS/agent port. No extra public ports, no Traefik labels, no host network.
 - [ ] Configure MeshCentral for LAN/Tailscale experimental operation. If self-signed TLS is used, document it. Do not use public domains or certificates.
+- [ ] Account for the upstream Docker configuration behavior explicitly: with the image default `DYNAMIC_CONFIG=false`, the copied template keeps `settings.port: 443` and the container will not listen on the allocated container port 20843. Either render/seed `config.json` or intentionally use `DYNAMIC_CONFIG=true` with `PORT` as a string equal to `remote_meshcentral_https_port_container`. If dynamic config is used, Ansible must own the managed keys on every boot (`HOSTNAME`, `PORT`, `ALLOW_NEW_ACCOUNTS=false`, `ALLOW_PLUGINS=false`, and any other deliberately set upstream env vars). Do not set reverse-proxy variables.
+- [ ] Ensure generated agent/download URLs use the externally reachable Tailscale/LAN host and port. Keeping container and host port identical at 20843 avoids the need for `aliasPort`; if a different internal/external split is chosen, configure and verify the upstream alias-port behavior instead.
 - [ ] Disable/avoid the in-app updater. Upgrades happen only by pulling a pinned image and recreating the container.
 - [ ] Implement idempotent first-admin creation:
-  - Determine whether the account already exists before invoking account creation.
-  - Use server CLI inside the container or another upstream-supported non-interactive mechanism.
-  - Never log credentials or write them to unencrypted files.
+  - Do not use `docker exec` against the running server for offline account CLI operations unless upstream documentation explicitly proves it safe.
+  - Prefer short-lived initialization containers using the same named volumes that are removed immediately after completion: one for `MESHCENTRAL_CREATEACCOUNT` + `MESHCENTRAL_PASS`, then one for `MESHCENTRAL_ADMINACCOUNT`. MeshCentral's create command itself reports when the user already exists.
+  - Never leave the password-bearing environment on the persistent server container (it would remain visible via Docker inspect), never log credentials, and never write them to unencrypted files.
   - Fail closed if account state cannot be determined.
 - [ ] Implement endpoint agent installation:
   - Server must exist and be healthy before installers are generated/downloaded.

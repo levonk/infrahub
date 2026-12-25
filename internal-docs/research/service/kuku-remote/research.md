@@ -3,7 +3,7 @@
 ## Service Overview
 
 **KuKu Remote** is a very young, pre-1.0 open-source remote desktop / remote
-access system (current release line: `v0.1.9.040`). It follows the RustDesk
+access system (current release line: `v0.1.9.041`). It follows the RustDesk
 model: a lightweight self-hosted **relay** server plus native GUI **clients**
 on the endpoints. Because it is pre-1.0, expect breaking changes between
 releases; pin versions deliberately and treat this deployment as
@@ -32,13 +32,24 @@ releases; pin versions deliberately and treat this deployment as
 - Private/self-hosted mode requires the environment variable
   `KUKU_RELAY_KEY` — a shared secret, **minimum 8 characters**, that clients
   must present to use the relay. This is the primary access-control mechanism.
-- Supported relay environment variables include:
+- Supported relay environment variables verified from the upstream Dockerfile
+  and compose reference include:
+  - `RELAY_MODE=self-hosted` — private self-hosted mode.
   - `KUKU_RELAY_KEY` — access key for private mode (vault-managed).
-  - `RELAY_TRUST_PROXY` — trust reverse-proxy forwarding headers.
-  - `RELAY_PUBLIC_URL` — advertised public URL of the relay.
-- State: the relay is nearly stateless (no user database); any host key /
-  runtime state it keeps should live in a Docker named volume so container
-  recreation does not churn identity. Treat it as stateful-lite.
+  - `RELAY_HOST` — bind address (`0.0.0.0` in container).
+  - `RELAY_PORT` — container listen port.
+  - `RELAY_PUBLIC_PORT` — externally published port advertised in generated
+    relay import information when it differs from the container port.
+  - `RELAY_TRUST_PROXY` — trust reverse-proxy forwarding headers (not needed
+    for the planned direct Tailscale/LAN deployment).
+  - `RELAY_PUBLIC_URL` — advertised public URL of the relay (not needed unless
+    a reverse proxy/TLS endpoint is introduced).
+- State: the relay is nearly stateless in private mode, but upstream mounts
+  `/data` as its state volume (`kuku-relay-state:/data` in the reference
+  deployment). Use the infrahub named volume at `/data`; do not invent another
+  path. Treat it as stateful-lite.
+- The image has an upstream HTTP health endpoint at `/healthz` and the
+  Dockerfile healthcheck uses `http://127.0.0.1:${RELAY_PORT}/healthz`.
 
 ## Client deployment artifacts
 
@@ -95,9 +106,12 @@ already taken by other services).
   Gotchas".
 - **Env values must be strings** in `community.docker.docker_container`
   (`KUKU_RELAY_KEY` must render as a string).
-- **Pre-1.0 instability**: pin the image digest/tag in the role once deployed
-  rather than floating on `latest` in production; `latest` is acceptable for
-  the initial experiment but document the resolved digest in learnings.
+- **Pre-1.0 instability**: do not float on `latest`. Pin an explicit tag and
+  record the resolved digest in learnings. At planning time `v0.1.9.014`
+  (published 2026-12-17) was the newest release at least seven days old;
+  `v0.1.9.041` was the newest observed release but was less than one day old.
+  The implementation agent should reconfirm release recency and pin relay +
+  client artifacts to the same deliberate version.
 - **No public exposure**: the relay is experimental — Tailscale/LAN only, no
   Traefik/Cloudflare ingress. `RELAY_PUBLIC_URL` should reference the
   Tailscale hostname if set at all.
@@ -112,4 +126,4 @@ already taken by other services).
   self-hosted mode, default port 17690.
 - `ghcr.io/kukuvm/kuku-relay` — GHCR package manifests (multi-arch verified
   2026-12).
-- KuKu release line observed: `v0.1.9.040` (pre-1.0).
+- KuKu release line observed: `v0.1.9.041` (pre-1.0); `v0.1.9.014` was the newest >=7-day-old release at planning time.

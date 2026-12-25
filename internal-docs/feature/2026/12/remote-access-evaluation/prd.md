@@ -52,7 +52,7 @@ Traefik exposure, no Cloudflare DNS records.
 - **Ports**: KuKu relay 17690 TCP+UDP (host+container), MeshCentral
   HTTPS/agent 20843 (host+container). 18080/18443 are already assigned to
   other services and must not be used.
-- **Maturity warning**: KuKu is pre-1.0 (`v0.1.9.040`) — treat as
+- **Maturity warning**: KuKu is pre-1.0 (`v0.1.9.041`) — treat as
   experimental, pin versions in implementation, expect breaking changes.
 
 ## Architecture

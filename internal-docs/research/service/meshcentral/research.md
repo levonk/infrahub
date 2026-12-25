@@ -27,10 +27,22 @@ outbound to the server over TLS.
 ## Server deployment artifacts
 
 - Docker image `ghcr.io/ylianst/meshcentral:latest` (multi-arch, above).
-- Default HTTPS/agent port is **443** inside the container; infrahub maps it
-  to **20843** on the host because dtop202311 already runs other web services
-  — `infra_port_remote_meshcentral_https_host` /
+- Default HTTPS/agent port is **443** inside the container, controlled by
+  `settings.port` in `meshcentral-data/config.json`. Infrahub deliberately uses
+  **20843 inside and outside the container** so the port embedded in generated
+  agent/download URLs matches the Tailscale/LAN reachability port:
+  `infra_port_remote_meshcentral_https_host` /
   `infra_port_remote_meshcentral_https_container` = `"20843"`.
+- Docker configuration caveat verified from upstream `docker/entrypoint.sh`:
+  the image default is `DYNAMIC_CONFIG=false`, in which case `PORT` and most
+  other container environment variables are ignored after the template config
+  is copied. If the container is simply published as `20843:20843` without
+  changing `settings.port`, it will still listen on 443 and the deployment
+  will fail. The implementation must either render/seed `config.json` itself
+  or intentionally set `DYNAMIC_CONFIG=true` with `PORT` as a string. For this
+  experiment, dynamic config is acceptable only if Ansible owns those managed
+  keys on every boot (`PORT`, `HOSTNAME`, `ALLOW_NEW_ACCOUNTS=false`, etc.);
+  reverse-proxy keys must remain unset because no reverse proxy is planned.
 - Agents connect outbound to the server on the same HTTPS port by default;
   no additional inbound ports on endpoints are needed.
 - **Persistent volumes are critical**:
@@ -63,12 +75,18 @@ outbound to the server over TLS.
 ## First-account / enrollment automation caveats
 
 - MeshCentral creates the **first admin account** interactively or via CLI
-  (`node meshcentral --createaccount ...`) inside the container. Automating
-  this requires careful design: the account must be created exactly once,
-  credentials must come from the vault
-  (`vault_meshcentral_admin_username` / `vault_meshcentral_admin_password`
-  — future keys, not created in the planning story), and the task must be
-  idempotent (check for existing account before creating).
+  (`node meshcentral --createaccount ...`) inside the container. The upstream
+  CLI checks whether the user already exists before creating it, making the
+  create step naturally idempotent. `--adminaccount` promotes the account in a
+  second invocation. Account creation is explicitly documented as an offline
+  operation, so the implementation must not assume `docker exec` against the
+  running server is safe. A suitable design is a short-lived initialization
+  container using the same named volumes, removed immediately after completion:
+  first with `MESHCENTRAL_CREATEACCOUNT`/`MESHCENTRAL_PASS`, then with
+  `MESHCENTRAL_ADMINACCOUNT`. These `MESHCENTRAL_*` environment variables are
+  parsed by MeshCentral itself. Never leave the password-bearing environment
+  on the persistent server container where it would remain visible through
+  Docker inspect; use `no_log` and remove the ephemeral container.
 - **Agent enrollment** is the second automation challenge: installers are
   server-generated and keyed to the server identity. A repeatable design
   downloads the platform installer from the running server
@@ -124,7 +142,10 @@ runs, but keep them consistent across role defaults, docs, and handoff.
   re-enrollment. Per repo policy ("Stateful Data Requires Backup
   Verification"), the implementation story must include a restore drill or
   at minimum a documented backup path.
-- **No in-app updater** (see above).
+- **No in-app updater** (see above). Upgrades use a deliberately pinned image.
+  At planning time upstream `1.3.3` was less than seven days old; `1.3.2`
+  (published 2026-11-25) is the preferable initial pin unless the
+  implementation agent re-verifies a newer aged release.
 - **No public Traefik exposure initially** — Tailscale/LAN experimental
   service; no Cloudflare DNS records.
 

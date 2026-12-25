@@ -42,7 +42,7 @@ through the established Windows Docker Desktop delegate/SSH pattern.
   - Relay listens on the same port for TCP and UDP
   - Private mode requires `KUKU_RELAY_KEY`; upstream minimum is 8 chars, but we require 32+ chars of generated entropy
   - Optional env vars include `RELAY_TRUST_PROXY` and `RELAY_PUBLIC_URL`
-  - KuKu is pre-1.0 (`v0.1.9.040` observed) and must be treated as experimental
+  - KuKu is pre-1.0 (`v0.1.9.041` observed) and must be treated as experimental
   - Windows x64 client exists; **no official Windows ARM64 artifact**
   - macOS x64/arm64 clients exist; macOS TCC grants are manual
 - No KuKu role, playbook, vault key, or client configuration exists yet.
@@ -76,7 +76,7 @@ Out of scope:
 - [ ] Create `roles/remote-kuku-relay/` with `defaults/main.yml`, `meta/main.yml`, `tasks/main.yml`, `handlers/main.yml`, `templates/` as needed, and `README.md`.
 - [ ] Role defaults must reference infra variables only:
   - `remote_kuku_relay_image: "ghcr.io/kukuvm/kuku-relay"`
-  - `remote_kuku_relay_image_tag` pinned deliberately for the experiment; document the resolved tag/digest for story 04-001
+  - `remote_kuku_relay_image_tag` pinned deliberately for the experiment (never `latest`; `v0.1.9.014` was the newest >=7-day-old release at planning time, but reconfirm before implementation); document the resolved tag/digest for story 04-001
   - `remote_kuku_relay_container_name: "{{ infra_hostname_remote_kuku_relay }}"`
   - `remote_kuku_relay_network_name: "{{ infra_network_remote_kuku_network_name }}"`
   - `remote_kuku_relay_data_volume: "{{ infra_storage_remote_kuku_relay_data_volume }}"`
@@ -86,8 +86,9 @@ Out of scope:
 - [ ] Container tasks must use `community.docker.docker_network`, `docker_volume`, `docker_image`, and `docker_container`; never shell Docker Compose.
 - [ ] For Windows Docker Desktop, execute Docker modules with `delegate_to: localhost`, `DOCKER_HOST: ssh://<established-windows-docker-endpoint>`, and the repo's credential-free temporary `DOCKER_CONFIG` pattern. Copy the exact pattern from an existing Windows Docker role/playbook rather than inventing a variant.
 - [ ] Publish both TCP and UDP on the relay port using `published_ports` entries rendered from infra vars. Do not hardcode `17690` in the role.
-- [ ] Mount the named data volume at the upstream-supported relay state path (verify from image/docs before choosing `/data`; if upstream uses another path, use that path and update catalog storage description in a small follow-up edit).
-- [ ] Set `KUKU_RELAY_KEY` as a string. Set `RELAY_PUBLIC_URL` only if needed, using the Tailscale/LAN hostname rather than a public domain. Do not enable proxy trust unless a tested reverse proxy exists; none is planned.
+- [ ] Mount the named data volume at `/data` (verified upstream state path).
+- [ ] Set these env values as strings: `RELAY_MODE: "self-hosted"`, `RELAY_HOST: "0.0.0.0"`, `RELAY_PORT` from the container port variable, `RELAY_PUBLIC_PORT` from the host port variable, and `KUKU_RELAY_KEY` from the vault. Set `RELAY_PUBLIC_URL` only if needed, using the Tailscale/LAN hostname rather than a public domain. Do not enable proxy trust unless a tested reverse proxy exists; none is planned.
+- [ ] Configure the container healthcheck against the verified upstream `GET /healthz` endpoint on the container relay port.
 - [ ] Use `restart_policy: unless-stopped`, explicit image pull/recreate behavior, `no-new-privileges` where supported, and no host network mode.
 - [ ] Create deploy playbook(s) targeting `windows_docker_hosts` with `--limit dtop202311` for relay deployment.
 - [ ] Implement endpoint client installation:
