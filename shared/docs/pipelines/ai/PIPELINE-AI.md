@@ -45,7 +45,9 @@ flowchart LR
         TTS["TTS\ntext-to-speech\n(planned)"]
         DECIDE["Decision model\ngeneral-purpose decisioning\nsupport for agents (planned)"]
         PLLM["Private LLM\nkckinai-vllm :8002\n+ abliterated :8008"]
+        NS["NeuralSplice :18092\ninference compositor\n(EVALUATE)"]
         STT --> DECIDE --> PLLM --> TTS
+        NS -. "wraps unmodified\nvLLM/SGLang" .-> PLLM
     end
 
     subgraph Remote["Remote Server (OCI cloud)"]
@@ -85,6 +87,7 @@ flowchart LR
     DEVINC -. "memory + tool calls\n(planned — no pipeline use)" .-> AMEM
     DEVINC -. "tool calls (planned)" .-> TREG
     OR -. "private inference leaf\n(local, no egress)" .-> PLLM
+    OR -. "if adopted: leaf repoints\nto :18092 (evaluate)" .-> NS
     ORCASRV <-. "voice round-trip\nmic in / audio out" .-> STT
     TTS -. "spoken responses" .-> ORCASRV
     LIT -- "forwards traces" -.-> LF
@@ -118,6 +121,11 @@ Agent LLM requests currently egress through Iron-Proxy directly to the Internet.
 This is a topology decision, not a pipeline architecture decision. See `shared/docs/pipelines/web/complete-web-proxy-chain.md` for the web proxy chain details.
 
 ## Recent Changes
+
+**2026-12-25**: Added NeuralSplice as an evaluation candidate at the kckinai leaf
+- NeuralSplice (https://github.com/joshuaswarren/neuralsplice) is an inference compositor/control plane that wraps unmodified local engines (vLLM, SGLang, llama.cpp, MLX…) behind one OpenAI-compatible port (`:18092`), adding adaptive speculative decoding (Neural Reflex), cross-engine KV-cache reuse/splicing (xkv-bridge), and Apple-ANE acceleration (Neural Conductor — irrelevant on GB10)
+- Status: **EVALUATE** — diagrammed as a dashed candidate node on kckinai in front of `kckinai-vllm`/SGLang; if adopted, OmniRoute's kckinai leaf would repoint from `:8002` to `:18092`. Not a serial pipeline stage; cloud/free-tier providers bypass it entirely
+- Prerequisite experiment before adopting: enable vLLM/SGLang native prefix caching + speculative decoding first (free, no new infrastructure) and measure; see the "NeuralSplice (Evaluation Candidate)" section for the full assessment
 
 **2026-12-25**: Identified the DGX Spark terminal node as kckinai; dropped the redundant `dgxspark` provider
 - **kckinai IS the NVIDIA DGX Spark** (GB10 Grace Blackwell) — the private LLM terminal node and the existing kckinai inference host are the same machine, not two nodes
@@ -620,6 +628,40 @@ FreeLLMAPI (https://github.com/tashfeenahmed/freellmapi) is not a serial pipelin
 - **Egress exception**: FreeLLMAPI's provider calls egress DIRECTLY to the Internet (`PROXY_URL` unset) — they do NOT traverse Iron-Proxy. This is the one LLM-path exception to the "everything egresses via Iron-Proxy" rule: iron-proxy default-deny would require allowlisting the self-updating provider catalog, so chaining is deferred. OmniRoute → FreeLLMAPI traffic itself stays inside proxy-chain-network.
 - **Health**: `GET /api/ping`; monitoring metadata `pipeline=ai, service=freellmapi, stage=gateway` (no native Prometheus metrics endpoint)
 - **PRD**: `internal-docs/feature/todo/freellmapi/prd.md`
+
+### NeuralSplice (Evaluation Candidate — kckinai leaf)
+
+NeuralSplice (https://github.com/joshuaswarren/neuralsplice, Apache-2.0) is an inference compositor and control plane that sits in front of unmodified local inference engines behind a single OpenAI-compatible port (`:18092`). It is NOT a serial pipeline stage — if adopted, it lives only at the kckinai leaf, and OmniRoute's `kckinai-vllm`/`kckinai-abliterated` connections would repoint from `:8002`/`:8008` to `:18092`. Cloud and free-tier providers bypass it entirely.
+
+**How it works (ELI5):**
+
+1. **Neural Reflex** — adaptive speculative decoding: a tiny CPU-side controller guesses upcoming tokens and the big model verifies them in parallel; guessing is nearly free, so accepted guesses yield 1.2–2.2x decode speedups (best on structured output like code/JSON), and the controller snaps back to plain decode the instant acceptance drops. Zero extra VRAM, no draft model weights.
+2. **xkv-bridge** — KV-cache reuse and cross-engine splicing: the internal "already-read" state of long contexts is cached and reused (their independent-retest highlight: a 240K-token follow-up in ~1.1s vs ~94s cold), and live KV can be handed off between different engines/hosts without re-prefill (claimed 7.16x at 64K).
+3. **Neural Conductor** — Apple Neural Engine acceleration tier. Apple-silicon-only; irrelevant on the GB10.
+
+**Potential advantages for this pipeline:**
+
+- Faster decode on the local leaf, and coding-agent workloads are decode-heavy
+- Long repetitive agent contexts are the ideal case for prefix/KV reuse — potentially the largest real-world win
+- One unified port fronting both kckinai engines (vLLM + abliterated SGLang) simplifies OmniRoute leaf management
+- Zero engine modifications; speaks plain OpenAI-compatible HTTP, so LiteLLM/Headroom/OmniRoute/Langfuse are untouched
+
+**Disadvantages and skepticism:**
+
+- **Blast radius is small**: only the local leaf benefits; cloud/free-tier traffic (most of `kckinaicombo`) is unaffected
+- **Credibility flags**: single-author project with aggressive marketing; claims benchmarks on an "Apple M6" (hardware that does not publicly exist); the Lean 4/TLA+ artifacts prove the rollback protocol, not the speedups; most numbers are self-reported (one independent RTX 3090 retest did reproduce the prefix-reuse win)
+- **GB10 is unverified hardware**: their verified matrix is x86 NVIDIA + Apple silicon; kckinai (ARM64+CUDA Blackwell) would be a test pilot
+- **Duplicates free built-ins**: vLLM and SGLang already have native speculative decoding and automatic prefix caching — the marginal gain over simply enabling those may be small
+- **Pipeline friction**: LiteLLM PII masking and Headroom compression mutate prompts before the leaf, reducing exact-prefix cache hits — the mechanism the biggest numbers depend on
+- Operational cost: no Ansible role, no container image; deployment would be net-new work
+
+**Evaluation path (in order):**
+
+1. Enable vLLM/SGLang native prefix caching + speculative decoding on kckinai and measure with real agent workloads — free, no new moving parts
+2. Only if local-leaf latency is still the bottleneck: trial NeuralSplice on kckinai (`splice up`, point a test harness at `:18092`) and benchmark against the native endpoints
+3. Adopt only on measured improvement: repoint OmniRoute's kckinai leaf connections to `:18092` and write an `ai-neuralsplice` Ansible role
+
+**Status**: EVALUATE — not deployed, no role, no OmniRoute wiring. Do not add to managed config until step 3 is justified by measurements.
 
 ## Analytics Dimensions
 
