@@ -1,0 +1,60 @@
+---
+# MeshCentral agent install — macOS x86-64 endpoint (lzkmbp2018).
+# The server-generated macOS agent is a raw binary with the server
+# URL/identity of the experiment device group embedded. `<binary> -install`
+# installs it as a launchd service. Installation requires root (become).
+#
+# MANUAL HANDOFF (not automatable): macOS TCC privacy grants. After install
+# the user MUST manually approve whatever macOS requests for the agent —
+# System Settings -> Privacy & Security -> Screen Recording, Accessibility,
+# and Full Disk Access (if file transfer/full-system operations are needed),
+# then restart the agent or endpoint if macOS requests it. Ansible cannot
+# truthfully grant or verify these approvals.
+
+- name: Check for existing meshagent process/service
+  ansible.builtin.shell: "pgrep -f meshagent >/dev/null 2>&1 && echo running || echo absent"
+  register: remote_meshcentral_macos_state
+  changed_when: false
+  failed_when: false
+  tags: ["deploy", "install"]
+
+- name: Copy server-generated macOS agent binary to endpoint
+  ansible.builtin.copy:
+    src: "{{ remote_meshcentral_agent_installer_path }}"
+    dest: "{{ remote_meshcentral_agent_macos_dir }}/meshagent"
+    mode: "0755"
+  become: true
+  when: remote_meshcentral_macos_state.stdout | trim != "running"
+  tags: ["deploy", "install"]
+
+- name: Install MeshCentral agent as launchd service
+  ansible.builtin.command:
+    argv:
+      - "{{ remote_meshcentral_agent_macos_dir }}/meshagent"
+      - "-install"
+  become: true
+  register: remote_meshcentral_macos_install
+  changed_when: true
+  when: remote_meshcentral_macos_state.stdout | trim != "running"
+  tags: ["deploy", "install"]
+
+- name: Verify meshagent is running after install
+  ansible.builtin.shell: "pgrep -f meshagent >/dev/null 2>&1 && echo running || echo absent"
+  register: remote_meshcentral_macos_state_final
+  until: remote_meshcentral_macos_state_final.stdout | trim == "running"
+  retries: 6
+  delay: 10
+  changed_when: false
+  failed_when: remote_meshcentral_macos_state_final.stdout | trim != "running"
+  when: remote_meshcentral_macos_state.stdout | trim != "running"
+  tags: ["deploy", "verify"]
+
+- name: Report macOS agent state and TCC handoff reminder
+  ansible.builtin.debug:
+    msg: >-
+      MeshCentral agent installed on {{ inventory_hostname }}. MANUAL HANDOFF
+      REQUIRED: approve macOS privacy (TCC) prompts for the agent — Screen
+      Recording, Accessibility, and Full Disk Access as needed — in System
+      Settings -> Privacy & Security, then restart the agent or endpoint if
+      macOS requests it. Ansible cannot grant or verify these approvals.
+  tags: ["deploy", "verify"]

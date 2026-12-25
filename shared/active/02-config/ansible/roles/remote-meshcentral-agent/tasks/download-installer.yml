@@ -1,0 +1,224 @@
+---
+# Fetch a server-generated MeshCentral agent installer through meshctrl.js
+# inside the running server container. Runs delegated to localhost; all
+# credential-bearing tasks are no_log. The installer is staged on the
+# controller and copied to endpoints by the platform install tasks.
+#
+# Upstream quirks verified in meshctrl.js (master, 2026-12):
+#   - agentdownload writes the installer into the container working directory
+#     and REFUSES to overwrite an existing file — a scratch directory is used
+#     and cleaned every run.
+#   - agentdownload exits with status 1 even on success; success is detected
+#     by the 'Downloaded' marker in stdout.
+#   - --id requires the 64-character hex meshid (the part after 'mesh//').
+
+- name: Set platform agent type fact
+  ansible.builtin.set_fact:
+    remote_meshcentral_agent_type: >-
+      {{ remote_meshcentral_agent_type_windows if remote_meshcentral_agent_platform == "windows"
+         else remote_meshcentral_agent_type_macos }}
+  delegate_to: localhost
+  tags: ["deploy", "installer"]
+
+- name: Prepare installer scratch directory inside server container
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ remote_meshcentral_agent_container_name }}"
+      - sh
+      - "-c"
+      - "rm -rf /tmp/mcdl && mkdir -p /tmp/mcdl"
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_agent_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  changed_when: true
+  delegate_to: localhost
+  tags: ["deploy", "installer"]
+
+- name: List MeshCentral device groups (JSON)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ remote_meshcentral_agent_container_name }}"
+      - node
+      - "{{ remote_meshcentral_agent_meshctrl_container_path }}"
+      - "--url"
+      - "wss://localhost:{{ remote_meshcentral_agent_container_port }}"
+      - "--loginuser"
+      - "{{ remote_meshcentral_agent_admin_username }}"
+      - "--loginpass"
+      - "{{ remote_meshcentral_agent_admin_password }}"
+      - "listdevicegroups"
+      - "--json"
+      - "--hex"
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_agent_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  register: remote_meshcentral_meshlist
+  changed_when: false
+  no_log: true
+  delegate_to: localhost
+  tags: ["deploy", "installer"]
+
+- name: Ensure experiment device group exists
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ remote_meshcentral_agent_container_name }}"
+      - node
+      - "{{ remote_meshcentral_agent_meshctrl_container_path }}"
+      - "--url"
+      - "wss://localhost:{{ remote_meshcentral_agent_container_port }}"
+      - "--loginuser"
+      - "{{ remote_meshcentral_agent_admin_username }}"
+      - "--loginpass"
+      - "{{ remote_meshcentral_agent_admin_password }}"
+      - "adddevicegroup"
+      - "--name"
+      - "{{ remote_meshcentral_agent_device_group }}"
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_agent_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  register: remote_meshcentral_meshcreate
+  changed_when: true
+  no_log: true
+  when: >-
+    remote_meshcentral_meshlist.stdout is not search(remote_meshcentral_agent_device_group)
+  delegate_to: localhost
+  tags: ["deploy", "installer"]
+
+- name: Re-list MeshCentral device groups (JSON)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ remote_meshcentral_agent_container_name }}"
+      - node
+      - "{{ remote_meshcentral_agent_meshctrl_container_path }}"
+      - "--url"
+      - "wss://localhost:{{ remote_meshcentral_agent_container_port }}"
+      - "--loginuser"
+      - "{{ remote_meshcentral_agent_admin_username }}"
+      - "--loginpass"
+      - "{{ remote_meshcentral_agent_admin_password }}"
+      - "listdevicegroups"
+      - "--json"
+      - "--hex"
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_agent_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  register: remote_meshcentral_meshlist_final
+  changed_when: false
+  no_log: true
+  when: >-
+    remote_meshcentral_meshlist.stdout is not search(remote_meshcentral_agent_device_group)
+  delegate_to: localhost
+  tags: ["deploy", "installer"]
+
+- name: Resolve device group meshid (fail closed when absent)
+  ansible.builtin.set_fact:
+    remote_meshcentral_meshid: >-
+      {{
+        ((remote_meshcentral_meshlist_final.stdout | default(remote_meshcentral_meshlist.stdout) | from_json)
+          | selectattr('name', 'equalto', remote_meshcentral_agent_device_group) | first)._idhex
+          | regex_replace('^0x', '')
+      }}
+  no_log: true
+  delegate_to: localhost
+  tags: ["deploy", "installer"]
+
+- name: Validate resolved meshid
+  ansible.builtin.assert:
+    that:
+      - remote_meshcentral_meshid is defined
+      - remote_meshcentral_meshid | length == 64
+    fail_msg: >-
+      Could not resolve a 64-character meshid for device group
+      '{{ remote_meshcentral_agent_device_group }}' — failing closed rather
+      than enrolling agents against unknown state.
+  no_log: true
+  delegate_to: localhost
+  tags: ["deploy", "installer"]
+
+- name: Download server-generated agent installer inside container
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ remote_meshcentral_agent_container_name }}"
+      - sh
+      - "-c"
+      - >-
+        cd /tmp/mcdl && node {{ remote_meshcentral_agent_meshctrl_container_path }}
+        --url wss://localhost:{{ remote_meshcentral_agent_container_port }}
+        --loginuser '{{ remote_meshcentral_agent_admin_username }}'
+        --loginpass '{{ remote_meshcentral_agent_admin_password }}'
+        agentdownload --type {{ remote_meshcentral_agent_type }}
+        --id {{ remote_meshcentral_meshid }}
+        --installflags {{ remote_meshcentral_agent_installflags }}
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_agent_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  register: remote_meshcentral_agentdownload
+  changed_when: true
+  # Upstream quirk: agentdownload exits 1 even on success — success is the
+  # 'Downloaded' marker in stdout.
+  failed_when: "'Downloaded' not in remote_meshcentral_agentdownload.stdout"
+  no_log: true
+  delegate_to: localhost
+  tags: ["deploy", "installer"]
+
+- name: Extract downloaded installer filename
+  ansible.builtin.set_fact:
+    remote_meshcentral_agent_installer_name: >-
+      {{ remote_meshcentral_agentdownload.stdout | regex_replace('(?s).*Downloaded \d+ byte\(s\) to "([^"]+)".*', '\\1') }}
+  no_log: true
+  delegate_to: localhost
+  tags: ["deploy", "installer"]
+
+- name: Ensure controller staging directory exists
+  ansible.builtin.file:
+    path: "{{ remote_meshcentral_agent_staging_dir }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  tags: ["deploy", "installer"]
+
+- name: Copy installer out of the container to the controller
+  ansible.builtin.command:
+    argv:
+      - docker
+      - cp
+      - "{{ remote_meshcentral_agent_container_name }}:/tmp/mcdl/{{ remote_meshcentral_agent_installer_name }}"
+      - "{{ remote_meshcentral_agent_staging_dir }}/{{ remote_meshcentral_agent_platform }}-{{ remote_meshcentral_agent_installer_name }}"
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_agent_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  changed_when: true
+  delegate_to: localhost
+  tags: ["deploy", "installer"]
+
+- name: Clean installer scratch directory inside container
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ remote_meshcentral_agent_container_name }}"
+      - rm
+      - "-rf"
+      - /tmp/mcdl
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_agent_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  changed_when: true
+  delegate_to: localhost
+  tags: ["deploy", "installer"]
+
+- name: Record staged installer path for platform install tasks
+  ansible.builtin.set_fact:
+    remote_meshcentral_agent_installer_path: "{{ remote_meshcentral_agent_staging_dir }}/{{ remote_meshcentral_agent_platform }}-{{ remote_meshcentral_agent_installer_name }}"
+  delegate_to: localhost
+  tags: ["deploy", "installer"]
