@@ -1,0 +1,188 @@
+---
+# KuKu Remote private relay — deployment on Windows Docker Desktop
+#
+# Pattern note: every Docker resource task below uses a community.docker
+# module with `delegate_to: localhost`, so the module executes with the
+# controller's Python (which has the docker SDK in the devbox env), never
+# with the Windows remote interpreter (Ansible core basic.py imports grp,
+# Unix-only). The modules connect to the Windows Docker Desktop daemon
+# through `docker_host: ssh://<windows-tailnet-endpoint>` (the system SSH
+# configuration and keys) and a credential-free DOCKER_CONFIG — the exact
+# established endpoint/config pattern copied from the croc-relay,
+# stirling-pdf, and vpn-nordvpn-windows roles. No Docker Compose anywhere.
+#
+# Rollback: see README.md "Rollback" section — stop/remove the container,
+# remove the dedicated network, and preserve the data volume by default.
+
+# ============================================================================
+# Validate required variables
+# ============================================================================
+- name: Validate required KuKu relay variables are defined
+  ansible.builtin.assert:
+    that:
+      - remote_kuku_relay_container_name is defined
+      - remote_kuku_relay_image is defined
+      - remote_kuku_relay_image_tag is defined
+      - remote_kuku_relay_image_tag != "latest"
+      - remote_kuku_relay_network_name is defined
+      - remote_kuku_relay_data_volume is defined
+      - remote_kuku_relay_port_host is defined
+      - remote_kuku_relay_port_container is defined
+      - remote_kuku_relay_docker_host is defined
+      - remote_kuku_relay_access_key is defined
+      - remote_kuku_relay_access_key | length >= 32
+    fail_msg: >-
+      Missing or invalid KuKu relay variables. The access key must come from
+      vault key vault_kuku_relay_access_key (>= 32 chars of entropy). See the
+      role README for the vault handoff instructions.
+    success_msg: "All required KuKu relay variables are defined."
+  tags: ["always", "validate"]
+
+# ============================================================================
+# Network — dedicated bridge, Tailscale/LAN only (no Traefik)
+# ============================================================================
+- name: Ensure KuKu relay Docker network exists
+  community.docker.docker_network:
+    name: "{{ remote_kuku_relay_network_name }}"
+    driver: "{{ infra_network_remote_kuku_network_mode | default('bridge') }}"
+    state: present
+    docker_host: "{{ remote_kuku_relay_docker_host }}"
+  environment:
+    DOCKER_CONFIG: "{{ remote_kuku_relay_docker_config }}"
+  delegate_to: localhost
+  tags: ["deploy", "network"]
+
+# ============================================================================
+# Volume — named volume at /data (verified upstream state path). The image
+# pre-creates /data owned by the non-root `kuku` user; Docker named volumes
+# inherit image directory ownership on first use, so no volume-init pass is
+# required.
+# ============================================================================
+- name: Ensure KuKu relay data volume exists
+  community.docker.docker_volume:
+    name: "{{ remote_kuku_relay_data_volume }}"
+    state: present
+    docker_host: "{{ remote_kuku_relay_docker_host }}"
+  environment:
+    DOCKER_CONFIG: "{{ remote_kuku_relay_docker_config }}"
+  delegate_to: localhost
+  tags: ["deploy", "volume"]
+
+# ============================================================================
+# Image — pinned tag, always pull so digest drift on the same tag converges
+# ============================================================================
+- name: Pull KuKu relay image
+  community.docker.docker_image:
+    name: "{{ remote_kuku_relay_image }}"
+    tag: "{{ remote_kuku_relay_image_tag }}"
+    source: pull
+    force_source: true
+    docker_host: "{{ remote_kuku_relay_docker_host }}"
+  environment:
+    DOCKER_CONFIG: "{{ remote_kuku_relay_docker_config }}"
+  delegate_to: localhost
+  tags: ["deploy", "pull"]
+
+# ============================================================================
+# Container — publishes BOTH TCP and UDP on the relay port (upstream uses the
+# same port for relay WebSocket/TCP and KRP-UDP/STUN hole-punching).
+# Config/env drift triggers recreate through the default strict comparisons
+# behavior; the image is pinned so recreation only happens on real changes.
+# ============================================================================
+- name: Deploy KuKu relay container
+  community.docker.docker_container:
+    name: "{{ remote_kuku_relay_container_name }}"
+    image: "{{ remote_kuku_relay_image }}:{{ remote_kuku_relay_image_tag }}"
+    pull: true
+    state: started
+    restart_policy: unless-stopped
+    network_mode: "{{ remote_kuku_relay_network_name }}"
+    published_ports:
+      - "{{ remote_kuku_relay_port_host }}:{{ remote_kuku_relay_port_container }}/tcp"
+      - "{{ remote_kuku_relay_port_host }}:{{ remote_kuku_relay_port_container }}/udp"
+    volumes:
+      - "{{ remote_kuku_relay_data_volume }}:/data:rw"
+    env:
+      RELAY_MODE: "self-hosted"
+      RELAY_HOST: "0.0.0.0"  # project-lint: disable — in-container bind address, not a host mutation
+      RELAY_PORT: "{{ remote_kuku_relay_port_container | string }}"
+      RELAY_PUBLIC_PORT: "{{ remote_kuku_relay_port_host | string }}"
+      RELAY_PUBLIC_URL: "{{ remote_kuku_relay_ws_url }}"
+      RELAY_AUTO_UPDATE: "false"
+      KUKU_RELAY_KEY: "{{ remote_kuku_relay_access_key | string }}"
+      TZ: "{{ remote_kuku_relay_tz }}"
+    log_driver: json-file
+    log_options:
+      max-size: "{{ remote_kuku_relay_log_max_size }}"
+      max-file: "{{ remote_kuku_relay_log_max_file }}"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://{{ infra_network_bind_localhost | default('127.0.0.1') }}:{{ remote_kuku_relay_port_container }}/healthz\" || exit 1"]
+      interval: "{{ remote_kuku_relay_healthcheck_interval }}"
+      timeout: "{{ remote_kuku_relay_healthcheck_timeout }}"
+      retries: "{{ remote_kuku_relay_healthcheck_retries }}"
+      start_period: "{{ remote_kuku_relay_healthcheck_start_period }}"
+    security_opts:
+      - "no-new-privileges:true"
+    docker_host: "{{ remote_kuku_relay_docker_host }}"
+  environment:
+    DOCKER_CONFIG: "{{ remote_kuku_relay_docker_config }}"
+  delegate_to: localhost
+  no_log: true  # KUKU_RELAY_KEY — never transcript the access key
+  tags: ["deploy", "container"]
+
+# ============================================================================
+# Wait for health
+# ============================================================================
+- name: Wait for KuKu relay container to be healthy
+  ansible.builtin.command: >-
+    docker inspect --format '{% raw %}{{.State.Health.Status}}{% endraw %}' {{ remote_kuku_relay_container_name }}
+  environment:
+    DOCKER_HOST: "{{ remote_kuku_relay_docker_host }}"
+    DOCKER_CONFIG: "{{ remote_kuku_relay_docker_config }}"
+  delegate_to: localhost
+  register: remote_kuku_relay_health
+  until: remote_kuku_relay_health.stdout == "healthy"
+  retries: "{{ remote_kuku_relay_health_verify_retries }}"
+  delay: "{{ remote_kuku_relay_health_verify_delay }}"
+  changed_when: false
+  ignore_errors: true
+  when:
+    - remote_kuku_relay_verify_health | bool
+    - not ansible_check_mode
+  tags: ["deploy", "container"]
+
+# ============================================================================
+# Status report — no secret values
+# ============================================================================
+- name: Get KuKu relay container status
+  ansible.builtin.command: >-
+    docker inspect --format '{% raw %}{{.Name}}={{.State.Status}} health={{.State.Health.Status}} image={{.Config.Image}}{% endraw %}'
+    {{ remote_kuku_relay_container_name }}
+  environment:
+    DOCKER_HOST: "{{ remote_kuku_relay_docker_host }}"
+    DOCKER_CONFIG: "{{ remote_kuku_relay_docker_config }}"
+  delegate_to: localhost
+  register: remote_kuku_relay_status
+  changed_when: false
+  ignore_errors: true
+  when: not ansible_check_mode
+  tags: ["always", "info"]
+
+- name: Report KuKu relay status
+  ansible.builtin.debug:
+    msg: |
+      KuKu relay deployed (EXPERIMENTAL — pre-1.0):
+        - Host: {{ inventory_hostname }}
+        - Container: {{ remote_kuku_relay_container_name }}
+        - Image: {{ remote_kuku_relay_image }}:{{ remote_kuku_relay_image_tag }}
+        - Network: {{ remote_kuku_relay_network_name }}
+        - Volume: {{ remote_kuku_relay_data_volume }} mounted at /data
+        - Ports: {{ remote_kuku_relay_port_host }}:{{ remote_kuku_relay_port_container }}/tcp AND /udp
+        - Client endpoint: {{ remote_kuku_relay_ws_url }}
+        - Status: {{ remote_kuku_relay_status.stdout | default('unknown (check mode or inspect failed)') }}
+        - Access key: vault-managed (vault_kuku_relay_access_key) — never printed.
+      Post-deployment smoke checks (orchestrator step):
+        - docker ps shows the container running and healthy
+        - TCP and UDP listeners bound on the configured host port
+        - clients reach the relay over Tailscale/LAN at the endpoint above
+  tags: ["always", "info"]
