@@ -1,0 +1,29 @@
+---
+# ProxyFarm handlers — restart via docker CLI over the ssh tunnel
+# (delegate_to: localhost + DOCKER_HOST env; never community.docker
+# state: restarted, which cannot run against the Windows target).
+
+- name: restart proxyfarm-console
+  ansible.builtin.command: "docker restart {{ proxy_proxyfarm_container_name_console }}"
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+  delegate_to: localhost
+  changed_when: true
+  tags: ["restart"]
+
+- name: restart proxyfarm-api
+  ansible.builtin.command: "docker restart {{ proxy_proxyfarm_container_name_api }}"
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+  delegate_to: localhost
+  changed_when: true
+  no_log: true
+  tags: ["restart"]
+
+- name: restart proxyfarm-scheduler
+  ansible.builtin.command: "docker restart {{ proxy_proxyfarm_container_name_scheduler }}"
+  environment:
+    DOCKER_HOST: "{{ proxy_proxyfarm_docker_host }}"
+  delegate_to: localhost
+  changed_when: true
+  tags: ["restart"]
