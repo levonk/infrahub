@@ -45,9 +45,12 @@ flowchart LR
         TTS["TTS\ntext-to-speech\n(planned)"]
         DECIDE["Decision model\ngeneral-purpose decisioning\nsupport for agents (planned)"]
         PLLM["Private LLM\nkckinai-vllm :8002\n+ abliterated :8008"]
+        EMB["Embeddings\njina-embeddings-v5-small\n(vLLM pooling, ~2 GB VRAM)"]
+        DORY["Dory2.0 4B\nlooped LLM, 1-4 loops\n(EVALUATE — decision/private)"]
         NS["NeuralSplice :18092\ninference compositor\n(EVALUATE)"]
         STT --> DECIDE --> PLLM --> TTS
         NS -. "wraps unmodified\nvLLM/SGLang" .-> PLLM
+        DORY -. "candidate weights for\ndecision model / private LLM" .-> DECIDE
     end
 
     subgraph Remote["Remote Server (OCI cloud)"]
@@ -88,6 +91,7 @@ flowchart LR
     DEVINC -. "tool calls (planned)" .-> TREG
     OR -. "private inference leaf\n(local, no egress)" .-> PLLM
     OR -. "if adopted: leaf repoints\nto :18092 (evaluate)" .-> NS
+    AMEM -. "memory embeddings\n(planned)" .-> EMB
     ORCASRV <-. "voice round-trip\nmic in / audio out" .-> STT
     TTS -. "spoken responses" .-> ORCASRV
     LIT -- "forwards traces" -.-> LF
@@ -121,6 +125,10 @@ Agent LLM requests currently egress through Iron-Proxy directly to the Internet.
 This is a topology decision, not a pipeline architecture decision. See `shared/docs/pipelines/web/complete-web-proxy-chain.md` for the web proxy chain details.
 
 ## Recent Changes
+
+**2026-12-25**: Added embedding model selection and NVIDIA Dory2.0 as kckinai node components
+- **Embedding model**: `jinaai/jina-embeddings-v5-text-small` selected — 677M params, ~2 GB VRAM, highest MTEB score of any sub-1B multilingual embedder (71.7 English v2 / 67.7 MMTEB), 32K context, 1024-dim Matryoshka-truncatable vectors, native vLLM pooling support. Runs on kckinai alongside the LLM endpoints; serves agent memory (agentmemory/paxm), RAG, and decisioning support. Alternative if it disappoints: Qwen3-Embedding-0.6B (0.64 GB at Q8_0). See the "Embedding Model (kckinai)" section
+- **Dory2.0 4B** (https://research.nvidia.com/labs/nemotron/dory2.0/, published 2026-12-22) documented as an EVALUATE candidate for the node's decision model and/or private LLM slots: a looped 4B hybrid GDP-attention model whose accuracy scales with per-request loop count (1-4 loops, 43.3→58.6 average; SWE-bench 47.1→65.5), 256K context, weights in BF16/NVFP4/GGUF — NVFP4 is native to Blackwell, making it a natural GB10 fit. See the "Dory2.0 (Evaluation Candidate)" section
 
 **2026-12-25**: Added NeuralSplice as an evaluation candidate at the kckinai leaf
 - NeuralSplice (https://github.com/joshuaswarren/neuralsplice) is an inference compositor/control plane that wraps unmodified local engines (vLLM, SGLang, llama.cpp, MLX…) behind one OpenAI-compatible port (`:18092`), adding adaptive speculative decoding (Neural Reflex), cross-engine KV-cache reuse/splicing (xkv-bridge), and Apple-ANE acceleration (Neural Conductor — irrelevant on GB10)
@@ -369,7 +377,9 @@ LOCAL MACHINE
 PRIVATE LLM TERMINAL NODE — kckinai (NVIDIA DGX Spark, GB10)
   ├─ STT: whisper-server (deployed — whisper.cpp CUDA, :8178; mic input from Orca clients)
   ├─ TTS (planned — spoken responses back to Orca clients)
-  ├─ Decision model (planned — general-purpose decisioning support for agents)
+  ├─ Decision model (planned — general-purpose decisioning support for agents;
+  │   Dory2.0 4B is the evaluate candidate)
+  ├─ Embeddings: jina-embeddings-v5-text-small (selected — vLLM pooling, ~2 GB VRAM)
   └─ Private LLM: kckinai-vllm :8002 (+ opt-in abliterated :8008) — OmniRoute provider leaf, no egress
 ```
 
@@ -662,6 +672,37 @@ NeuralSplice (https://github.com/joshuaswarren/neuralsplice, Apache-2.0) is an i
 3. Adopt only on measured improvement: repoint OmniRoute's kckinai leaf connections to `:18092` and write an `ai-neuralsplice` Ansible role
 
 **Status**: EVALUATE — not deployed, no role, no OmniRoute wiring. Do not add to managed config until step 3 is justified by measurements.
+
+### Embedding Model (kckinai)
+
+**Selected: `jinaai/jina-embeddings-v5-text-small`** (released 2026-02-18) — the best quality-per-VRAM embedder available for this node:
+
+- **677M params, ~2 GB VRAM** (bf16, vLLM) — fits on kckinai's GB10 alongside the LLM endpoints without meaningful contention
+- **Highest MTEB of any sub-1B multilingual embedder**: 71.7 English v2, 67.7 MMTEB, 119+ languages including code
+- **32K-token context** — matches agent-scale chunks (large file fragments, conversation history)
+- **1024-dim Matryoshka embeddings** — truncatable to 32–1024 dims and robust under binary quantization, so memory-store size/speed can be tuned per use case
+- **Native vLLM support** (`JinaEmbeddingsV5Model`, `--runner pooling`); also runs in SGLang/llama.cpp/Ollama. Task-specific pre-merged variants: `-retrieval` (the default for memory/RAG), `-text-matching`, `-classification`, `-clustering`
+
+**Consumers**: agentmemory + paxm semantic memory search (currently neither uses embeddings — this is the upgrade path), RAG over project/ops docs, decision-support retrieval for agents on the DGX Spark node.
+
+**Deployment notes** (when implemented): vLLM pooling endpoint on kckinai over Tailscale, OpenAI-compatible `/v1/embeddings`; no Internet egress needed at runtime after weight pull. **Fallback**: Qwen3-Embedding-0.6B (Apache-2.0, 0.64 GB at Q8_0, five runtimes) if jina v5 underperforms on real memory-search workloads. No Ansible role exists yet — creating one (`ai-embeddings` or folded into the kckinai inference host playbook) is the implementation task.
+
+### Dory2.0 (Evaluation Candidate — decision model / private LLM weights)
+
+NVIDIA Nemotron-Labs **Dory2.0 4B** (https://research.nvidia.com/labs/nemotron/dory2.0/, published 2026-12-22) is a looped language model: one checkpoint serves multiple compute budgets because accuracy scales with a per-request **loop count** (the shared 24-layer recurrent block runs 1–4 times per token — compute without parameters).
+
+**Why it fits this node:**
+
+- **Elastic compute per request**: loop count is a request-time dial — cheap/fast decisions at 1 loop (same serving cost as a standard 4B), hard problems at 4 loops (AIME25 74.8→94.6, SWE-bench Verified 47.1→65.5, 13-benchmark average 43.3→58.6). At 4 loops it competes with models several times its size — exactly the tradeoff a local decision-support model needs
+- **Token-efficient reasoning**: 44% fewer output tokens at 4 loops with *higher* accuracy; cost per solved task is lower at 2 loops than 1 on 10 of 13 benchmarks
+- **Memory-friendly on GB10**: 4B params; weights ship in **NVFP4** (native Blackwell precision), BF16, and GGUF. Hybrid Gated DeltaProduct layers have fixed-size state — memory does NOT grow with context length; last-loop KV caching keeps attention KV at one-loop size regardless of loop count. **256K context**
+- **Self-speculative decoding**: drafts at 1 loop, verifies at 4 — up to 1.78x faster decode without a separate draft model (relevant to the NeuralSplice evaluation; native capability may reduce the need for an external compositor)
+
+**Candidate roles on kckinai**: (a) the **decision model** — general-purpose decisioning support for agents, where elastic loops let trivial decisions stay cheap; (b) a strong small **private LLM** option alongside the larger vLLM endpoints for privacy-sensitive-but-latency-sensitive requests.
+
+**Skepticism/caveats**: vendor benchmarks are NVIDIA's own harness; looped inference needs serving-stack support for the loop-count dial (verify vLLM/SGLang/llama.cpp integration before committing — GGUF exists as a fallback); brand-new release (3 days old), expect rough edges.
+
+**Status**: EVALUATE — no deployment, no role. First step: pull the NVFP4 or GGUF weights onto kckinai and smoke-test decisioning prompts against the current endpoints.
 
 ## Analytics Dimensions
 
