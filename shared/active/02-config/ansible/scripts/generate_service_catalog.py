@@ -297,6 +297,22 @@ def format_storage(svc: dict, all_vars: dict) -> str:
                     found.append(f"`{val}`")
 
     if not found:
+        explicit = svc.get("storage") or []
+        if isinstance(explicit, str):
+            explicit = [explicit]
+        rendered = []
+        for item in explicit:
+            resolved = resolve_vars(str(item), all_vars).strip()
+            if not resolved:
+                continue
+            token, sep, rest = resolved.partition(" ")
+            if token in all_vars:
+                token = resolve_vars(all_vars[token], all_vars)
+            if token.startswith("/") or token.endswith("-volume"):
+                resolved = f"`{token}`" + (f" {rest}" if rest else "")
+            rendered.append(resolved)
+        if rendered:
+            return "<br>".join(rendered)
         return "—"
     return "<br>".join(found)
 
