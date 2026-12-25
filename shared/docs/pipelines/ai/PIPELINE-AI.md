@@ -48,8 +48,10 @@ flowchart LR
         EMB["Embeddings\njina-embeddings-v5-small\n(vLLM pooling, ~2 GB VRAM)"]
         DORY["Dory2.0 4B\nlooped LLM, 1-4 loops\n(EVALUATE — decision/private)"]
         NS["NeuralSplice :18092\ninference compositor\n(EVALUATE)"]
+        VRTR["vLLM Router\ncache-aware LB + P/D disaggregation\n(DEFER — needs 2nd inference host)"]
         STT --> DECIDE --> PLLM --> TTS
         NS -. "wraps unmodified\nvLLM/SGLang" .-> PLLM
+        VRTR -. "if deployed: routes to leaf\nworkers incl. future hosts" .-> PLLM
         DORY -. "candidate weights for\ndecision model / private LLM" .-> DECIDE
     end
 
@@ -91,6 +93,7 @@ flowchart LR
     DEVINC -. "tool calls (planned)" .-> TREG
     OR -. "private inference leaf\n(local, no egress)" .-> PLLM
     OR -. "if adopted: leaf repoints\nto :18092 (evaluate)" .-> NS
+    OR -. "leaf-local layer, never serial\n(DEFER)" .-> VRTR
     AMEM -. "memory embeddings\n(planned)" .-> EMB
     ORCASRV <-. "voice round-trip\nmic in / audio out" .-> STT
     TTS -. "spoken responses" .-> ORCASRV
@@ -112,6 +115,7 @@ flowchart LR
         DASH["AI Dashboard Proxy 1/2 + DB\nAnalytics collectors\n(Phase 4)"]
         PRIV["Privacy Orchestrator\nStandalone PII service\n(Phase 5)"]
         TREGPHASE["Iron-Proxy-gated treg integration\n(Phase 6 remainder — tool call\nkey management)"]
+        VRTRDEF["vLLM Router + 2nd inference host\n(Mac Studio decode node,\nP/D disaggregation — DEFER)"]
     end
 ```
 
@@ -125,6 +129,10 @@ Agent LLM requests currently egress through Iron-Proxy directly to the Internet.
 This is a topology decision, not a pipeline architecture decision. See `shared/docs/pipelines/web/complete-web-proxy-chain.md` for the web proxy chain details.
 
 ## Recent Changes
+
+**2026-12-25**: Added vLLM Router as a DEFER leaf-local layer keyed to a future second inference host
+- vLLM Router (https://github.com/vllm-project/router) evaluated: cache-aware load balancing, prefill/decode disaggregation, admission control — but useless on a single-worker leaf and overlapping with OmniRoute. Status: **DEFER**, diagrammed as a leaf-local node under OmniRoute (never a serial pipeline stage)
+- **Revisit trigger**: the eventual Mac Studio inference machine. P/D disaggregation then becomes architecturally natural — prefill is compute-bound (GB10's Blackwell tensor cores + NVFP4), decode is memory-bandwidth-bound (Mac Studio's high unified-memory bandwidth) — see the "vLLM Router (Deferred)" section
 
 **2026-12-25**: Added embedding model selection and NVIDIA Dory2.0 as kckinai node components
 - **Embedding model**: `jinaai/jina-embeddings-v5-text-small` selected — 677M params, ~2 GB VRAM, highest MTEB score of any sub-1B multilingual embedder (71.7 English v2 / 67.7 MMTEB), 32K context, 1024-dim Matryoshka-truncatable vectors, native vLLM pooling support. Runs on kckinai alongside the LLM endpoints; serves agent memory (agentmemory/paxm), RAG, and decisioning support. Alternative if it disappoints: Qwen3-Embedding-0.6B (0.64 GB at Q8_0). See the "Embedding Model (kckinai)" section
@@ -703,6 +711,22 @@ NVIDIA Nemotron-Labs **Dory2.0 4B** (https://research.nvidia.com/labs/nemotron/d
 **Skepticism/caveats**: vendor benchmarks are NVIDIA's own harness; looped inference needs serving-stack support for the loop-count dial (verify vLLM/SGLang/llama.cpp integration before committing — GGUF exists as a fallback); brand-new release (3 days old), expect rough edges.
 
 **Status**: EVALUATE — no deployment, no role. First step: pull the NVFP4 or GGUF weights onto kckinai and smoke-test decisioning prompts against the current endpoints.
+
+### vLLM Router (Deferred — keyed to a second inference host)
+
+vLLM Router (https://github.com/vllm-project/router) is a high-performance request-forwarding layer for large-scale vLLM deployments: cache-aware/consistent-hash load balancing across worker replicas, prefill/decode (P/D) disaggregation, admission control for agent workloads, and Kubernetes-native service discovery.
+
+**Placement if ever adopted**: leaf-local, **under OmniRoute** (OmniRoute → vLLM Router → leaf workers) — never a serial pipeline stage. Cloud and free-tier providers never see it. It must not be confused with OmniRoute's role: OmniRoute chooses *which provider*; vLLM Router would choose *which local worker* inside the private leaf.
+
+**Why not today**: single inference host with one worker per engine makes load balancing a no-op; P/D disaggregation on a single unified-memory chip buys nothing and pays KV-transfer overhead; two overlapping routers (OmniRoute + vLLM Router) would distort each other's health/latency signals; kv-aware routing affinity is weakened anyway because LiteLLM PII masking and Headroom compression mutate prompts upstream; discovery is Kubernetes-native while this fleet is Ansible/Docker.
+
+**Revisit triggers** (any one suffices):
+
+1. **The eventual Mac Studio inference machine** — the strongest trigger. P/D disaggregation becomes architecturally natural across the two nodes: prefill is compute-bound and belongs on kckinai (GB10 Blackwell tensor cores, NVFP4), decode is memory-bandwidth-bound and belongs on the Mac Studio (high unified-memory bandwidth, large KV capacity). The router's `--vllm-pd-disaggregation` mode with consistent-hash prefill/decode policies is designed for exactly this split
+2. A second DGX Spark or any additional vLLM worker host joins the tailnet — even without disaggregation, cache-aware balancing across 2+ replicas improves prefix-cache hit rates
+3. Multi-replica data parallelism on a larger node (`--intra-node-data-parallel-size` DP-aware routing)
+
+**Status**: DEFER — on the radar, no evaluation work scheduled. Do not deploy before a second inference host exists.
 
 ## Analytics Dimensions
 
