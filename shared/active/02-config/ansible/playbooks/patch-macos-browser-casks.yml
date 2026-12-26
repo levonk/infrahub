@@ -30,6 +30,11 @@
         app_path: "/Applications/Microsoft Edge.app"
         minimum_version: "159.0.4402.72"
     macos_browser_security_brew_bin: "{{ '/opt/homebrew/bin/brew' if ansible_facts['architecture'] == 'arm64' else '/usr/local/bin/brew' }}"
+    # Homebrew casks install GUI apps for the daily-use account, not the
+    # Ansible admin account. Run brew as that owner so Homebrew can use its
+    # documented uninstall/reinstall path without requiring an SSH-session
+    # App Management TCC grant for apps owned by another user.
+    macos_browser_security_brew_user: "{{ macos_gui_user | default(ansible_user) }}"
 
   tasks:
     - name: "PATCH-BROWSER-CASKS | Validate target platform"
@@ -85,6 +90,8 @@
       community.general.homebrew_cask:
         name: "{{ item.key }}"
         state: upgraded
+      become: true
+      become_user: "{{ macos_browser_security_brew_user }}"
       register: browser_security_upgrade
       loop: "{{ macos_browser_security_casks | dict2items }}"
       tags: ["patch-browser-casks", "remediate"]
