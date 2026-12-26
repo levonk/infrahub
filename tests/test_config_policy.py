@@ -334,6 +334,34 @@ class TestMacPowerPolicy(unittest.TestCase):
         self.assertGreater(values[0], 0)
 
 
+class TestMacosBrowserCaskPatchPolicy(unittest.TestCase):
+    """Scoped browser security patch lane for macOS Homebrew casks."""
+
+    @classmethod
+    def setUpClass(cls):
+        playbook_path = ANSIBLE / "playbooks" / "patch-macos-browser-casks.yml"
+        playbook = _load_yaml(playbook_path)
+        assert isinstance(playbook, list), f"{playbook_path.name} did not parse to a play list"
+        cls.play = playbook[0]
+
+    def test_scope_is_exactly_chrome_and_edge(self):
+        casks = self.play["vars"]["macos_browser_security_casks"]
+        self.assertEqual(set(casks), {"google-chrome", "microsoft-edge"})
+        self.assertEqual(casks["google-chrome"]["minimum_version"], "159.0.8154.113")
+        self.assertEqual(casks["microsoft-edge"]["minimum_version"], "159.0.4402.72")
+
+    def test_remediation_is_per_cask_not_upgrade_all(self):
+        upgrade_tasks = [
+            task for task in self.play["tasks"]
+            if "community.general.homebrew_cask" in task
+        ]
+        self.assertEqual(len(upgrade_tasks), 1)
+        module_args = upgrade_tasks[0]["community.general.homebrew_cask"]
+        self.assertEqual(module_args["state"], "upgraded")
+        self.assertNotIn("upgrade_all", module_args)
+        self.assertEqual(upgrade_tasks[0]["loop"], "{{ macos_browser_security_casks | dict2items }}")
+
+
 class TestOrcaInteractiveInstallPolicy(unittest.TestCase):
     """Coverage and pinning policy for Orca on interactive machines."""
 
