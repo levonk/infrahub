@@ -1,0 +1,166 @@
+---
+# Security Patch: Chromium browser Homebrew casks on macOS
+#
+# Evidence (2026-12-26): Chrome 159.0.8154.112/.113 fixes 16 security
+# issues including Critical CVE-2026-155242 (use-after-free in FileAPI).
+# Edge 159.0.4402.72 carries the matching Chromium security fixes.
+#
+# Scope: upgrades only the google-chrome and microsoft-edge Homebrew casks.
+# This is deliberately narrower than a nix-darwin activation, whose
+# homebrew.onActivation.upgrade behavior upgrades every outdated brew and
+# cask on the host. Run with --limit for the approved host scope.
+#
+# Usage:
+#   ansible-playbook \
+#     -i levonk/active/02-config/ansible/inventories/macos-hosts.yml \
+#     shared/active/02-config/ansible/playbooks/patch-macos-browser-casks.yml \
+#     --vault-password-file ~/.ansible/vault_password \
+#     --limit lzkmm2026
+
+- name: "Patch Chromium browser casks — macOS hosts"
+  hosts: macos_hosts
+  gather_facts: true
+  become: false
+  vars:
+    macos_browser_security_casks:
+      google-chrome:
+        app_path: "/Applications/Google Chrome.app"
+        minimum_version: "159.0.8154.113"
+      microsoft-edge:
+        app_path: "/Applications/Microsoft Edge.app"
+        minimum_version: "159.0.4402.72"
+    macos_browser_security_brew_bin: "{{ '/opt/homebrew/bin/brew' if ansible_facts['architecture'] == 'arm64' else '/usr/local/bin/brew' }}"
+
+  tasks:
+    - name: "PATCH-BROWSER-CASKS | Validate target platform"
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == "MacOSX"
+        fail_msg: "This playbook only supports macOS inventory targets."
+      tags: ["patch-browser-casks", "validate"]
+
+    - name: "PATCH-BROWSER-CASKS | Check Homebrew executable"
+      ansible.builtin.stat:
+        path: "{{ macos_browser_security_brew_bin }}"
+      register: browser_security_brew_stat
+      tags: ["patch-browser-casks", "audit"]
+
+    - name: "PATCH-BROWSER-CASKS | Require Homebrew"
+      ansible.builtin.assert:
+        that:
+          - browser_security_brew_stat.stat.exists
+        fail_msg: "{{ macos_browser_security_brew_bin }} is missing; run the macOS bootstrap/configure lane first."
+      tags: ["patch-browser-casks", "validate"]
+
+    - name: "PATCH-BROWSER-CASKS | Audit scoped cask state before remediation"
+      ansible.builtin.command:
+        argv:
+          - "{{ macos_browser_security_brew_bin }}"
+          - outdated
+          - --cask
+          - --json=v2
+          - google-chrome
+          - microsoft-edge
+      register: browser_security_brew_before
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      tags: ["patch-browser-casks", "audit"]
+
+    - name: "PATCH-BROWSER-CASKS | Audit browser bundle versions before remediation"
+      ansible.builtin.command:
+        argv:
+          - /usr/libexec/PlistBuddy
+          - -c
+          - "Print :CFBundleShortVersionString"
+          - "{{ item.value.app_path }}/Contents/Info.plist"
+      register: browser_security_versions_before
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      loop: "{{ macos_browser_security_casks | dict2items }}"
+      tags: ["patch-browser-casks", "audit"]
+
+    - name: "PATCH-BROWSER-CASKS | Upgrade only the scoped browser casks"
+      community.general.homebrew_cask:
+        name: "{{ item.key }}"
+        state: upgraded
+      register: browser_security_upgrade
+      loop: "{{ macos_browser_security_casks | dict2items }}"
+      tags: ["patch-browser-casks", "remediate"]
+
+    - name: "PATCH-BROWSER-CASKS | Audit scoped cask state after remediation"
+      ansible.builtin.command:
+        argv:
+          - "{{ macos_browser_security_brew_bin }}"
+          - outdated
+          - --cask
+          - --json=v2
+          - google-chrome
+          - microsoft-edge
+      register: browser_security_brew_after
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      tags: ["patch-browser-casks", "verify"]
+
+    - name: "PATCH-BROWSER-CASKS | Parse post-remediation cask audit"
+      ansible.builtin.set_fact:
+        browser_security_outdated_after: "{{ browser_security_brew_after.stdout | from_json }}"
+      tags: ["patch-browser-casks", "verify"]
+
+    - name: "PATCH-BROWSER-CASKS | Audit browser bundle versions after remediation"
+      ansible.builtin.command:
+        argv:
+          - /usr/libexec/PlistBuddy
+          - -c
+          - "Print :CFBundleShortVersionString"
+          - "{{ item.value.app_path }}/Contents/Info.plist"
+      register: browser_security_versions_after
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      loop: "{{ macos_browser_security_casks | dict2items }}"
+      tags: ["patch-browser-casks", "verify"]
+
+    - name: "PATCH-BROWSER-CASKS | Verify patched bundle versions meet the security floor"
+      ansible.builtin.assert:
+        that:
+          - (item.stdout | default('0')) is version(item.item.value.minimum_version, '>=')
+        fail_msg: >-
+          {{ item.item.key }} is at bundle version
+          {{ item.stdout | default('missing') }}, expected at least
+          {{ item.item.value.minimum_version }}.
+      loop: "{{ browser_security_versions_after.results }}"
+      when: not ansible_check_mode
+      tags: ["patch-browser-casks", "verify"]
+
+    - name: "PATCH-BROWSER-CASKS | Verify no scoped cask remains outdated"
+      ansible.builtin.assert:
+        that:
+          - browser_security_outdated_after.casks | length == 0
+        fail_msg: "Scoped browser casks remain outdated: {{ browser_security_outdated_after.casks }}"
+      when: not ansible_check_mode
+      tags: ["patch-browser-casks", "verify"]
+
+    - name: "PATCH-BROWSER-CASKS | Check for running browser processes"
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/pgrep
+          - -f
+          - "Google Chrome|Microsoft Edge"
+      register: browser_security_running_processes
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      tags: ["patch-browser-casks", "verify"]
+
+    - name: "PATCH-BROWSER-CASKS | Report outcome"
+      ansible.builtin.debug:
+        msg: |
+          Browser cask patch completed for {{ inventory_hostname }}.
+          Bundle versions before: {{ browser_security_versions_before.results | map(attribute='item.key') | zip(browser_security_versions_before.results | map(attribute='stdout', default='missing')) | map('join', '=') | join(', ') }}
+          Bundle versions after: {{ browser_security_versions_after.results | map(attribute='item.key') | zip(browser_security_versions_after.results | map(attribute='stdout', default='missing')) | map('join', '=') | join(', ') }}
+          Scoped casks still outdated: {{ browser_security_outdated_after.casks | length }}
+          Running browser process count requiring a user/browser restart to load the patched binaries: {{ browser_security_running_processes.stdout_lines | default([], true) | length if browser_security_running_processes.rc == 0 else 0 }}
+      tags: ["patch-browser-casks", "verify"]
