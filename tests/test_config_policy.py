@@ -360,6 +360,8 @@ class TestMacosBrowserCaskPatchPolicy(unittest.TestCase):
         self.assertEqual(module_args["state"], "upgraded")
         self.assertNotIn("upgrade_all", module_args)
         self.assertEqual(upgrade_tasks[0]["loop"], "{{ macos_browser_security_casks | dict2items }}")
+        self.assertTrue(upgrade_tasks[0]["become"])
+        self.assertEqual(upgrade_tasks[0]["become_user"], "{{ macos_browser_security_brew_user }}")
 
 
 class TestOrcaInteractiveInstallPolicy(unittest.TestCase):
