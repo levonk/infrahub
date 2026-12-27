@@ -1,0 +1,21 @@
+--- a/scheduler.py
++++ b/scheduler.py
+@@ -13,6 +13,7 @@
+ 
+ import concurrent.futures
+ import hashlib
++import os
+ import json
+ import re
+ import sys
+@@ -300,7 +301,9 @@
+ def run_health_pass():
+     import subprocess
+     cdb = str(DATA / "proxydb.sqlite")
+-    for cargs in (["sync"], ["recheck", "--batch", "10000", "--workers", "300"]):
++    batch = os.environ.get("PROXYFARM_RECHECK_BATCH", "10000")
++    workers = os.environ.get("PROXYFARM_RECHECK_WORKERS", "300")
++    for cargs in (["sync"], ["recheck", "--batch", batch, "--workers", workers]):
+         try:
+             r = subprocess.run(
+                 [sys.executable, "-I", str(BASE / "checker.py"), *cargs, "--db", cdb],

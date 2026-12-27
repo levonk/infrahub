@@ -19,6 +19,7 @@ RUN apt-get update \
 COPY pnpm-lock.yaml /build/pnpm-lock.yaml
 COPY pnpm-workspace.yaml /build/pnpm-workspace.yaml
 COPY patches/disable-api-check.patch /build/patches/disable-api-check.patch
+COPY patches/tune-scheduler-concurrency.patch /build/patches/tune-scheduler-concurrency.patch
 
 RUN curl -fsSL "https://github.com/samiahraf/proxy-server/archive/${UPSTREAM_COMMIT}.tar.gz" -o proxy-server.tar.gz \
     && { printf '%s  %s\n' "${UPSTREAM_SHA256}" "proxy-server.tar.gz" | sha256sum -c - || { echo "upstream archive SHA256 mismatch" >&2; exit 1; }; } \
@@ -27,6 +28,7 @@ RUN curl -fsSL "https://github.com/samiahraf/proxy-server/archive/${UPSTREAM_COM
     && rm proxy-server.tar.gz \
     && sed -i 's/\r$//' /build/upstream/web.py \
     && patch -d /build/upstream -p1 < /build/patches/disable-api-check.patch \
+    && patch -d /build/upstream -p1 < /build/patches/tune-scheduler-concurrency.patch \
     && cp /build/pnpm-lock.yaml /build/upstream/console/pnpm-lock.yaml \
     && cp /build/pnpm-workspace.yaml /build/upstream/console/pnpm-workspace.yaml \
     && cd /build/upstream/console \
