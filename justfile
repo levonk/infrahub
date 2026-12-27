@@ -1416,6 +1416,15 @@ generate_tool_catalog_all_impl:
 
 # === macOS Host Management ===
 
+# Post-bootstrap convergence for one macOS host. These root recipes are only
+# operator-facing aliases; the implementation and deployment ordering live in
+# levonk/justfile and levonk/active/02-config/ansible/playbooks/converge-macos-host.yml.
+ansible-deploy-macos-host HOST:
+    @just --justfile "{{INFRAHUB_ROOT}}/levonk/justfile" levonk-deploy-macos-host {{HOST}}
+
+ansible-deploy-lzkmm2026:
+    @just --justfile "{{INFRAHUB_ROOT}}/levonk/justfile" levonk-deploy-lzkmm2026
+
 # Bootstrap a fresh macOS host (creates auser, SSH, Nix, Tailscale, Netbird)
 ansible-bootstrap-macos:
     @just _devbox ansible_bootstrap_macos_impl
