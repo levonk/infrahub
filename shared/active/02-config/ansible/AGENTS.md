@@ -116,6 +116,7 @@ See [`internal-docs/troubleshooting/ansible-lint.md`](../../../internal-docs/tro
 | `bootstrap-macos-host.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | macOS hosts |
 | `patch-macos-browser-casks.yml` | `levonk/.../inventories/macos-hosts.yml --limit <approved-hosts>` | `macos_hosts` | macOS | scoped security upgrades for the Chrome/Edge Homebrew casks only |
 | `configure-macos-verbose-boot.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | architecture-safe verbose boot (`-v`): native Intel NVRAM, OCLP booted EFI config, Apple Silicon skip |
+| `levonk/.../playbooks/converge-macos-host.yml` | `levonk/.../inventories/macos-hosts.yml --limit <hostname>` | `macos_hosts` | macOS | aggregate post-bootstrap convergence chain for one macOS host; use `just ansible-deploy-macos-host <hostname>` or a host-specific alias rather than manually sequencing macOS service playbooks |
 | `deploy-nous-hermes.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | user-level Nous Hermes Agent install on opted-in Macs (currently lzkmm2026), configured for the LiteLLM gateway |
 | `validate-nous-hermes.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | read-only post-deployment checks for opted-in Nous Hermes installs |
 | `deploy-rustdesk-client-macos.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | focused RustDesk client install/config/service deployment |
