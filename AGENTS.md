@@ -275,6 +275,22 @@ All cloud server deployments must include a final security audit playbook (`fina
 
 ### Container Image Management
 
+**Multi-arch build lessons (proxyfarm, 2026-12):**
+- Go binaries (esbuild, etc.) crash under QEMU user emulation with "found bad
+  pointer in Go heap" when cross-building linux/amd64 images on aarch64 Macs.
+  For stages whose output is static, arch-independent assets (frontend builds,
+  documentation generators), use `FROM --platform=$BUILDPLATFORM` so the stage
+  runs natively; only runtime stages should run emulated.
+- `python -I` (isolated mode) strips the script's own directory from
+  `sys.path`. Entrypoints that use `-I` break any application relying on
+  sibling-module imports (`import web` next to `console.py`). Reserve `-I`
+  for stdlib-only entry points.
+- LAN mirror registries are plain HTTP: the build host's Docker daemon must
+  list each mirror in `insecure-registries` (colima:
+  `~/.config/colima/default/colima.yaml` → `docker.insecure-registries`,
+  then restart colima) or `buildx` pushes fail with "server gave HTTP
+  response to HTTPS client".
+
 **Image Age Monitoring:**
 - Container images older than 30 days should trigger warnings
 - Use `docker images --format '{% raw %}{{.Repository}}:{{.Tag}} {{.CreatedSince}}{% endraw %}'` to check ages
