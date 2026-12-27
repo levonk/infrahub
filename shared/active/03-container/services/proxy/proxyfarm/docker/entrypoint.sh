@@ -11,6 +11,21 @@ fi
 case "$mode" in
 api)
   port="${PROXYFARM_API_PORT:-8899}"
+  # First boot: api.py exits when the database does not exist yet, and the
+  # database is created by the scheduler's first pass. Wait for it instead of
+  # crash-looping (which also trips restart-count monitoring).
+  db="${PROXYFARM_DB_PATH:-/app/data/proxydb.sqlite}"
+  waited=0
+  while [ ! -s "$db" ]; do
+    if [ "$waited" -ge 1800 ]; then
+      echo "proxyfarm api: database $db still missing after 1800s" >&2
+      exit 1
+    fi
+    echo "proxyfarm api: waiting for database $db (created by scheduler first pass)" >&2
+    sleep 15 &
+    wait "$!"
+    waited=$((waited + 15))
+  done
   if [ -n "${PROXYFARM_API_KEY:-}" ]; then
     exec python -I api.py --host 0.0.0.0 --port "$port" --key "$PROXYFARM_API_KEY" "$@"
   fi
