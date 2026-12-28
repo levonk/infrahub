@@ -60,6 +60,8 @@
       tags: ["hosts-blocklist", "hardening"]
     - role: common-firefox-policy
       tags: ["firefox-policy", "hardening"]
+    - role: common-firefox-watchdog
+      tags: ["firefox-watchdog", "hardening"]
     - role: common-chromium-policy
       tags: ["chromium-policy", "hardening"]
 
@@ -75,6 +77,9 @@
             Algorithms: Ed25519 only
             authorized_keys ACL: repaired (ansible + sshd read)
             Drift check: scheduled task "{{ win_ssh_hardening_check_task_name }}" runs every {{ win_ssh_hardening_check_interval_hours }}h
+          Firefox watchdog:
+            Sampler task: {{ firefox_watchdog_sampler_task_name }} every {{ firefox_watchdog_sample_interval_minutes }}m
+            Alerts: {{ firefox_watchdog_alerts_path }}
           RDP:
             Status: {{ 'enabled (NLA + Tailscale-only)' if win_rdp_hardening_enabled | default(false) | bool else 'disabled' }}
           ========================================
