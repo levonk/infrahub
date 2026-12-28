@@ -8,7 +8,8 @@ Deploys the `memwatch` Firefox runaway-process watchdog to Windows hosts.
 - Records every Firefox process's pid, parent pid, inferred profile, private memory, cumulative CPU, per-sample CPU utilization, and system commit charge in rotating JSONL.
 - Flags sustained CPU use, large private memory, and rapid memory growth.
 - Writes `alerts.json` atomically after each sample for SSH agents and the interactive notifier.
-- Runs an interactive-user notifier task on a short cadence that displays Windows toast notifications for newly raised alerts.
+- Runs an interactive-user notifier task on a short cadence that displays Windows toast notifications for newly raised alerts. The task uses a Windows Script Host launcher so the console-subsystem PowerShell process does not flash a window.
+- Restricts static executables, configuration, and notifier scripts to read/execute for unprivileged users before registering the SYSTEM task.
 - Never kills or restarts Firefox processes.
 
 ## Why a host-level Windows task?
