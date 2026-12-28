@@ -1,0 +1,77 @@
+# Interactive toast notifier for memwatch. Runs in the user's session because
+# Windows toast notifications are session-local; the SYSTEM sampler only
+# writes alerts.json and never attempts to display UI. The script is one-shot;
+# Task Scheduler invokes it on the configured repetition cadence.
+param(
+    [string]$AlertsPath = '{{ firefox_watchdog_alerts_path }}'
+)
+
+$ErrorActionPreference = 'Stop'
+$stateDir = Join-Path $env:LOCALAPPDATA 'FirefoxWatchdog'
+$statePath = Join-Path $stateDir 'notified-alert-ids.json'
+$appId = '{{ firefox_watchdog_toast_app_id }}'
+
+New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+
+function Show-MemwatchAlerts {
+    param([hashtable]$Seen)
+
+    if (-not (Test-Path $AlertsPath)) { return $false }
+
+    try {
+        $payload = Get-Content $AlertsPath -Raw | ConvertFrom-Json
+    } catch {
+        # alerts.json is replaced atomically, but a transient read failure should
+        # never make the notifier task noisy or fail the user's session.
+        return $false
+    }
+
+    $changed = $false
+    foreach ($alert in @($payload.alerts)) {
+        if (-not $alert.notify) { continue }
+        if ([string]::IsNullOrWhiteSpace($alert.id)) { continue }
+        # memwatch retains the incident ID across cooldown re-notifications.
+        # Include the alert timestamp so a true re-notification is not mistaken
+        # for the already-displayed initial occurrence.
+        $notificationKey = "$($alert.id):$($alert.timestamp)"
+        if ($Seen.ContainsKey($notificationKey)) { continue }
+
+        $title = 'Firefox runaway process detected'
+        $cpu = if ($null -ne $alert.cpu_percent_core) { '{0:N1}% of one core' -f [double]$alert.cpu_percent_core } else { 'cpu unknown' }
+        $memory = '{0:N0} MB' -f [double]$alert.private_memory_mb
+        $body = "PID $($alert.pid) profile $($alert.profile): $memory, $cpu. Check about:processes before deciding whether to kill it."
+
+        try {
+            [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+            [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+            $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+            $textNodes = $template.GetElementsByTagName('text')
+            [void]$textNodes.Item(0).AppendChild($template.CreateTextNode($title))
+            [void]$textNodes.Item(1).AppendChild($template.CreateTextNode($body))
+            $toast = [Windows.UI.Notifications.ToastNotification]::new($template)
+            [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
+            $Seen[$notificationKey] = $true
+            $changed = $true
+        } catch {
+            # Toast failure must not mark the alert as seen. The next scheduled
+            # invocation retries, preserving signal across transient shell issues.
+        }
+    }
+
+    return $changed
+}
+
+$seen = @{}
+if (Test-Path $statePath) {
+    try {
+        $loaded = Get-Content $statePath -Raw | ConvertFrom-Json
+        foreach ($id in @($loaded.ids)) { $seen[$id] = $true }
+    } catch {
+        $seen = @{}
+    }
+}
+
+$changed = Show-MemwatchAlerts -Seen $seen
+if ($changed) {
+    @{ ids = @($seen.Keys) } | ConvertTo-Json -Depth 4 | Set-Content -Path $statePath -Encoding utf8
+}

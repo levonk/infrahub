@@ -1580,6 +1580,20 @@ ansible_deploy_firefox_policy_windows_impl:
       --vault-password-file ~/.ansible/vault_password \
       --tags firefox-policy
 
+# Deploy Firefox runaway-process watchdog to Windows Docker host
+ansible-deploy-firefox-watchdog-windows:
+    @just _devbox ansible_deploy_firefox_watchdog_windows_impl
+
+[private]
+ansible_deploy_firefox_watchdog_windows_impl:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{_log}}
+    log_start "Deploying Firefox watchdog to Windows host"
+    ansible-playbook -i {{WINDOWS_INVENTORY}} {{ANSIBLE_ROOT}}/playbooks/harden-windows-host.yml \
+      --vault-password-file ~/.ansible/vault_password \
+      --tags firefox-watchdog
+
 # Deploy the sandbox CLI proxy (iron-proxy) to Mac hosts
 deploy-sandbox-proxy-macos:
     @just _devbox deploy_sandbox_proxy_macos_impl
