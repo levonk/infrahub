@@ -77,6 +77,10 @@
   ansible.builtin.stat:
     path: "{{ _firefox_watchdog_artifact_dir.path }}/{{ firefox_watchdog_asset_name }}"
     get_checksum: true
+    # The published sidecar is SHA256. ansible.builtin.stat still defaults to
+    # sha1 for backward compatibility, so the algorithm must be explicit or
+    # the comparison can never match.
+    checksum_algorithm: sha256
   delegate_to: localhost
   register: _firefox_watchdog_binary_stat
   tags: ["firefox-watchdog", "verify"]
