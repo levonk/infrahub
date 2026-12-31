@@ -1,0 +1,135 @@
+---
+# Freefall — macOS install from the version-pinned, sha256-verified DMG.
+#
+# Flow: check installed version → download DMG (sha256 enforced by get_url)
+# → hdiutil attach → copy Freefall.app into /Applications (sudo) → detach →
+# clear quarantine (mirrors the upstream one-line installer, which clears
+# the flag only after verifying the SHA-256) → report the TCC handoff.
+#
+# No launchd/daemon machinery — Freefall is a menu-bar GUI app the daily-use
+# user launches. The TCC grants (Screen Recording, Accessibility, Microphone)
+# are a one-time human handoff in the GUI session and MUST go to Freefall.app
+# itself (a grant to Terminal/VS Code does nothing for it).
+
+# ============================================================================
+# Architecture gate — upstream builds Apple silicon only
+# ============================================================================
+- name: "FREEFALL | Fail on unsupported architecture"
+  ansible.builtin.fail:
+    msg: >-
+      Freefall is Apple silicon only upstream — this host is
+      {{ ansible_facts['architecture'] }}. Do not enable ai_freefall here.
+  when: ansible_facts['architecture'] != ai_freefall_required_arch
+  tags: ["freefall", "validate"]
+
+# ============================================================================
+# Version check — skip everything when the pinned version is already in place
+# ============================================================================
+- name: "FREEFALL | Check installed version"
+  ansible.builtin.command: "defaults read {{ ai_freefall_app_path }}/Contents/Info.plist CFBundleShortVersionString"
+  register: ai_freefall_installed_version
+  changed_when: false
+  failed_when: false
+  tags: ["freefall", "check"]
+
+- name: "FREEFALL | Note current state"
+  ansible.builtin.debug:
+    msg: >-
+      Freefall installed version:
+      {{ ai_freefall_installed_version.stdout | default('none', true) }}
+      (target {{ ai_freefall_version }})
+  tags: ["freefall", "check"]
+
+# ============================================================================
+# Download — sha256 enforced by get_url's checksum param; a mismatch fails
+# the play before anything is mounted or copied.
+# ============================================================================
+- name: "FREEFALL | Download pinned DMG (sha256-verified)"
+  ansible.builtin.get_url:
+    url: "{{ ai_freefall_dmg_url }}"
+    dest: "{{ ai_freefall_dmg_download_path }}"
+    checksum: "sha256:{{ ai_freefall_dmg_sha256 }}"
+    mode: "0644"
+  when: ai_freefall_installed_version.stdout | default('') != ai_freefall_version
+  tags: ["freefall", "install"]
+
+# ============================================================================
+# Mount, copy, unmount
+# ============================================================================
+- name: "FREEFALL | Attach DMG"
+  ansible.builtin.command: "hdiutil attach {{ ai_freefall_dmg_download_path }} -nobrowse -readonly -mountpoint /Volumes/Freefall-install"
+  register: ai_freefall_attach
+  changed_when: true
+  when: ai_freefall_installed_version.stdout | default('') != ai_freefall_version
+  tags: ["freefall", "install"]
+
+- name: "FREEFALL | Copy Freefall.app into /Applications"
+  ansible.builtin.command: "ditto /Volumes/Freefall-install/Freefall.app {{ ai_freefall_app_path }}"
+  become: true
+  when: ai_freefall_installed_version.stdout | default('') != ai_freefall_version
+  tags: ["freefall", "install"]
+
+- name: "FREEFALL | Detach DMG"
+  ansible.builtin.command: "hdiutil detach /Volumes/Freefall-install -force"
+  changed_when: false
+  failed_when: false
+  when: ai_freefall_attach is changed
+  tags: ["freefall", "install"]
+
+- name: "FREEFALL | Remove downloaded DMG"
+  ansible.builtin.file:
+    path: "{{ ai_freefall_dmg_download_path }}"
+    state: absent
+  when: ai_freefall_installed_version.stdout | default('') != ai_freefall_version
+  tags: ["freefall", "install"]
+
+# Quarantine: the DMG was sha256-verified against the pinned release checksum
+# before anything was copied, so clearing the attribute matches the upstream
+# installer's verify-then-dequarantine behaviour. Without this the first
+# launch requires a manual "Open Anyway" click in System Settings.
+- name: "FREEFALL | Clear quarantine attribute"
+  ansible.builtin.command: "xattr -dr com.apple.quarantine {{ ai_freefall_app_path }}"
+  become: true
+  changed_when: false
+  failed_when: false
+  when: ai_freefall_installed_version.stdout | default('') != ai_freefall_version
+  tags: ["freefall", "install"]
+
+# ============================================================================
+# Verify + handoff report
+# ============================================================================
+- name: "FREEFALL | Verify installed version"
+  ansible.builtin.command: "defaults read {{ ai_freefall_app_path }}/Contents/Info.plist CFBundleShortVersionString"
+  register: ai_freefall_verify_version
+  changed_when: false
+  tags: ["freefall", "verify"]
+
+- name: "FREEFALL | Assert pinned version landed"
+  ansible.builtin.assert:
+    that:
+      - ai_freefall_verify_version.stdout == ai_freefall_version
+    fail_msg: >-
+      Freefall version mismatch after install: got
+      '{{ ai_freefall_verify_version.stdout | default('none') }}',
+      expected '{{ ai_freefall_version }}'.
+  tags: ["freefall", "verify"]
+
+- name: "FREEFALL | Report install status and permission handoff"
+  ansible.builtin.debug:
+    msg: |
+      ========================================
+      Freefall voice+screen agent — {{ inventory_hostname }}
+      ========================================
+      App:      {{ ai_freefall_app_path }} (v{{ ai_freefall_version }})
+      Arch:     {{ ansible_facts['architecture'] }} (Apple silicon — supported upstream)
+
+      Remaining human steps (GUI session, per upstream README):
+        1. Launch Freefall from Applications or Spotlight — it lives in the
+           menu bar. First-run onboarding walks through model selection
+           (OpenAI/Anthropic/Gemini/OpenRouter/local) or Demo mode.
+        2. Grant the permissions it asks for — Screen Recording,
+           Accessibility, Microphone. They MUST go to Freefall.app itself;
+           a grant to Terminal/VS Code/RustDesk does nothing for it.
+        3. Optional: press Esc twice at any time to stop an action.
+      ========================================
+  tags: ["freefall", "summary"]

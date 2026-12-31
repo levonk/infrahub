@@ -1,0 +1,33 @@
+---
+# Deploy the Freefall voice+screen agent to opted-in macOS hosts
+# Location: shared/active/02-config/ansible/playbooks/deploy-freefall.yml
+#
+# Installs Freefall.app from the version-pinned, sha256-verified upstream
+# DMG (https://github.com/walidboulanouar/freefall). Apple silicon only —
+# the role refuses Intel hosts. Hosts opt in with ai_freefall_enabled: true
+# (host var or -e). TCC permission grants are a GUI-user handoff printed in
+# the role's final report.
+#
+# Prerequisites:
+#   macOS hosts bootstrapped (auser): levonk-bootstrap-macos
+#
+# Usage (lzkmm2026 is the current opt-in host):
+#   ansible-playbook -i levonk/active/02-config/ansible/inventories/macos-hosts.yml \
+#     shared/active/02-config/ansible/playbooks/deploy-freefall.yml \
+#     --limit lzkmm2026 -e ai_freefall_enabled=true \
+#     --vault-password-file ~/.ansible/vault_password
+#   # when running ON lzkmm2026 itself (auser has no oracle key there):
+#   #   add -e ansible_connection=local
+
+- name: "Deploy Freefall voice+screen agent to macOS hosts"
+  hosts: macos_hosts
+  gather_facts: true
+  become: false  # macOS uses sudo per-task
+
+  tasks:
+    - name: "Deploy Freefall agent (DMG install)"
+      ansible.builtin.include_role:
+        name: ai-freefall
+        apply:
+          tags: ["freefall"]
+      tags: ["freefall"]

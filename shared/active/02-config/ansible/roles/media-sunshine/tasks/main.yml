@@ -188,17 +188,28 @@
 # Get-NetFirewallRule check → New-NetFirewallRule only when missing).
 # ---------------------------------------------------------------------------
 - name: "SUNSHINE | Ensure Windows Firewall allow rules"
+  # Rules must apply to ALL network profiles and ALL source addresses so the
+  # host is reachable on the wired LAN (mDNS auto-discovery + direct stream)
+  # AND the Tailscale interface. Existing rules are re-converged with
+  # Set-NetFirewallRule because the existence-only check would otherwise
+  # leave a stale Private-only or tailnet-scoped rule in place.
   ansible.windows.win_shell:
     cmd: |
       $name = "{{ item.name }}"
-      if (-not (Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)) {
-        New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow -Protocol {{ item.proto }} -LocalPort {{ item.port }} | Out-Null
+      $rule = Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue
+      if (-not $rule) {
+        New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow -Protocol {{ item.proto }} -LocalPort {{ item.port }} -Profile Any -RemoteAddress Any | Out-Null
         Write-Output "CREATED"
       } else {
-        Write-Output "EXISTS"
+        $changed = $false
+        if ($rule.Enabled -ne 'True') { Set-NetFirewallRule -DisplayName $name -Enabled True; $changed = $true }
+        if ($rule.Profile -ne 'Any') { Set-NetFirewallRule -DisplayName $name -Profile Any; $changed = $true }
+        $addr = $rule | Get-NetFirewallAddressFilter
+        if ($addr.RemoteAddress -ne 'Any') { Set-NetFirewallRule -DisplayName $name -RemoteAddress Any; $changed = $true }
+        if ($changed) { Write-Output "CONVERGED" } else { Write-Output "EXISTS" }
       }
   register: sunshine_fw_rule
-  changed_when: "'CREATED' in sunshine_fw_rule.stdout"
+  changed_when: "'CREATED' in sunshine_fw_rule.stdout or 'CONVERGED' in sunshine_fw_rule.stdout"
   loop: "{{ media_sunshine_firewall_rules }}"
   tags: ["sunshine", "firewall"]
 
@@ -229,7 +240,9 @@
                   {{ 'vault-managed credentials' if (media_sunshine_web_username | length > 0) else 'create admin account on first visit' }})
 
       Moonlight pairing:
-        1. On the client: Add Host Manually → {{ ansible_host | default(inventory_hostname) }}
+        1. On the LAN: the host auto-appears in Moonlight via mDNS
+           (UDP {{ media_sunshine_port_mdns }} firewall rule is in place).
+           Over Tailscale: Add Host Manually → {{ ansible_host | default(inventory_hostname) }}
            (mDNS auto-discovery does NOT cross Tailscale — manual FQDN add required)
         2. Moonlight shows a PIN — enter it in the Web UI "PIN" tab,
            or POST it to https://{{ ansible_host | default(inventory_hostname) }}:{{ media_sunshine_port_webui }}/api/pin

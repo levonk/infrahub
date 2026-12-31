@@ -1,0 +1,25 @@
+---
+# tasks file for ai-freefall — dispatches on OS; everything lives in darwin.yml
+- name: Include macOS tasks
+  ansible.builtin.include_tasks: darwin.yml
+  when:
+    - ai_freefall_enabled | bool
+    - ansible_facts['distribution'] == "MacOSX"
+  tags: ["freefall"]
+
+- name: Note when host is not opted in
+  ansible.builtin.debug:
+    msg: "ai-freefall: ai_freefall_enabled is false on {{ inventory_hostname }} — skipping (opt-in host var)."
+  when: not (ai_freefall_enabled | bool)
+  tags: ["always"]
+
+- name: Warn on unsupported platform
+  ansible.builtin.debug:
+    msg: >-
+      ai-freefall: unsupported platform
+      (distribution={{ ansible_facts['distribution'] | default('?') }}).
+      Upstream ships macOS Apple silicon only. Nothing was done.
+  when:
+    - ai_freefall_enabled | bool
+    - ansible_facts['distribution'] != "MacOSX"
+  tags: ["always"]
