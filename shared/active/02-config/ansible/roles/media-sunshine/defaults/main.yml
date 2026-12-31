@@ -36,6 +36,7 @@ media_sunshine_port_video: "{{ infra_port_stream_sunshine_video | default('47998
 media_sunshine_port_control: "{{ infra_port_stream_sunshine_control | default('47999') }}"
 media_sunshine_port_audio: "{{ infra_port_stream_sunshine_audio | default('48000') }}"
 media_sunshine_port_mic: "{{ infra_port_stream_sunshine_mic | default('48002') }}"
+media_sunshine_port_mdns: "{{ infra_port_stream_sunshine_mdns | default('5353') }}"
 
 # Web UI admin credentials — vault-backed; leave empty to skip provisioning
 # (hand off: add vault_sunshine_web_username / vault_sunshine_web_password to
@@ -50,8 +51,11 @@ media_sunshine_origin_web_ui_allowed: "wan"
 
 # Windows Firewall inbound rules (display names prefixed "Sunshine-*").
 # The MSI also creates its own rules; these verify coverage for the exact
-# infra_port_stream_sunshine_* set. UDP 5353 (mDNS) intentionally absent —
-# LAN-only, does not cross Tailscale.
+# infra_port_stream_sunshine_* set. Rules are enforced with -Profile Any and
+# no RemoteAddress scoping so Sunshine is reachable on BOTH the wired LAN
+# (mDNS auto-discovery + direct streaming) and the Tailscale interface.
+# UDP 5353 (mDNS) is included: without it inbound discovery queries never
+# reach Sunshine's embedded mDNS responder and LAN auto-discovery fails.
 media_sunshine_firewall_rules:
   - name: "Sunshine-GameStream-HTTPS"
     proto: "TCP"
@@ -80,3 +84,6 @@ media_sunshine_firewall_rules:
   - name: "Sunshine-RTSP-UDP"
     proto: "UDP"
     port: "{{ media_sunshine_port_rtsp }}"
+  - name: "Sunshine-mDNS"
+    proto: "UDP"
+    port: "{{ media_sunshine_port_mdns }}"

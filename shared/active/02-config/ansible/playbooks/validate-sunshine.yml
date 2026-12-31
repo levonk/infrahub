@@ -73,6 +73,10 @@
           udp_audio_listening: false
           udp_mic_listening: false
           udp_rtsp_listening: false
+          udp_mdns_listening: false
+          tcp_listeners_wildcard_bound: false
+          firewall_rules_present: false
+          firewall_mdns_present: false
           webui_reachable: false
       tags: ["always"]
 
@@ -140,7 +144,7 @@
 
     - name: "Record TCP listener results"
       ansible.builtin.set_fact:
-        validation_results: "{{ validation_results | combine({item.item.key: 'LISTENING' in item.stdout}) }}"
+        validation_results: "{{ validation_results | combine({item.item.key: item.stdout | trim == 'LISTENING'}) }}"
       loop: "{{ sunshine_tcp_check.results }}"
       tags: ["validate", "sunshine"]
 
@@ -159,12 +163,76 @@
         - { key: "udp_audio_listening", port: "{{ media_sunshine_port_audio }}" }
         - { key: "udp_mic_listening", port: "{{ media_sunshine_port_mic }}" }
         - { key: "udp_rtsp_listening", port: "{{ media_sunshine_port_rtsp }}" }
+        - { key: "udp_mdns_listening", port: "{{ media_sunshine_port_mdns }}" }
       tags: ["validate", "sunshine"]
 
     - name: "Record UDP endpoint results"
       ansible.builtin.set_fact:
-        validation_results: "{{ validation_results | combine({item.item.key: 'LISTENING' in item.stdout}) }}"
+        validation_results: "{{ validation_results | combine({item.item.key: item.stdout | trim == 'LISTENING'}) }}"
       loop: "{{ sunshine_udp_check.results }}"
+      tags: ["validate", "sunshine"]
+
+    # =========================================================================
+    # Firewall — every managed rule must exist, be enabled, apply to all
+    # profiles and all remote addresses (wired LAN + Tailscale interface).
+    # =========================================================================
+    - name: "Check Sunshine firewall rules are open to LAN and Tailscale"
+      ansible.windows.win_shell:
+        cmd: |
+          $bad = @()
+          foreach ($item in @('{{ media_sunshine_firewall_rules | map(attribute="name") | join("','") }}'.Split(','))) {
+            $name = $item.Trim("'")
+            $rule = Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue
+            if (-not $rule) { $bad += "$name MISSING"; continue }
+            if ($rule.Enabled -ne 'True') { $bad += "$name DISABLED" }
+            if ($rule.Profile -ne 'Any') { $bad += "$name PROFILE_$($rule.Profile)" }
+            $addr = $rule | Get-NetFirewallAddressFilter
+            if ($addr.RemoteAddress -ne 'Any') { $bad += "$name SCOPED_$($addr.RemoteAddress)" }
+          }
+          if ($bad.Count -eq 0) { Write-Output 'ALL_OPEN' } else { Write-Output "BAD: $($bad -join '; ')" }
+      register: sunshine_fw_check
+      changed_when: false
+      failed_when: false
+      tags: ["validate", "sunshine"]
+
+    - name: "Record firewall rule results"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({
+          'firewall_rules_present': 'ALL_OPEN' in sunshine_fw_check.stdout or 'MISSING' not in sunshine_fw_check.stdout,
+          'firewall_mdns_present': 'Sunshine-mDNS MISSING' not in sunshine_fw_check.stdout
+        }) }}"
+      tags: ["validate", "sunshine"]
+
+    - name: "Fail validation when firewall rules are not open on all profiles/addresses"
+      ansible.builtin.fail:
+        msg: "Sunshine firewall rules are not converged for LAN+Tailscale: {{ sunshine_fw_check.stdout }}"
+      when: "'ALL_OPEN' not in sunshine_fw_check.stdout"
+      tags: ["validate", "sunshine"]
+
+    # =========================================================================
+    # Bind check — TCP listeners must be wildcard-bound (0.0.0.0), not
+    # pinned to a single interface (which would exclude LAN or Tailscale).
+    # =========================================================================
+    - name: "Check Sunshine TCP listeners are wildcard-bound"
+      ansible.windows.win_shell:
+        cmd: |
+          $ports = @({{ media_sunshine_port_https }}, {{ media_sunshine_port_http }}, {{ media_sunshine_port_webui }}, {{ media_sunshine_port_rtsp }})
+          $nonWildcard = @()
+          foreach ($port in $ports) {
+            $listeners = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
+            if ($listeners -and -not ($listeners | Where-Object { $_.LocalAddress -eq '0.0.0.0' -or $_.LocalAddress -eq '::' })) {
+              $nonWildcard += "$port bound to $($listeners[0].LocalAddress)"
+            }
+          }
+          if ($nonWildcard.Count -eq 0) { Write-Output 'WILDCARD' } else { Write-Output "PINNED: $($nonWildcard -join '; ')" }
+      register: sunshine_bind_check
+      changed_when: false
+      failed_when: false
+      tags: ["validate", "sunshine"]
+
+    - name: "Record wildcard-bind result"
+      ansible.builtin.set_fact:
+        validation_results: "{{ validation_results | combine({'tcp_listeners_wildcard_bound': 'WILDCARD' in sunshine_bind_check.stdout}) }}"
       tags: ["validate", "sunshine"]
 
     # =========================================================================
@@ -213,10 +281,14 @@
           - TCP GameStream HTTP  (:{{ media_sunshine_port_http }}):  {{ validation_results.tcp_http_listening }}\n
           - TCP Web UI           (:{{ media_sunshine_port_webui }}):  {{ validation_results.tcp_webui_listening }}\n
           - TCP RTSP             (:{{ media_sunshine_port_rtsp }}):  {{ validation_results.tcp_rtsp_listening }}\n
-          - UDP Video            (:{{ media_sunshine_port_video }}):  {{ validation_results.udp_video_listening }}\n
+          - UDP stream sockets bind lazily at stream start; false-at-rest is expected —\n          -   firewall coverage (above) is the meaningful at-rest signal\n          - UDP Video            (:{{ media_sunshine_port_video }}):  {{ validation_results.udp_video_listening }}\n
           - UDP Control          (:{{ media_sunshine_port_control }}):  {{ validation_results.udp_control_listening }}\n
           - UDP Audio            (:{{ media_sunshine_port_audio }}):  {{ validation_results.udp_audio_listening }}\n
           - UDP Mic (reserved)   (:{{ media_sunshine_port_mic }}):  {{ validation_results.udp_mic_listening }}\n
           - UDP RTSP             (:{{ media_sunshine_port_rtsp }}):  {{ validation_results.udp_rtsp_listening }}\n
+          - UDP mDNS             (:{{ media_sunshine_port_mdns }}):  {{ validation_results.udp_mdns_listening }}\n
+          - TCP listeners wildcard-bound (LAN+Tailscale): {{ validation_results.tcp_listeners_wildcard_bound }}\n
+          - Firewall rules present/open (all profiles):  {{ validation_results.firewall_rules_present }}\n
+          - Firewall mDNS rule present:                  {{ validation_results.firewall_mdns_present }}\n
           - Web UI reachable (https://{{ ansible_host }}:{{ media_sunshine_port_webui }}): {{ validation_results.webui_reachable }}"
       tags: ["always"]

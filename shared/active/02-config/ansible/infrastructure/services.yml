@@ -2641,11 +2641,11 @@ services:
   container: "—"
   machine: "dtop202311"
   category: "ui"
-  description: "GameStream host — streams the real Windows desktop to Moonlight clients over Tailscale (native winget install, NOT a container)"
+  description: "GameStream host — streams the real Windows desktop to Moonlight clients over the wired LAN (mDNS auto-discovery) and Tailscale (native winget install, NOT a container)"
   source_repo: "https://github.com/LizardByte/Sunshine"
   ports:
     - host: "infra_port_stream_sunshine_webui"
-      label: "Web UI (HTTPS, Tailscale-only)"
+      label: "Web UI (HTTPS)"
     - host: "infra_port_stream_sunshine_https"
       label: "GameStream HTTPS (TCP)"
     - host: "infra_port_stream_sunshine_http"
@@ -2658,6 +2658,8 @@ services:
       label: "Control (UDP)"
     - host: "infra_port_stream_sunshine_audio"
       label: "Audio (UDP)"
+    - host: "infra_port_stream_sunshine_mdns"
+      label: "mDNS discovery (UDP, LAN-only)"
   traefik: false
   pipeline: "media"
   alert_labels:
@@ -2671,6 +2673,22 @@ services:
   category: "tools"
   description: "Moonlight game-stream client (homebrew cask `moonlight`) on the macOS fleet"
   source_repo: "https://github.com/moonlight-stream/moonlight-qt"
+
+- name: "Freefall"
+  container: "—"
+  machine: "lzkmm2026"
+  category: "ai"
+  description: "Freefall voice+screen agent (macOS menu-bar app, Apple silicon only) — version-pinned sha256-verified DMG install via ai-freefall role; TCC grants are a GUI-user handoff"
+  source_repo: "https://github.com/walidboulanouar/freefall"
+  ports: []
+  traefik: false
+  pipeline: "ai"
+  alert_labels:
+    pipeline: "ai"
+    stage: "agent"
+    service: "freefall"
+  probe:
+    skip: true  # menu-bar GUI app — no listening port to probe
 
 # ===========================================================================
 # Localnet Host Services (minime01 — RPi2 DietPi, armv7)
