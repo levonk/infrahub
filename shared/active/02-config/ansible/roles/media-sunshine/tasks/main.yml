@@ -235,9 +235,11 @@
       ========================================
       Service:   {{ media_sunshine_service_name }} (running, auto-start)
       Config:    {{ media_sunshine_config_file }}
-      Web UI:    https://{{ ansible_host | default(inventory_hostname) }}:{{ media_sunshine_port_webui }}
-                 (self-signed cert — accept the warning;
+      Web UI:    https://{{ infra_domain_stream_sunshine | default('sunshine.nl.levonk.com') }}
+                 (real Let's Encrypt cert via Windows Traefik — no warning;
                   {{ 'vault-managed credentials' if (media_sunshine_web_username | length > 0) else 'create admin account on first visit' }})
+                 direct fallback: https://{{ ansible_host | default(inventory_hostname) }}:{{ media_sunshine_port_webui }}
+                 (self-signed cert — bypasses Traefik)
 
       Moonlight pairing:
         1. On the LAN: the host auto-appears in Moonlight via mDNS
@@ -245,6 +247,6 @@
            Over Tailscale: Add Host Manually → {{ ansible_host | default(inventory_hostname) }}
            (mDNS auto-discovery does NOT cross Tailscale — manual FQDN add required)
         2. Moonlight shows a PIN — enter it in the Web UI "PIN" tab,
-           or POST it to https://{{ ansible_host | default(inventory_hostname) }}:{{ media_sunshine_port_webui }}/api/pin
+           or POST it to https://{{ infra_domain_stream_sunshine | default('sunshine.nl.levonk.com') }}/api/pin
       ========================================
   tags: ["sunshine", "summary"]
