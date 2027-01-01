@@ -23,9 +23,13 @@ media_moonlight_client_enabled: true
 media_moonlight_macos_app_path: "/Applications/Moonlight.app"
 media_moonlight_macos_app_bin: "{{ media_moonlight_macos_app_path }}/Contents/MacOS/Moonlight"
 
-# CLI symlink installed by the cask's `binary` stanza — lives in the brew
-# prefix bin dir (/opt/homebrew/bin on arm64, /usr/local/bin on x86_64)
-media_moonlight_macos_cli_bin: "{{ macos_brew_dir | default('/opt/homebrew/bin' if ansible_facts['architecture'] == 'arm64' else '/usr/local/bin') }}/moonlight"
+# CLI binary for pair/list/stream subcommands. MUST be the in-bundle
+# binary, NOT the cask's `binary`-stanza symlink at <brew-prefix>/bin/moonlight:
+# even though that symlink points into the bundle, launching through it
+# breaks Qt's bundle-relative plugin resolution — the QML engine then fails
+# with 'module "QtQuick.Controls" plugin "qtquickcontrols2plugin" not found'
+# and pair/list never run (verified on lzkmm2026, Moonlight 6.2.0).
+media_moonlight_macos_cli_bin: "{{ media_moonlight_macos_app_bin }}"
 
 # GUI user that pairing applies to. Pairing state is per-user QSettings
 # (~/Library/Preferences/com.moonlight-stream.Moonlight.plist), and every

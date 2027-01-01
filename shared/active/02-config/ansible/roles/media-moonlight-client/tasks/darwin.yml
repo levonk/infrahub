@@ -207,16 +207,26 @@
 # the result dialog is dismissed, so run it async — the process gets its
 # WindowServer session by become_user'ing the console user, and the async
 # timeout eventually reaps the leftover window.
+# Session context matters as much as the binary: become_user from an SSH
+# session does NOT land the process in the GUI user's Aqua/bootstrap
+# namespace, and Qt then cannot reach the WindowServer. The proven pattern
+# (lzkmm2026, 2026-12-31) is root launching through `launchctl asuser <uid>`
+# with a nested sudo back to the unprivileged GUI user.
 - name: Start Moonlight pair with the pre-chosen PIN (GUI user)
   ansible.builtin.command:
     argv:
+      - launchctl
+      - asuser
+      - "{{ media_moonlight_gui_uid }}"
+      - sudo
+      - -u
+      - "{{ media_moonlight_gui_user_resolved }}"
       - "{{ media_moonlight_macos_cli_bin }}"
       - pair
       - "{{ media_moonlight_pair_host }}"
       - --pin
       - "{{ media_moonlight_pair_pin }}"
   become: true
-  become_user: "{{ media_moonlight_gui_user_resolved }}"
   async: 60
   poll: 0
   changed_when: true
@@ -280,11 +290,16 @@
 - name: Verify pairing (moonlight list as GUI user)
   ansible.builtin.command:
     argv:
+      - launchctl
+      - asuser
+      - "{{ media_moonlight_gui_uid }}"
+      - sudo
+      - -u
+      - "{{ media_moonlight_gui_user_resolved }}"
       - "{{ media_moonlight_macos_cli_bin }}"
       - list
       - "{{ media_moonlight_pair_host }}"
   become: true
-  become_user: "{{ media_moonlight_gui_user_resolved }}"
   register: media_moonlight_list
   changed_when: false
   failed_when: false
