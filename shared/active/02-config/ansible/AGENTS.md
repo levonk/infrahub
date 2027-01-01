@@ -477,24 +477,11 @@ The `project-lint` override regex `[A-Za-z,\-]+` does not match digits, so `disa
 
 **Pattern**: When a container runs as a non-root user (e.g., `--user 1000:1000`) and mounts a Docker volume, the volume is created root-owned by default. The container cannot write to it, causing crash loops with errors like `permission denied` on `.secret_key`, `db.sqlite3`, etc.
 
-**Root cause**: Docker volumes on Docker Desktop for Windows are created with the `local` driver and root ownership. There is no `userns-remap` on Docker Desktop, so UID `1000` inside the container maps to UID `1000` on the host — but the volume directory is owned by root.
+**Root cause**: Docker volumes on Docker Desktop for Windows are created with the `local` driver and root ownership. There is no `userns-remap` on Docker Desktop, so the UID inside the container is also the volume ownership UID — but the volume directory may be owned by root. Additionally, when a named volume is first mounted into a service container while still empty, Docker initializes it from the ownership/content of the image directory at the mount point. That means the target ownership must match the upstream image's data-directory user, not blindly the fleet-wide `1000` user. For example, the Hister image runs as `65532:65532` and ships `/hister/data` owned by `65532:65532`.
 
-**Fix**: Add a `docker run --rm -v <volume>:/data alpine sh -c 'chown -R <uid>:<gid> /data'` task **before** the container deployment task. This is the same pattern used by `security-wazuh` (dashboard volumes) and `search-hister` (data volume).
+**Fix**: Use the reusable `localnet-volume-init` role before the container deployment task, and pass the same effective UID/GID that the service container will run as. For upstream images with a dedicated non-root user, keep that upstream UID/GID instead of forcing `1000:1000`; otherwise the application cannot create files such as `/hister/data/.secret_key` and crash-loops.
 
-**Example** (from `roles/search-hister/tasks/deploy-windows.yml`):
-```yaml
-- name: Fix Hister data volume ownership (UID 1000)
-  ansible.builtin.command: >-
-    docker run --rm
-    -v {{ search_hister_data_volume }}:/data
-    alpine sh -c 'chown -R 1000:1000 /data && chmod 755 /data'
-  environment:
-    DOCKER_HOST: "{{ search_hister_docker_host }}"
-  delegate_to: localhost
-  changed_when: false
-```
-
-**When to apply**: Any Windows Docker role that deploys a container with `--user <non-root-uid>` and a writable volume mount. The chown must run **before** `docker run` for the service container, and should be idempotent (`changed_when: false`).
+**When to apply**: Any Windows Docker role that deploys a container with `--user <non-root-uid>` and a writable volume mount. Verify the upstream image's configured user and data-directory ownership with `docker image inspect` and a throwaway container before choosing the target UID/GID. The init/verify must run **before** `docker run` for the service container, and should be idempotent (`changed_when: false`).
 
 ## Stateful Data Requires Backup Verification
 
