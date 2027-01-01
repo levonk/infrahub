@@ -131,8 +131,8 @@
   when: copyparty_enabled | bool
 
 - name: Copy catppuccin theme into container
-  ansible.builtin.command:
-    cmd: "docker cp {{ copyparty_config_dir }}/catppuccin-mocha.css {{ copyparty_container_name }}:/w/public/.res/catppuccin-mocha.css"
+  ansible.builtin.shell:
+    cmd: "docker exec -i {{ copyparty_container_name }} sh -c 'cat > /w/public/.res/catppuccin-mocha.css' < {{ copyparty_config_dir }}/catppuccin-mocha.css"
   become: true
   changed_when: false
   when: copyparty_enabled | bool
