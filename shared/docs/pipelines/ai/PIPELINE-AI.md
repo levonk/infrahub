@@ -78,6 +78,7 @@ flowchart LR
             HEAD["Headroom\nContext compression\n(RTK+Caveman)"]
             OR["OmniRoute — airoute\nProvider fanout\n4-tier fallback"]
             FREE["FreeLLMAPI — freellmapi\nFree-tier aggregator\n34+ providers\n(direct egress)"]
+            CPA["CLIProxyAPI\nOAuth-subscription proxy\n(EVALUATE — provider leaf)"]
             IP["Iron-Proxy\nEgress firewall\nMITM TLS inspection"]
         end
 
@@ -109,6 +110,7 @@ flowchart LR
     LIT -- "forwards traces" -.-> LF
     LIT --> HEAD --> OR --> IP --> NET
     OR -. "free-tier leaf\nfreellmapi/* models" .-> FREE
+    OR -. "if adopted: subscription-tier leaf\n(evaluate)" .-> CPA
     FREE -- "aggregates 34+\nfree providers" --> NET
     PI -. "MCP traffic (if adopted:\nfederated, per-tool RBAC)" .-> AGW
     AGW -. "fronts MCP servers" .-> AMEM
@@ -142,6 +144,10 @@ Agent LLM requests currently egress through Iron-Proxy directly to the Internet.
 This is a topology decision, not a pipeline architecture decision. See `shared/docs/pipelines/web/complete-web-proxy-chain.md` for the web proxy chain details.
 
 ## Recent Changes
+
+**2027-01-01**: Documented the OmniRoute ↔ CLIProxyAPI lineage and added CLIProxyAPI + Management Center as an evaluation candidate provider leaf
+- OmniRoute (https://github.com/cheaper-inference/OmniRoute) began as a fork of 9router and a TypeScript port of the Go project CLIProxyAPI (https://github.com/router-for-me/CLIProxyAPI) — lineage noted on the OmniRoute pipeline stage. CLIProxyAPI remains actively developed upstream and exposes CLI subscription accounts (Gemini CLI, Antigravity, Codex OAuth, Claude, Kimi, Grok, Devin) as API-compatible endpoints, managed via its official single-file Management Center UI (https://github.com/router-for-me/Cli-Proxy-API-Management-Center)
+- Status: **EVALUATE** — candidate provider leaf for OmniRoute's otherwise-empty "Subscription" fallback tier; never a serial pipeline stage. ToS gray zone caps it below primary tiers. See the "CLIProxyAPI + Management Center (Evaluation Candidate)" section
 
 **2027-01-01**: Added HorizonKV as an evaluation candidate for KV cache tiering at the kckinai leaf
 - HorizonKV (https://github.com/ashhart/HKV, MIT) is a tiered KV-cache offload/compression library that attaches to frozen pretrained models and keeps the active GPU KV working set roughly flat as context grows, spilling cold KV through host RAM to compressed NVMe blocks — directly relevant to long agent contexts on the memory-constrained GB10 leaf. Ships a live vLLM v1 connector (verified against vLLM 0.36, NVMe cold-reload across server restart with output parity)
@@ -566,6 +572,7 @@ Omnigent + Pi are NOT mid-pipeline transformation stages like Headroom or Forge 
    - **Downstream to**: OmniRoute
 
 3. **OmniRoute (AI Gateway — Provider Fanout)**
+   - **Lineage**: OmniRoute (https://github.com/cheaper-inference/OmniRoute) began as a fork of 9router and a TypeScript port of the Go project **CLIProxyAPI** (https://github.com/router-for-me/CLIProxyAPI), which remains actively developed upstream — see the "CLIProxyAPI (Evaluation Candidate)" section
    - Smart routing across 177+ AI providers (50+ free)
    - 4-tier auto-fallback: Subscription → API → Cheap → Free
    - 9-factor auto-combo scoring (health, quota, cost, latency, success rate, freshness)
@@ -812,6 +819,33 @@ agentgateway (https://github.com/agentgateway/agentgateway, Linux Foundation pro
 3. A2A adoption in the orchestration layer (Omnigent/Paperclip) makes the A2A gateway valuable on its own
 
 **Status**: EVALUATE — not deployed, no role, no wiring. Do not insert into the LiteLLM → Headroom → OmniRoute serial path under any circumstances; its only candidate placement is in front of the MCP servers.
+
+### CLIProxyAPI + Management Center (Evaluation Candidate — OAuth-subscription provider leaf)
+
+CLIProxyAPI (https://github.com/router-for-me/CLIProxyAPI, MIT, Go) is the upstream project OmniRoute was originally ported from (OmniRoute began as a fork of 9router + a TypeScript port of CLIProxyAPI). It is a proxy that exposes **CLI subscription accounts** — Gemini CLI, Antigravity, Codex OAuth, Claude, Kimi, xAI/Grok, Meta Muse, even Devin accounts — as OpenAI/Gemini/Claude-compatible API endpoints, with multi-account pooling and per-account quota tracking. Its official admin UI is the CLI Proxy API Management Center (https://github.com/router-for-me/Cli-Proxy-API-Management-Center) — a single-file web UI (`/management.html`) over the v8 management API for providers, credentials, quotas, and logs. It is NOT a serial pipeline stage — if adopted, it is a **provider leaf** behind OmniRoute, like FreeLLMAPI.
+
+**Why it might fit this pipeline:**
+
+- **The "Subscription" tier of OmniRoute's 4-tier fallback (Subscription → API → Cheap → Free) currently has no strong leaf**: the managed providers are API-key based (xai, cursor-api, gemini, openrouter) or free-tier (freellmapi). CLIProxyAPI is purpose-built to turn *already-paid consumer subscriptions* (Gemini/Claude/Codex plans) into API capacity — potentially the highest-quality-per-dollar leaf available, since subscription inference is already sunk cost
+- **Actively developed upstream of OmniRoute's core logic**: the Go original moves fast on provider support (new OAuth channels, quota handling); OmniRoute's TypeScript port can lag. OmniRoute itself defines a router-backend contract for "native, Bifrost, CLIProxy and other backends" — an integration path the upstream project implicitly blesses
+- **Management Center solves ops UX**: visual credential/OAuth management, quota inspection per provider/account, request logs — none of which require touching OmniRoute's own UI
+- **Multi-account pooling**: round-robins several CLI accounts per provider with quota-aware selection, useful if the household holds more than one subscription
+
+**Disadvantages and skepticism:**
+
+- **ToS gray zone**: proxying consumer CLI subscriptions into general API usage is against the spirit (and often the letter) of provider terms; account suspension risk is real. This is a personal/homelab-scale consideration, but it caps how much the pipeline should depend on it — never a primary tier
+- **Overlap with OmniRoute itself**: OmniRoute is a port of this exact logic and already implements subscription/OAuth providers natively — the marginal gain may be small unless specific upstream providers (newest OAuth channels) are missing or broken in the port
+- **Credential sensitivity**: OAuth refresh tokens for consumer accounts are high-value secrets; they would need vault discipline and the same egress scrutiny as API keys, plus they tie pipeline capacity to personal accounts
+- **Another moving part**: a Go binary + management UI to deploy, pin, and upgrade — justified only if it unlocks subscription capacity OmniRoute cannot reach on its own
+- Sponsor-heavy project with commercial relay-service advertising throughout; verify no unexpected telemetry before deployment (egress via Iron-Proxy would catch this)
+
+**Evaluation path (in order):**
+
+1. Inventory what OmniRoute's native port already covers: which subscription/OAuth providers work today through OmniRoute alone, and where the gaps/breakages are
+2. Only if real gaps exist: trial CLIProxyAPI as a standalone container on the OCI host, wire it as a single OmniRoute provider leaf (OpenAI-compatible upstream), and manage it via its bundled Management Center (`/management.html`)
+3. Adopt only on measured benefit: a dedicated `cliproxyapi` combo for subscription-tier fallback, an `ai-cliproxyapi` Ansible role, OAuth tokens in the vault, egress forced through Iron-Proxy like every other provider leaf except the freellmapi exception
+
+**Status**: EVALUATE — not deployed, no role, no OmniRoute wiring. Documented primarily to record the OmniRoute lineage and the correct layering (provider leaf, never a serial stage) if a trial is ever justified.
 
 ## Analytics Dimensions
 
