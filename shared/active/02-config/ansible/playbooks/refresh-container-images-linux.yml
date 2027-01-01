@@ -1,0 +1,65 @@
+---
+# Refresh an explicitly approved set of upstream container images on Linux
+# Docker hosts. This playbook only pulls images; service recreation remains
+# owned by the service-specific deployment playbook that defines the container.
+#
+# Required runtime variable:
+#   fleet_refresh_container_images:
+#     - "postgres:17-alpine"
+#     - "redis:7-alpine"
+#
+# Usage:
+#   ansible-playbook -i levonk/active/02-config/ansible/inventories/oci.yml \
+#     shared/active/02-config/ansible/playbooks/refresh-container-images-linux.yml \
+#     --limit oci-cloud-server \
+#     --extra-vars '{"fleet_refresh_container_images":["redis:7-alpine"]}'
+
+- name: "Refresh approved container images on Linux Docker hosts"
+  hosts: all
+  gather_facts: true
+  become: true
+
+  vars:
+    fleet_refresh_container_images: []
+
+  pre_tasks:
+    - name: "Require an explicit image allowlist"
+      ansible.builtin.assert:
+        that:
+          - fleet_refresh_container_images | length > 0
+        fail_msg: >-
+          Set fleet_refresh_container_images to the reviewed, age-gate-approved
+          image list. This playbook intentionally has no implicit fleet-wide
+          image set.
+        success_msg: "Explicit container image allowlist is present."
+      tags: ["always", "validate"]
+
+    - name: "Refuse non-Linux targets"
+      ansible.builtin.assert:
+        that:
+          - ansible_system | default('Linux') == 'Linux'
+        fail_msg: >-
+          This playbook uses community.docker on the target and is limited to
+          Linux Docker hosts. Windows Docker refresh requires the owning
+          Windows deployment playbook and its ssh-tunneled Docker CLI pattern.
+        success_msg: "Target is a Linux Docker host."
+      tags: ["always", "validate"]
+
+  tasks:
+    - name: "Pull approved container images"
+      community.docker.docker_image:
+        name: "{{ item }}"
+        source: pull
+        force_source: true
+        state: present
+      loop: "{{ fleet_refresh_container_images }}"
+      register: fleet_refresh_container_image_results
+      tags: ["pull", "images"]
+
+    - name: "Report refreshed image identifiers"
+      ansible.builtin.debug:
+        msg: >-
+          {{ item.item }} pull changed={{ item.changed }}
+      loop: "{{ fleet_refresh_container_image_results.results }}"
+      when: not item.skipped | default(false)
+      tags: ["pull", "images", "verify"]
