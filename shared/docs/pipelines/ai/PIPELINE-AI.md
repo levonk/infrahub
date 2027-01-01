@@ -48,9 +48,11 @@ flowchart LR
         EMB["Embeddings\njina-embeddings-v5-small\n(vLLM pooling, ~2 GB VRAM)"]
         DORY["Dory2.0 4B\nlooped LLM, 1-4 loops\n(EVALUATE — decision/private)"]
         NS["NeuralSplice :18092\ninference compositor\n(EVALUATE)"]
+        HKV["HorizonKV\ntiered KV cache offload\n(EVALUATE — vLLM connector)"]
         VRTR["vLLM Router\ncache-aware LB + P/D disaggregation\n(DEFER — needs 2nd inference host)"]
         STT --> DECIDE --> PLLM --> TTS
         NS -. "wraps unmodified\nvLLM/SGLang" .-> PLLM
+        HKV -. "vLLM v1 connector:\nGPU→host→NVMe KV tiering" .-> PLLM
         VRTR -. "if deployed: routes to leaf\nworkers incl. future hosts" .-> PLLM
         DORY -. "candidate weights for\ndecision model / private LLM" .-> DECIDE
     end
@@ -136,6 +138,10 @@ Agent LLM requests currently egress through Iron-Proxy directly to the Internet.
 This is a topology decision, not a pipeline architecture decision. See `shared/docs/pipelines/web/complete-web-proxy-chain.md` for the web proxy chain details.
 
 ## Recent Changes
+
+**2027-01-01**: Added HorizonKV as an evaluation candidate for KV cache tiering at the kckinai leaf
+- HorizonKV (https://github.com/ashhart/HKV, MIT) is a tiered KV-cache offload/compression library that attaches to frozen pretrained models and keeps the active GPU KV working set roughly flat as context grows, spilling cold KV through host RAM to compressed NVMe blocks — directly relevant to long agent contexts on the memory-constrained GB10 leaf. Ships a live vLLM v1 connector (verified against vLLM 0.36, NVMe cold-reload across server restart with output parity)
+- Status: **EVALUATE** — diagrammed as a dashed candidate node attached to the private LLM endpoints. Not a serial pipeline stage; cloud/free-tier providers never see it. Overlaps NeuralSplice's xkv-bridge and vLLM's native KV features, so the same measure-native-first discipline applies — see the "HorizonKV (Evaluation Candidate)" section
 
 **2026-12-25**: Added the Mac Studio as a DEFER future-inference-hardware node
 - Diagrammed as its own "Future Inference Hardware" node (not purchased): high-memory-bandwidth decode node for the eventual prefill/decode split, fed by the deferred vLLM Router. Includes the networking caveat: P/D KV transfer rides NIXL/Mooncake-class connectors over the LAN, so both nodes should share a wired 10GbE+ segment — Wi-Fi or gigabit weakens the disaggregation story
@@ -721,6 +727,34 @@ NVIDIA Nemotron-Labs **Dory2.0 4B** (https://research.nvidia.com/labs/nemotron/d
 **Skepticism/caveats**: vendor benchmarks are NVIDIA's own harness; looped inference needs serving-stack support for the loop-count dial (verify vLLM/SGLang/llama.cpp integration before committing — GGUF exists as a fallback); brand-new release (3 days old), expect rough edges.
 
 **Status**: EVALUATE — no deployment, no role. First step: pull the NVFP4 or GGUF weights onto kckinai and smoke-test decisioning prompts against the current endpoints.
+
+### HorizonKV (Evaluation Candidate — KV cache tiering at the kckinai leaf)
+
+HorizonKV (https://github.com/ashhart/HKV, MIT, v0.9.0) is a tiered KV-cache offload and compression library that attaches to frozen pretrained models with zero weight retraining. It keeps the active GPU KV working set roughly flat (`O(1)` in its bounded-residency design) as context grows: hot KV stays on GPU, cold KV spills through host RAM to compressed NVMe blocks (mean-centered Walsh-Hadamard 2/3/4-bit quantization, fused moment-residual FlashDecode kernels), with async prefetch hiding NVMe refresh stalls and optional per-session AES-256-GCM encryption of cold storage. It is NOT a serial pipeline stage — if adopted, it lives only inside the kckinai leaf's inference engine; cloud and free-tier providers never see it.
+
+**Why it fits this node:**
+
+- **KV memory is the binding constraint on the private leaf**: the GB10's unified memory is shared between model weights, KV cache, the embedding model, and everything else on the host. Long agent contexts (multi-file coding sessions, 100K+ token conversation state) are exactly what inflates KV — HorizonKV claims e.g. ~52 MiB active GPU KV at 1M tokens on a 35B-A3B MoE vs ~25 GiB stock, with standardized RULER/LongBench-v2 accuracy within ~1 point of full-KV stock
+- **Live vLLM v1 connector** (`horizonkv/vllm_connector.py`): tracks multi-step chunked prefill, persists cold KV to NVMe, and was verified on a real vLLM 0.36 server (NVIDIA A40) with cold-reload in ~900 ms after a full server restart at 100% output parity. Our leaf IS vLLM — adoption is a connector attach, not an engine swap
+- **Session persistence matches agent workloads**: coding-agent sessions pause and resume; NVMe-backed KV that survives engine restarts could eliminate re-prefill of huge contexts entirely — a different (and possibly larger) win than decode speed
+- **Complementary to the deferred P/D disaggregation**: the Mac Studio decode-node plan exists partly because of memory/bandwidth pressure; effective KV tiering on a single host may reduce the pressure that motivates a second inference host, or make the eventual split cheaper
+
+**Disadvantages and skepticism:**
+
+- **Young single-author project** (v0.9.x): headline numbers are largely self-reported, MLX/Apple-silicon and small-model CUDA results — nothing verified on Blackwell/GB10 or at vLLM production scale. The verified external benchmarks (RULER 32K/64K, LongBench-v2) are a good sign but short-context relative to agent workloads
+- **Duplicates/improves-on moving targets**: vLLM itself is actively landing KV offloading features (CPU offload, hybrid KV cache managers, KV connector ecosystem — LMCache etc.). The marginal gain over native vLLM mechanisms must be measured, not assumed
+- **Overlap with NeuralSplice's xkv-bridge**: both claim cross-restart/cross-engine KV reuse. If both evaluations proceed, treat them as competing solutions to the same problem and benchmark head-to-head, not as a stack
+- **4-bit cold quantization is lossy**: honest degradation on verbatim-recall tasks (e.g. 47.5% vs 63.5% on exact-digit retrieval in their own RULER results for the `wht4` residual config) — agent workloads that need exact recall of cold context (file contents, error output) may hit this
+- **Pipeline friction**: LiteLLM PII masking and Headroom compression mutate prompts before the leaf, which churns KV content and reduces cross-session reuse value
+- Operational cost: no Ansible role, Python-package + Zig/CUDA native build, ARM64 Blackwell untested — net-new deployment work
+
+**Evaluation path (in order):**
+
+1. Measure the baseline: enable and measure vLLM native prefix caching / KV offload options on kckinai with real long-context agent workloads — free, no new moving parts (shared with the NeuralSplice evaluation step 1)
+2. If KV memory pressure or re-prefill latency is the measured bottleneck: trial the HorizonKV vLLM connector on the abliterated SGLang/vLLM test endpoint (`:8008` or a throwaway instance) — never the primary `:8002` first — and benchmark long-context re-prefill elimination and decode throughput vs native
+3. Adopt only on measured improvement: wire the connector into the kckinai vLLM deployment and write an `ai-horizonkv` Ansible role (or fold into the inference-host playbook)
+
+**Status**: EVALUATE — not deployed, no role, no wiring. Do not add to managed config until step 3 is justified by measurements.
 
 ### vLLM Router (Deferred — keyed to a second inference host)
 
