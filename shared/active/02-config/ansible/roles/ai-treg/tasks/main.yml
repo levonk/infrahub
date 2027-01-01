@@ -69,11 +69,12 @@
 
 # 5. Wait for PostgreSQL to be ready
 - name: Wait for treg PostgreSQL to be healthy
-  ansible.builtin.wait_for:
-    host: "{{ treg_postgres_container_name }}"
-    port: "{{ treg_postgres_port }}"
-    delay: 10
-    timeout: 120
+  community.docker.docker_container_info:
+    name: "{{ treg_postgres_container_name }}"
+  register: treg_postgres_info
+  until: treg_postgres_info.container.State.Health.Status | default('') == "healthy"
+  retries: "{{ infra_retry_extended }}"
+  delay: "{{ infra_delay_short }}"
   when: treg_postgres_enabled | bool
 
 # 6. Pull treg image — MUST use source: pull, NEVER source: build
