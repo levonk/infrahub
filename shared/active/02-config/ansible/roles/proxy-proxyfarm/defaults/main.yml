@@ -64,7 +64,15 @@ proxy_proxyfarm_healthcheck_start_period: "60s"
 # network connections, so memory/PID ceilings are mandatory (PRD NFR).
 proxy_proxyfarm_console_memory: "512m"
 proxy_proxyfarm_api_memory: "1g"
-proxy_proxyfarm_scheduler_memory: "1g"
+proxy_proxyfarm_scheduler_memory: "2g"
+
+# Scrape/validate concurrency — upstream defaults (batch 10000, workers 300)
+# drive memory past 2g per pass (300 concurrent probe threads plus captured
+# subprocess output). These homelab-scale values keep a pass under the memory
+# ceiling; raise only with evidence. Requires the tune-scheduler-concurrency
+# image patch (no effect on unpatched images).
+proxy_proxyfarm_recheck_batch: "2000"
+proxy_proxyfarm_recheck_workers: "64"
 proxy_proxyfarm_pids_limit: "512"
 
 # Logging

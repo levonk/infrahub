@@ -1,0 +1,57 @@
+---
+# MeshCentral endpoint agent installation.
+# Server interaction (device group + installer generation) happens through
+# meshctrl.js inside the RUNNING server container via the SSH-tunneled Docker
+# endpoint — meshctrl is a network client of the server websocket API, so
+# docker exec against the running server is safe here (unlike the offline
+# account-creation CLI). Credentials never appear in logs (no_log) and never
+# persist in files.
+
+- name: Validate MeshCentral agent variables
+  ansible.builtin.assert:
+    that:
+      - remote_meshcentral_agent_platform in ["windows", "macos"]
+      - remote_meshcentral_agent_device_group | length > 0
+      - remote_meshcentral_agent_server_name | length > 0
+      - remote_meshcentral_agent_server_port is defined
+      - remote_meshcentral_agent_admin_username | length > 0
+      - remote_meshcentral_agent_admin_password | length > 0
+    fail_msg: >-
+      Missing MeshCentral agent configuration or vault admin credentials.
+      Complete the vault handoff (vault_meshcentral_admin_username /
+      vault_meshcentral_admin_password) before enrolling agents.
+    success_msg: "MeshCentral agent variables are defined."
+  no_log: true
+  tags: ["always", "validate"]
+
+- name: Verify MeshCentral server container is healthy before installer generation
+  ansible.builtin.command:
+    argv:
+      - docker
+      - inspect
+      - "--format"
+      - "{% raw %}{{.State.Health.Status}}{% endraw %}"
+      - "{{ remote_meshcentral_agent_container_name }}"
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_agent_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  delegate_to: localhost
+  run_once: true
+  register: remote_meshcentral_agent_server_health
+  failed_when: remote_meshcentral_agent_server_health.stdout != "healthy"
+  changed_when: false
+  tags: ["deploy", "verify"]
+
+- name: Ensure device group and fetch server-generated installer
+  ansible.builtin.include_tasks: download-installer.yml
+  tags: ["deploy", "installer"]
+
+- name: Install MeshCentral agent on Windows endpoint
+  ansible.builtin.include_tasks: install-windows.yml
+  when: remote_meshcentral_agent_platform == "windows"
+  tags: ["deploy", "install"]
+
+- name: Install MeshCentral agent on macOS endpoint
+  ansible.builtin.include_tasks: install-macos.yml
+  when: remote_meshcentral_agent_platform == "macos"
+  tags: ["deploy", "install"]

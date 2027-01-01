@@ -1,0 +1,26 @@
+---
+# Freefall voice+screen agent — default variables
+# Role: ai-freefall | Target: macOS hosts (Apple Silicon only)
+#
+# Upstream: https://github.com/walidboulanouar/freefall
+# Ships macOS Apple silicon ONLY (Intel unsupported upstream) as a DMG on
+# GitHub releases. Homebrew is not published yet, so the role installs the
+# version-pinned, sha256-verified DMG directly — mirrors the upstream
+# one-line installer's verify-then-dequarantine behaviour.
+
+# Opt-in gate — hosts must set ai_freefall_enabled: true (or pass
+# -e ai_freefall_enabled=true) for anything to happen.
+ai_freefall_enabled: false
+
+# Pinned release (update sha256 in lockstep — copy both from the release's
+# SHA256SUMS: https://github.com/walidboulanouar/freefall/releases)
+ai_freefall_version: "0.6.0"
+ai_freefall_dmg_sha256: "6a56507a56c367b880d32a321398bc8c7170d790fec1181beb65dc5134b5f605"
+ai_freefall_dmg_url: "https://github.com/walidboulanouar/freefall/releases/download/v{{ ai_freefall_version }}/Freefall-macOS.dmg"
+
+# Install layout
+ai_freefall_app_path: "/Applications/Freefall.app"
+ai_freefall_dmg_download_path: "/tmp/freefall-{{ ai_freefall_version }}.dmg"
+
+# Upstream ships Apple silicon only — role refuses other architectures
+ai_freefall_required_arch: "arm64"

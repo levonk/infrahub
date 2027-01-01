@@ -1,0 +1,55 @@
+---
+# MeshCentral agent install — Windows x64 endpoint (dtop202311).
+# The server-generated MeshService64-derived installer embeds the server
+# URL/identity of the experiment device group. `-fullinstall` performs a
+# silent full service install. Re-running the installer over an existing
+# service is harmless but unnecessary, so installation is skipped when the
+# service already exists and is running (agents self-update from the server).
+# After server-identity loss (meshcentral-data volume loss), enrollment is a
+# FULL REINSTALL: uninstall first (`-fulluninstall`), then re-run this role.
+
+- name: Check for existing Mesh Agent service
+  ansible.windows.win_shell: "Get-Service -Name 'Mesh*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Status"
+  register: remote_meshcentral_win_service
+  changed_when: false
+  failed_when: false
+  tags: ["deploy", "install"]
+
+- name: Ensure agent install directory exists
+  ansible.windows.win_file:
+    path: "{{ remote_meshcentral_agent_windows_dir }}"
+    state: directory
+  when: remote_meshcentral_win_service.stdout | trim != "Running"
+  tags: ["deploy", "install"]
+
+- name: Copy server-generated Windows agent installer to endpoint
+  ansible.windows.win_copy:
+    src: "{{ remote_meshcentral_agent_installer_path }}"
+    dest: "{{ remote_meshcentral_agent_windows_dir }}\\meshagent-installer.exe"
+  when: remote_meshcentral_win_service.stdout | trim != "Running"
+  tags: ["deploy", "install"]
+
+- name: Install MeshCentral agent service (silent full install)
+  ansible.windows.win_shell: "Start-Process -FilePath '{{ remote_meshcentral_agent_windows_dir }}\\meshagent-installer.exe' -ArgumentList '-fullinstall' -Wait -NoNewWindow"
+  register: remote_meshcentral_win_install
+  changed_when: true
+  when: remote_meshcentral_win_service.stdout | trim != "Running"
+  tags: ["deploy", "install"]
+
+- name: Wait for Mesh Agent service to run
+  ansible.windows.win_shell: "Get-Service -Name 'Mesh*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Status"
+  register: remote_meshcentral_win_service_final
+  until: remote_meshcentral_win_service_final.stdout | trim == "Running"
+  retries: 6
+  delay: 10
+  changed_when: false
+  failed_when: remote_meshcentral_win_service_final.stdout | trim != "Running"
+  tags: ["deploy", "verify"]
+
+- name: Report Windows agent state
+  ansible.builtin.debug:
+    msg: >-
+      MeshCentral agent service is running on {{ inventory_hostname }};
+      it should appear in the experiment device group of the MeshCentral
+      server device list.
+  tags: ["deploy", "verify"]

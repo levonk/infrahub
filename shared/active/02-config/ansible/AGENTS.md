@@ -114,7 +114,9 @@ See [`internal-docs/troubleshooting/ansible-lint.md`](../../../internal-docs/tro
 | `cloud-server-bootstrap.yml` | `levonk/.../inventories/oci.yml` | `cloud_servers`, `isolation_vms` | Oracle Linux (EL) | OCI cloud server, QEMU isolation VMs |
 | `harden-windows-host.yml` | `levonk/.../inventories/windows-docker.yml` | `windows_docker_hosts` | Windows | dtop202311 (Windows Docker Desktop) |
 | `bootstrap-macos-host.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | macOS hosts |
+| `patch-macos-browser-casks.yml` | `levonk/.../inventories/macos-hosts.yml --limit <approved-hosts>` | `macos_hosts` | macOS | scoped security upgrades for the Chrome/Edge Homebrew casks only |
 | `configure-macos-verbose-boot.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | architecture-safe verbose boot (`-v`): native Intel NVRAM, OCLP booted EFI config, Apple Silicon skip |
+| `levonk/.../playbooks/converge-macos-host.yml` | `levonk/.../inventories/macos-hosts.yml --limit <hostname>` | `macos_hosts` | macOS | aggregate post-bootstrap convergence chain for one macOS host; use `just ansible-deploy-macos-host <hostname>` or a host-specific alias rather than manually sequencing macOS service playbooks |
 | `deploy-nous-hermes.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | user-level Nous Hermes Agent install on opted-in Macs (currently lzkmm2026), configured for the LiteLLM gateway |
 | `validate-nous-hermes.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | read-only post-deployment checks for opted-in Nous Hermes installs |
 | `deploy-rustdesk-client-macos.yml` | `levonk/.../inventories/macos-hosts.yml` | `macos_hosts` | macOS | focused RustDesk client install/config/service deployment |
@@ -142,6 +144,10 @@ See [`internal-docs/troubleshooting/ansible-lint.md`](../../../internal-docs/tro
 | `deploy-whisper-server.yml` | `levonk/.../inventories/localnet.yml --limit kckinai` | `localnet_hosts` | Linux | kckinai (GB10) — `ai-whisper-server` role: on-host CUDA build of whisper.cpp (`docker_image source: build`), container `whisper-server` with NVIDIA GPU passthrough, models ro-mounted from `whisper_models_host_dir`, :8178, Silero VAD; consumed by bffdwn audio-pipeline |
 | `deploy-proxyfarm.yml` | `levonk/.../inventories/windows-docker.yml` | `windows_docker_hosts` | Windows Docker Desktop | dtop202311 — three-phase ProxyFarm deployment: Cloudflare DNS, console/API/scheduler containers, then Windows Traefik dynamic config |
 | `validate-proxyfarm.yml` | `levonk/.../inventories/windows-docker.yml` | `windows_docker_hosts` | Windows Docker Desktop | dtop202311 — read-only behavioral checks: health, topology, no published host ports, Traefik/Authelia/API-key responses, `/api/check` disabled, logs |
+| `deploy-meshcentral-server.yml` | `levonk/.../inventories/windows-docker.yml` | `windows_docker_hosts` | Windows Docker Desktop | dtop202311 — experimental MeshCentral server (Tailscale/LAN-only), pinned image, seeded config.json, idempotent offline first-admin creation, backup verification |
+| `deploy-meshcentral-agent.yml` | `levonk/.../inventories/windows-docker.yml` + `macos-hosts.yml` | `windows_docker_hosts`, `macos_hosts` | Windows + macOS | server-generated agent enrollment on dtop202311 (win x64) and lzkmbp2018 (macOS x64, manual TCC handoff); use `--limit 'dtop202311:lzkmbp2018'` |
+| `deploy-kuku-relay.yml` | `levonk/.../inventories/windows-docker.yml` | `windows_docker_hosts` | Windows Docker Desktop | experimental KuKu private relay container on dtop202311 (Tailscale/LAN only) — delegate/SSH Docker endpoint pattern, pre-1.0 pinned image |
+| `deploy-kuku-client.yml` | `levonk/.../inventories/windows-docker.yml` + `macos-hosts.yml` | `windows_docker_hosts`, `macos_hosts` | Windows + macOS | experimental KuKu client install on x64 experiment endpoints (dtop202311 MSI, lzkmbp2018 DMG); relay-import + macOS TCC grants are manual handoffs |
 
 When adding a new role to a playbook, check this table to know which playbook(s) cover which hosts. Use `--tags <role-tag>` to deploy only that role across all inventories.
 
@@ -471,24 +477,11 @@ The `project-lint` override regex `[A-Za-z,\-]+` does not match digits, so `disa
 
 **Pattern**: When a container runs as a non-root user (e.g., `--user 1000:1000`) and mounts a Docker volume, the volume is created root-owned by default. The container cannot write to it, causing crash loops with errors like `permission denied` on `.secret_key`, `db.sqlite3`, etc.
 
-**Root cause**: Docker volumes on Docker Desktop for Windows are created with the `local` driver and root ownership. There is no `userns-remap` on Docker Desktop, so UID `1000` inside the container maps to UID `1000` on the host — but the volume directory is owned by root.
+**Root cause**: Docker volumes on Docker Desktop for Windows are created with the `local` driver and root ownership. There is no `userns-remap` on Docker Desktop, so the UID inside the container is also the volume ownership UID — but the volume directory may be owned by root. Additionally, when a named volume is first mounted into a service container while still empty, Docker initializes it from the ownership/content of the image directory at the mount point. That means the target ownership must match the upstream image's data-directory user, not blindly the fleet-wide `1000` user. For example, the Hister image runs as `65532:65532` and ships `/hister/data` owned by `65532:65532`.
 
-**Fix**: Add a `docker run --rm -v <volume>:/data alpine sh -c 'chown -R <uid>:<gid> /data'` task **before** the container deployment task. This is the same pattern used by `security-wazuh` (dashboard volumes) and `search-hister` (data volume).
+**Fix**: Use the reusable `localnet-volume-init` role before the container deployment task, and pass the same effective UID/GID that the service container will run as. For upstream images with a dedicated non-root user, keep that upstream UID/GID instead of forcing `1000:1000`; otherwise the application cannot create files such as `/hister/data/.secret_key` and crash-loops.
 
-**Example** (from `roles/search-hister/tasks/deploy-windows.yml`):
-```yaml
-- name: Fix Hister data volume ownership (UID 1000)
-  ansible.builtin.command: >-
-    docker run --rm
-    -v {{ search_hister_data_volume }}:/data
-    alpine sh -c 'chown -R 1000:1000 /data && chmod 755 /data'
-  environment:
-    DOCKER_HOST: "{{ search_hister_docker_host }}"
-  delegate_to: localhost
-  changed_when: false
-```
-
-**When to apply**: Any Windows Docker role that deploys a container with `--user <non-root-uid>` and a writable volume mount. The chown must run **before** `docker run` for the service container, and should be idempotent (`changed_when: false`).
+**When to apply**: Any Windows Docker role that deploys a container with `--user <non-root-uid>` and a writable volume mount. Verify the upstream image's configured user and data-directory ownership with `docker image inspect` and a throwaway container before choosing the target UID/GID. The init/verify must run **before** `docker run` for the service container, and should be idempotent (`changed_when: false`).
 
 ## Stateful Data Requires Backup Verification
 

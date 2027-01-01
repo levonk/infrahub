@@ -76,3 +76,62 @@
         apply:
           tags: ["deploy", "sunshine"]
       tags: ["deploy", "sunshine"]
+
+- name: "Phase 2 — Deploy Traefik dynamic config for the Sunshine Web UI on Windows"
+  hosts: windows_docker_hosts
+  become: false
+  gather_facts: true
+
+  pre_tasks:
+    - name: "Load shared infrastructure defaults (ports, domains, storage, modes)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+        - domains.yml
+        - storage.yml
+        - modes.yml
+      tags: ["always"]
+
+    - name: "Load shared infrastructure fallback values"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/values.yml"
+      tags: ["always"]
+
+    - name: "Load client infrastructure overrides (levonk)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/{{ item }}"
+      loop:
+        - ports.yml
+        - domains.yml
+        - storage.yml
+      tags: ["always"]
+
+    - name: "Load media-sunshine role defaults (Web UI port var)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../roles/media-sunshine/defaults/main.yml"
+      tags: ["always"]
+
+    # media-stack is enabled in levonk group_vars/windows_docker_hosts.yml and
+    # the proxy_traefik_windows role re-renders every enabled service template —
+    # its domain vars only exist in the media-stack role defaults, so they must
+    # be loaded even though this playbook is not about the media stack.
+    - name: "Load media-stack role defaults (domain vars for shared Traefik render)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../roles/media-stack/defaults/main.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure app defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/apps.yml"
+      tags: ["always"]
+
+    - name: "Load vault secrets (Cloudflare API token for ACME)"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/inventories/group_vars/infrahub-levonk-all.vault.yml"
+      tags: ["always"]
+      no_log: true
+
+  roles:
+    - role: proxy_traefik_windows
+      tags: ["deploy", "traefik-windows", "sunshine"]

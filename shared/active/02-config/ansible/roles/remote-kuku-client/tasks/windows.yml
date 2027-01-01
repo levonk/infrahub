@@ -1,0 +1,157 @@
+---
+# KuKu Remote client — Windows install (dtop202311, x86_64)
+# Official x64 MSI, silent install. There is NO official Windows ARM64
+# artifact upstream — that limitation is documented, not silently ignored.
+#
+# Pattern copied from roles/security-wazuh-agent/tasks/windows.yml:
+# win_get_url download → win_package silent MSI → verify → cleanup.
+
+# ============================================================================
+# Resolve upstream sha256 for the MSI (fetched controller-side; the checksum
+# file is a small text artifact "<hex>  <filename>")
+# ============================================================================
+- name: Fetch KuKu Windows MSI sha256 manifest
+  ansible.builtin.uri:
+    url: "{{ remote_kuku_client_windows_msi_sha256_url }}"
+    return_content: true
+    status_code: [200]
+  delegate_to: localhost
+  register: remote_kuku_client_win_sha256_manifest
+  changed_when: false
+  when: not ansible_check_mode
+  tags: ["kuku-client", "install"]
+
+- name: Parse KuKu Windows MSI sha256
+  ansible.builtin.set_fact:
+    remote_kuku_client_win_msi_sha256: >-
+      {{ remote_kuku_client_win_sha256_manifest.content | trim | regex_replace('\s.*$', '') }}
+  when: not ansible_check_mode
+  tags: ["kuku-client", "install"]
+
+# ============================================================================
+# Check existing installation (uninstall registry, both hives)
+# ============================================================================
+- name: Check for existing KuKu Remote installation (Windows)
+  ansible.windows.win_shell: >-
+    Get-ItemProperty
+    'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    -ErrorAction SilentlyContinue |
+    Where-Object { $_.DisplayName -like 'KuKu*' } |
+    Select-Object -First 1 -ExpandProperty DisplayVersion
+  register: remote_kuku_client_win_installed
+  changed_when: false
+  failed_when: false
+  tags: ["kuku-client", "check"]
+
+# ============================================================================
+# Download + install
+# ============================================================================
+- name: Create temp directory for KuKu MSI (Windows)
+  ansible.windows.win_file:
+    path: "{{ remote_kuku_client_windows_download_dir }}"
+    state: directory
+  when: not ansible_check_mode
+  tags: ["kuku-client", "install"]
+
+- name: Download KuKu Remote MSI (Windows)
+  ansible.windows.win_get_url:
+    url: "{{ remote_kuku_client_windows_msi_url }}"
+    dest: "{{ remote_kuku_client_windows_download_dir }}\\{{ remote_kuku_client_windows_msi_filename }}"
+    checksum: "{{ remote_kuku_client_win_msi_sha256 }}"
+    checksum_algorithm: sha256
+  when:
+    - not ansible_check_mode
+    - remote_kuku_client_win_msi_sha256 is defined
+  tags: ["kuku-client", "install"]
+
+- name: Install KuKu Remote MSI silently (Windows)
+  ansible.windows.win_package:
+    path: "{{ remote_kuku_client_windows_download_dir }}\\{{ remote_kuku_client_windows_msi_filename }}"
+    state: present
+    arguments: "/qn /norestart"
+  when:
+    - not ansible_check_mode
+  tags: ["kuku-client", "install"]
+
+- name: Remove KuKu MSI installer artifacts (Windows)
+  ansible.windows.win_file:
+    path: "{{ remote_kuku_client_windows_download_dir }}"
+    state: absent
+  when: not ansible_check_mode
+  tags: ["kuku-client", "install"]
+
+# ============================================================================
+# Verify — re-read the uninstall registry after install
+# ============================================================================
+- name: Verify KuKu Remote installation (Windows)
+  ansible.windows.win_shell: >-
+    Get-ItemProperty
+    'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    -ErrorAction SilentlyContinue |
+    Where-Object { $_.DisplayName -like 'KuKu*' } |
+    Select-Object -First 1 -ExpandProperty DisplayVersion
+  register: remote_kuku_client_win_verify
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+  tags: ["kuku-client", "verify"]
+
+- name: Assert KuKu Remote is installed (Windows)
+  ansible.builtin.assert:
+    that:
+      - remote_kuku_client_win_verify.stdout | default('') | trim | length > 0
+    fail_msg: >-
+      KuKu Remote does not appear in the Windows uninstall registry after
+      the MSI install. Check the MSI install log on the host.
+    success_msg: >-
+      KuKu Remote {{ remote_kuku_client_win_verify.stdout | trim }} is installed.
+  when: not ansible_check_mode
+  tags: ["kuku-client", "verify"]
+
+# ============================================================================
+# Relay configuration handoff — write the quick-import code to a restricted
+# file for the one-time manual paste into KuKu Remote → Import Relay Code.
+# The code embeds the access key: user-private temp location, no_log, and
+# the operator is told to delete it after importing.
+# ============================================================================
+- name: Write KuKu relay quick-import code for manual client import (Windows)
+  ansible.windows.win_copy:
+    content: |
+      KuKu Remote private relay — one-time manual import
+      ==================================================
+      1. Open KuKu Remote on this machine.
+      2. Go to relay/network settings → "Import Relay Code".
+      3. Paste the single line below exactly, then confirm.
+      4. Verify the route chip shows the self-hosted relay.
+      5. DELETE this file after a successful import.
+
+      {{ remote_kuku_client_import_code }}
+
+      Manual alternative: enter WS URL and Access Key by hand in the
+      client settings — the key is in the infrahub Ansible vault, never
+      in this repository.
+    dest: "{{ remote_kuku_client_windows_import_code_file }}"
+  when: not ansible_check_mode
+  no_log: true
+  tags: ["kuku-client", "config"]
+
+# ============================================================================
+# Status report — no secret values
+# ============================================================================
+- name: Report KuKu client status (Windows)
+  ansible.builtin.debug:
+    msg: |
+      KuKu Remote client deployed (Windows, EXPERIMENTAL — pre-1.0):
+        - Installed version: {{ remote_kuku_client_win_verify.stdout | default('unknown') | trim }}
+        - Relay endpoint: {{ remote_kuku_client_relay_ws_url }}
+        - Import code file: {{ remote_kuku_client_windows_import_code_file }}
+      MANUAL STEP — relay configuration:
+        The quick-import code file above must be pasted once into
+        KuKu Remote → Import Relay Code on this machine, then deleted.
+        There is no upstream-documented headless configuration path for
+        the GUI client relay list; do not treat this as automated.
+      NOTE: upstream publishes NO Windows ARM64 client artifact —
+      Windows-on-ARM endpoints cannot run KuKu natively.
+  tags: ["always", "info"]

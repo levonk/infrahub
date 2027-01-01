@@ -1,0 +1,80 @@
+---
+# KuKu Remote private relay — default variables
+# Upstream: https://github.com/kukuvm/kuku-relay (MIT, pre-1.0 — EXPERIMENTAL)
+#
+# Deploys on Windows Docker Desktop (dtop202311) via the established
+# delegate_to: localhost + DOCKER_HOST ssh:// pattern. community.docker
+# modules execute on the controller (localhost), never with the Windows
+# remote interpreter (Ansible core basic.py imports grp, Unix-only).
+#
+# Tailscale/LAN only — no public exposure, no Traefik, no Cloudflare DNS.
+
+# ---------------------------------------------------------------------------
+# Image — pinned deliberately. KuKu is pre-1.0 with breaking changes between
+# releases; never float on `latest`.
+#
+# Pin policy: newest upstream release at least 7 days old.
+# Resolved 2026-12-25: v0.1.9.016 (kukuvm/kuku-relay published 2026-12-18T17:43Z;
+# v0.1.9.017+ were all younger than 7 days). Client artifacts are pinned to the
+# same version (kukuvm/kuku-remote v0.1.9.016, published 2026-12-18T17:05Z).
+# Record the resolved digest in story 04-001 learnings after first pull.
+# ---------------------------------------------------------------------------
+remote_kuku_relay_image: "ghcr.io/kukuvm/kuku-relay"
+remote_kuku_relay_image_tag: "v0.1.9.016"
+remote_kuku_client_version: "0.1.9.016"
+remote_kuku_client_release_tag: "v0.1.9.016"
+
+# ---------------------------------------------------------------------------
+# Container / network / volume — all resolve through infra_* schema variables
+# allocated in story 01-001. No literals here.
+# ---------------------------------------------------------------------------
+remote_kuku_relay_container_name: "{{ infra_hostname_remote_kuku_relay }}"
+remote_kuku_relay_network_name: "{{ infra_network_remote_kuku_network_name }}"
+remote_kuku_relay_data_volume: "{{ infra_storage_remote_kuku_relay_data_volume }}"
+remote_kuku_relay_port_host: "{{ infra_port_remote_kuku_relay_host }}"
+remote_kuku_relay_port_container: "{{ infra_port_remote_kuku_relay_container }}"
+
+# ---------------------------------------------------------------------------
+# Access key — vault-managed, no default secret. Maps to KUKU_RELAY_KEY.
+# Upstream minimum is 8 chars; we require 32+ chars of generated entropy.
+# Handoff: printf 'vault_kuku_relay_access_key: "%s"\n' "$(openssl rand -hex 24)"
+# ---------------------------------------------------------------------------
+remote_kuku_relay_access_key: "{{ vault_kuku_relay_access_key | default('') }}"
+
+# ---------------------------------------------------------------------------
+# Relay endpoint advertised to clients. Direct Tailscale/LAN deployment —
+# no reverse proxy, no TLS termination, so plain ws:// on the Windows Docker
+# host's tailnet name. RELAY_PUBLIC_URL is set to this same endpoint so the
+# relay's startup banner and generated import information point clients at
+# the tailnet address rather than a detected LAN/public IP.
+# ---------------------------------------------------------------------------
+remote_kuku_relay_ws_url: >-
+  ws://{{ windows_tailscale_hostname | default('dtop202311') }}.{{ infra_tailscale_tailnet }}:{{ remote_kuku_relay_port_host }}
+
+# ---------------------------------------------------------------------------
+# Docker connection (Windows Docker Desktop via SSH-tunneled endpoint).
+# Copied from the established croc/freenet/stirling-pdf pattern.
+# ---------------------------------------------------------------------------
+remote_kuku_relay_docker_host: >-
+  ssh://ansible@{{ windows_tailscale_hostname | default('dtop202311') }}.{{ infra_tailscale_tailnet }}
+
+# Credential-free Docker config — avoids the macOS keychain unlock modal on
+# public-image pulls. ~/.docker-no-creds/config.json contains just `{}`.
+remote_kuku_relay_docker_config: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+
+# ---------------------------------------------------------------------------
+# Container runtime settings
+# ---------------------------------------------------------------------------
+remote_kuku_relay_tz: "{{ timezone | default('UTC') }}"
+remote_kuku_relay_log_max_size: "{{ infra_log_max_size | default('10m') }}"
+remote_kuku_relay_log_max_file: "{{ infra_log_max_file | default('3') }}"
+remote_kuku_relay_healthcheck_interval: "15s"
+remote_kuku_relay_healthcheck_timeout: "5s"
+remote_kuku_relay_healthcheck_retries: 3
+remote_kuku_relay_healthcheck_start_period: "10s"
+remote_kuku_relay_verify_health: true
+remote_kuku_relay_health_verify_retries: 12
+remote_kuku_relay_health_verify_delay: 5
+
+# Enable flags
+remote_kuku_relay_enabled: true

@@ -1,0 +1,17 @@
+' Consoleless launcher for Notify-FirefoxWatchdog.ps1.
+' powershell.exe is a console-subsystem executable and can flash a window even
+' when started with -WindowStyle Hidden. wscript.exe is GUI-subsystem; hiding
+' the child window here prevents the flash.
+Option Explicit
+
+Dim shell, command, quote
+Const windowStyleHidden = 0  ' # project-lint: disable=magic-int  Windows API hidden-window constant
+Const doubleQuoteCharacterCode = 34  ' # project-lint: disable=magic-int  ASCII double-quote character code
+
+quote = Chr(doubleQuoteCharacterCode)
+command = quote & "{{ firefox_watchdog_powershell_path }}" & quote & _
+    " -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " & _
+    quote & "{{ firefox_watchdog_notifier_path }}" & quote
+
+Set shell = CreateObject("WScript.Shell")
+shell.Run command, windowStyleHidden, False

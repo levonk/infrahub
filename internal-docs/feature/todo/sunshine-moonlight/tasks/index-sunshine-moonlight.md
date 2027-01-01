@@ -12,6 +12,7 @@
 | 01-002 | Moonlight on macOS fleet — homebrew cask, levonk darwin module, `media-moonlight-client` role, deploy playbook, levonk justfile recipe | [x] Done | — | merged |
 | 01-003 | Vault secrets handoff (vault_sunshine_web_username/password) | [!] Blocked | — | user never added the vault vars; first-run Web UI creates admin instead |
 | 01-004 | Deploy + verify (dtop202311 Sunshine, macos_hosts Moonlight) | [x] Done | 01-001, 01-002 | deployed 2026-11-20; pairing skipped (no vault creds → media_moonlight_pair_enabled: false) |
+| 01-005 | LAN binding + mDNS auto-discovery + Freefall on lzkmm2026 | [x] Done | 01-004 | 2026-12-31 — mDNS firewall rule (UDP 5353), firewall convergence to all-profiles/any-address, wildcard-bind validation, ai-freefall role + deploy-freefall.yml |
 
 ## Execution Order
 
@@ -51,3 +52,17 @@
   - Pairing NOT done: vault_sunshine_web_* unset → Sunshine `--creds`
     skipped, `media_moonlight_pair_enabled: false`. Handoff = manual
     pairing (Add Host FQDN + Web UI PIN) or add vault creds and re-run.
+- LAN/auto-discovery follow-up 2026-12-31:
+  - `Sunshine-mDNS` firewall rule (UDP 5353) added — without it inbound
+    mDNS queries never reach Sunshine's embedded responder and LAN
+    auto-discovery silently fails. Rules are converged to -Profile Any
+    / -RemoteAddress Any (wired LAN + Tailscale interface both covered).
+  - validate-sunshine.yml now hard-fails on profile/address-scoped
+    firewall rules and checks wildcard (0.0.0.0) TCP binds.
+  - Fixed substring false-positive in listener checks: 'LISTENING' in
+    'NOT_LISTENING' is true — now exact trim comparison. UDP stream
+    sockets bind lazily at stream start, so udp_* false-at-rest is
+    expected; firewall coverage is the meaningful at-rest signal.
+  - Freefall: ai-freefall role (version-pinned 0.6.0, sha256-verified DMG,
+    Apple silicon only) + deploy-freefall.yml; deployed to lzkmm2026 with
+    -e ai_freefall_enabled=true. TCC grants remain a GUI handoff.

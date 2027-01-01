@@ -24,7 +24,7 @@ search_hister_data_volume: "{{ infra_storage_hister_data_volume | default(infra_
 search_hister_network_name: "{{ proxy_traefik_windows_network_name | default(infra_network_search_hister_network_name) }}"
 
 # Docker host for SSH-tunneled CLI (Windows Docker Desktop)
-search_hister_docker_host: "{{ proxy_traefik_windows_docker_host | default(infra_value_search_hister_docker_host) }}"
+search_hister_docker_host: "ssh://ansible@{{ infra_tailscale_fqdn_windows_docker }}"
 
 # Hister Application Configuration (via environment variables)
 search_hister_server_address: "0.0.0.0:{{ search_hister_container_port }}"
@@ -32,8 +32,11 @@ search_hister_base_url: "https://{{ search_hister_domain }}"
 search_hister_app_title: "Hister"
 search_hister_log_level: "info"
 
-# User/Group — upstream image runs as UID/GID 1000 by default
-search_hister_user: "1000:1000"
+# User/Group — upstream image runs as the dedicated hister user (UID/GID 65532)
+# and ships /hister/data owned by that user. Do not substitute the fleet-wide
+# UID 1000 here: Docker initializes an empty named volume from the image's
+# /hister/data ownership, so the volume and container user must match upstream.
+search_hister_user: "65532:65532"
 
 # Timezone
 search_hister_tz: "{{ localnet_tz | default(infra_value_search_hister_tz) }}"

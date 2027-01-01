@@ -1,0 +1,362 @@
+---
+# Deploy memwatch Firefox runaway-process watchdog on Windows.
+#
+# HOST-SERVICE JUSTIFIED: memwatch must inspect the Windows host's native
+# Firefox process table, private commit, and system commit charge. Docker
+# Desktop containers run in an isolated Linux/WSL process namespace and cannot
+# see those host processes or raise Windows desktop toast notifications. This
+# is therefore a Windows host-level scheduled task by design, not a service
+# that can be containerized.
+
+- name: "FIREFOX-WATCHDOG | Check if watchdog deployment is enabled"
+  ansible.builtin.set_fact:
+    _firefox_watchdog_skip: "{{ not (firefox_watchdog_enabled | bool) }}"
+  tags: ["always"]
+
+- name: "FIREFOX-WATCHDOG | Report skip status"
+  ansible.builtin.debug:
+    msg: "Firefox watchdog: {{ 'skipped (disabled)' if _firefox_watchdog_skip else 'enabled' }}"
+  tags: ["always"]
+
+- name: "FIREFOX-WATCHDOG | Validate configuration"
+  when: not _firefox_watchdog_skip
+  ansible.builtin.assert:
+    that:
+      - firefox_watchdog_github_repo | length > 0
+      - firefox_watchdog_version | length > 0
+      - firefox_watchdog_sample_interval_minutes | int >= 2
+      - firefox_watchdog_sample_interval_minutes | int <= 5
+      - firefox_watchdog_cpu_threshold_percent_per_core | float > 0
+      - firefox_watchdog_cpu_consecutive_samples | int > 0
+      - firefox_watchdog_memory_threshold_mb | int > 0
+      - firefox_watchdog_memory_growth_mb_per_sample | int > 0
+      - firefox_watchdog_memory_growth_consecutive_samples | int > 0
+      - firefox_watchdog_log_max_bytes | int >= 65536
+      - firefox_watchdog_log_keep | int > 0
+      - firefox_watchdog_state_retention_hours | int > 0
+      - firefox_watchdog_notifier_interval_minutes | int > 0
+      - (not (firefox_watchdog_notifier_enabled | bool)) or (firefox_watchdog_interactive_user | length > 0)
+    fail_msg: "Invalid firefox_watchdog_* configuration. Check role defaults and client overrides."
+    success_msg: "Firefox watchdog configuration validated."
+  tags: ["firefox-watchdog", "validate"]
+
+- name: "FIREFOX-WATCHDOG | Create controller artifact directory"
+  when: not _firefox_watchdog_skip
+  ansible.builtin.tempfile:
+    state: directory
+    suffix: firefox-watchdog
+  delegate_to: localhost
+  register: _firefox_watchdog_artifact_dir
+  tags: ["firefox-watchdog", "download"]
+
+- name: "FIREFOX-WATCHDOG | Download release assets on controller"
+  when: not _firefox_watchdog_skip
+  ansible.builtin.command:
+    cmd: >-
+      gh release download v{{ firefox_watchdog_version }}
+      --repo {{ firefox_watchdog_github_repo }}
+      --pattern {{ firefox_watchdog_asset_name }}
+      --pattern {{ firefox_watchdog_checksum_asset_name }}
+      --dir {{ _firefox_watchdog_artifact_dir.path }}
+      --clobber
+  delegate_to: localhost
+  register: _firefox_watchdog_download
+  changed_when: true
+  tags: ["firefox-watchdog", "download"]
+
+- name: "FIREFOX-WATCHDOG | Read published checksum"
+  when: not _firefox_watchdog_skip
+  ansible.builtin.slurp:
+    src: "{{ _firefox_watchdog_artifact_dir.path }}/{{ firefox_watchdog_checksum_asset_name }}"
+  delegate_to: localhost
+  register: _firefox_watchdog_checksum_file
+  tags: ["firefox-watchdog", "verify"]
+
+- name: "FIREFOX-WATCHDOG | Compute downloaded binary checksum"
+  when: not _firefox_watchdog_skip
+  ansible.builtin.stat:
+    path: "{{ _firefox_watchdog_artifact_dir.path }}/{{ firefox_watchdog_asset_name }}"
+    get_checksum: true
+    # The published sidecar is SHA256. ansible.builtin.stat still defaults to
+    # sha1 for backward compatibility, so the algorithm must be explicit or
+    # the comparison can never match.
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  register: _firefox_watchdog_binary_stat
+  tags: ["firefox-watchdog", "verify"]
+
+- name: "FIREFOX-WATCHDOG | Verify release binary checksum"
+  when: not _firefox_watchdog_skip
+  ansible.builtin.assert:
+    that:
+      - >-
+        _firefox_watchdog_binary_stat.stat.checksum | lower ==
+        ((_firefox_watchdog_checksum_file.content | b64decode).split()[0] | lower)
+    fail_msg: "memwatch.exe SHA256 does not match the release checksum sidecar; refusing deployment."
+    success_msg: "memwatch.exe SHA256 verified."
+  tags: ["firefox-watchdog", "verify"]
+
+- name: "FIREFOX-WATCHDOG | Create watchdog directories"
+  when: not _firefox_watchdog_skip
+  ansible.windows.win_file:
+    path: "{{ item }}"
+    state: directory
+  loop:
+    - "{{ firefox_watchdog_root }}"
+    - "{{ firefox_watchdog_program_root }}"
+    - "{{ firefox_watchdog_bin_dir }}"
+  tags: ["firefox-watchdog", "deploy"]
+
+- name: "FIREFOX-WATCHDOG | Copy memwatch binary"
+  when: not _firefox_watchdog_skip
+  ansible.windows.win_copy:
+    src: "{{ _firefox_watchdog_artifact_dir.path }}/{{ firefox_watchdog_asset_name }}"
+    dest: "{{ firefox_watchdog_binary_path }}"
+  tags: ["firefox-watchdog", "deploy"]
+
+- name: "FIREFOX-WATCHDOG | Deploy watchdog configuration"
+  when: not _firefox_watchdog_skip
+  ansible.windows.win_template:
+    src: memwatch.toml.j2
+    dest: "{{ firefox_watchdog_config_path }}"
+  tags: ["firefox-watchdog", "deploy"]
+
+- name: "FIREFOX-WATCHDOG | Deploy interactive toast notifier"
+  when: not _firefox_watchdog_skip
+  ansible.windows.win_template:
+    src: Notify-FirefoxWatchdog.ps1.j2
+    dest: "{{ firefox_watchdog_notifier_path }}"
+  tags: ["firefox-watchdog", "deploy"]
+
+- name: "FIREFOX-WATCHDOG | Deploy consoleless notifier launcher"
+  when: not _firefox_watchdog_skip
+  ansible.windows.win_template:
+    src: Invoke-FirefoxWatchdogNotifier.vbs.j2
+    dest: "{{ firefox_watchdog_notifier_wrapper_path }}"
+  tags: ["firefox-watchdog", "deploy"]
+
+- name: "FIREFOX-WATCHDOG | Normalize install tree inheritance"
+  when: not _firefox_watchdog_skip
+  ansible.windows.win_command: >-
+    icacls "{{ firefox_watchdog_program_root }}"
+    /reset /T /C
+  tags: ["firefox-watchdog", "deploy"]
+
+- name: "FIREFOX-WATCHDOG | Harden static install ACLs"
+  when: not _firefox_watchdog_skip
+  ansible.windows.win_command: >-
+    icacls "{{ firefox_watchdog_program_root }}"
+    /inheritance:r
+    /grant:r "BUILTIN\Administrators:(OI)(CI)F"
+    "NT AUTHORITY\SYSTEM:(OI)(CI)F"
+    "BUILTIN\Users:(OI)(CI)(RX)"
+  tags: ["firefox-watchdog", "deploy"]
+
+- name: "FIREFOX-WATCHDOG | Grant notifier user read access"
+  when:
+    - not _firefox_watchdog_skip
+    - firefox_watchdog_notifier_enabled | bool
+  ansible.windows.win_command: >-
+    icacls "{{ firefox_watchdog_program_root }}"
+    /grant "{{ firefox_watchdog_interactive_user }}:(OI)(CI)(RX)"
+  tags: ["firefox-watchdog", "deploy"]
+
+- name: "FIREFOX-WATCHDOG | Verify static install ACLs"
+  when: not _firefox_watchdog_skip
+  ansible.windows.win_shell:
+    cmd: |
+      $untrusted = @('Everyone', 'NT AUTHORITY\Authenticated Users', 'BUILTIN\Users')
+      $paths = @(
+        '{{ firefox_watchdog_program_root }}',
+        '{{ firefox_watchdog_bin_dir }}',
+        '{{ firefox_watchdog_binary_path }}',
+        '{{ firefox_watchdog_config_path }}',
+        '{{ firefox_watchdog_notifier_path }}',
+        '{{ firefox_watchdog_notifier_wrapper_path }}'
+      )
+      $violations = @()
+      foreach ($path in $paths) {
+        $acl = Get-Acl -Path $path
+        foreach ($entry in $acl.Access) {
+          $identity = $entry.IdentityReference.Value
+          if ($entry.AccessControlType -ne 'Allow' -or $identity -notin $untrusted) { continue }
+          $rights = $entry.FileSystemRights.ToString()
+          if ($rights -match 'FullControl|Modify|Write|TakeOwnership|ChangePermissions') {
+            $violations += "$path => $identity ($rights)"
+          }
+        }
+      }
+      foreach ($path in @('{{ firefox_watchdog_binary_path }}', '{{ firefox_watchdog_config_path }}')) {
+        $acl = Get-Acl -Path $path
+        if ($acl.Access.Count -eq 0) {
+          $violations += "$path => empty DACL (no access entries at all)"
+          continue
+        }
+        $systemFull = $acl.Access | Where-Object {
+          $_.IdentityReference.Value -eq 'NT AUTHORITY\SYSTEM' -and
+          $_.AccessControlType -eq 'Allow' -and
+          $_.FileSystemRights.ToString() -match 'FullControl'
+        }
+        if (-not $systemFull) {
+          $violations += "$path => SYSTEM lacks FullControl"
+        }
+      }
+      if ($violations.Count -gt 0) {
+        Write-Error ("Watchdog static install ACL violations: " + ($violations -join '; '))
+        exit 1
+      }
+      'watchdog static install ACLs verified'
+  register: _firefox_watchdog_acl_verify
+  changed_when: false
+  tags: ["firefox-watchdog", "verify"]
+
+- name: "FIREFOX-WATCHDOG | Register SYSTEM sampler scheduled task"
+  when: not _firefox_watchdog_skip
+  community.windows.win_scheduled_task:
+    name: "{{ firefox_watchdog_sampler_task_name }}"
+    description: "Sample Firefox processes, detect runaways, and write memwatch logs/alerts. Detection only; never kills processes."
+    actions:
+      - path: "{{ firefox_watchdog_binary_path }}"
+        arguments: "sample --config \"{{ firefox_watchdog_config_path }}\""
+    triggers:
+      - type: time
+        start_boundary: "{{ firefox_watchdog_schedule_start_boundary }}"
+        repetition:
+          interval: "PT{{ firefox_watchdog_sample_interval_minutes }}M"
+        enabled: true
+      - type: boot
+        enabled: true
+    username: SYSTEM
+    logon_type: service_account
+    run_level: highest
+    multiple_instances: 2  # project-lint: disable=magic-int  Task Scheduler enum value 2 = IgnoreNew
+    execution_time_limit: "{{ firefox_watchdog_sampler_execution_time_limit }}"
+    restart_count: "{{ firefox_watchdog_sampler_restart_count }}"
+    restart_interval: "{{ firefox_watchdog_sampler_restart_interval }}"
+    start_when_available: true
+    enabled: true
+    state: present
+  tags: ["firefox-watchdog", "deploy"]
+
+- name: "FIREFOX-WATCHDOG | Start sampler task when not already running"
+  when: not _firefox_watchdog_skip
+  ansible.windows.win_shell:
+    cmd: |
+      $task = Get-ScheduledTask -TaskName '{{ firefox_watchdog_sampler_task_name }}'
+      if ($task.State -ne 'Running') {
+        Start-ScheduledTask -TaskName '{{ firefox_watchdog_sampler_task_name }}'
+        'started'
+      } else {
+        'already-running'
+      }
+  register: _firefox_watchdog_sampler_start
+  changed_when: "'started' in _firefox_watchdog_sampler_start.stdout"
+  tags: ["firefox-watchdog", "deploy"]
+
+- name: "FIREFOX-WATCHDOG | Register interactive notifier scheduled task"
+  when:
+    - not _firefox_watchdog_skip
+    - firefox_watchdog_notifier_enabled | bool
+  community.windows.win_scheduled_task:
+    name: "{{ firefox_watchdog_notifier_task_name }}"
+    description: "Display memwatch Firefox runaway alerts as toast notifications in the interactive user session."
+    actions:
+      - path: "{{ firefox_watchdog_wscript_path }}"
+        arguments: "//Nologo \"{{ firefox_watchdog_notifier_wrapper_path }}\""
+    triggers:
+      - type: time
+        start_boundary: "{{ firefox_watchdog_schedule_start_boundary }}"
+        repetition:
+          interval: "PT{{ firefox_watchdog_notifier_interval_minutes }}M"
+        enabled: true
+      - type: logon
+        user_id: "{{ firefox_watchdog_interactive_user }}"
+        enabled: true
+    username: "{{ firefox_watchdog_interactive_user }}"
+    logon_type: interactive_token
+    run_level: limited
+    multiple_instances: 2  # project-lint: disable=magic-int  Task Scheduler enum value 2 = IgnoreNew
+    execution_time_limit: "{{ firefox_watchdog_notifier_execution_time_limit }}"
+    start_when_available: true
+    enabled: true
+    state: present
+  tags: ["firefox-watchdog", "deploy"]
+
+- name: "FIREFOX-WATCHDOG | Start notifier when its interactive user is logged on"
+  when:
+    - not _firefox_watchdog_skip
+    - firefox_watchdog_notifier_enabled | bool
+  ansible.windows.win_shell:
+    cmd: |
+      $interactive = (Get-CimInstance Win32_ComputerSystem).UserName
+      if ([string]::IsNullOrWhiteSpace($interactive)) {
+        'no-interactive-user'
+        exit 0
+      }
+      $interactiveName = $interactive.Split('\')[-1]
+      if ($interactiveName -ine '{{ firefox_watchdog_interactive_user }}') {
+        "interactive-user-mismatch:$interactiveName"
+        exit 0
+      }
+      $task = Get-ScheduledTask -TaskName '{{ firefox_watchdog_notifier_task_name }}'
+      if ($task.State -ne 'Running') {
+        Start-ScheduledTask -TaskName '{{ firefox_watchdog_notifier_task_name }}'
+        'started'
+      } else {
+        'already-running'
+      }
+  register: _firefox_watchdog_notifier_start
+  changed_when: "'started' in _firefox_watchdog_notifier_start.stdout"
+  tags: ["firefox-watchdog", "deploy"]
+
+- name: "FIREFOX-WATCHDOG | Remove interactive notifier when disabled"
+  when:
+    - not _firefox_watchdog_skip
+    - not (firefox_watchdog_notifier_enabled | bool)
+  community.windows.win_scheduled_task:
+    name: "{{ firefox_watchdog_notifier_task_name }}"
+    state: absent
+  tags: ["firefox-watchdog", "deploy"]
+
+- name: "FIREFOX-WATCHDOG | Run read-only binary smoke test"
+  when: not _firefox_watchdog_skip
+  ansible.windows.win_shell:
+    cmd: |
+      $output = & '{{ firefox_watchdog_binary_path }}' sample --config '{{ firefox_watchdog_config_path }}' --dry-run 2>&1
+      if ($LASTEXITCODE -ne 0) {
+        $output | Out-String | Write-Error
+        exit $LASTEXITCODE
+      }
+      "memwatch dry-run smoke test ok ($($output.Length) output lines)"
+  register: _firefox_watchdog_smoke
+  changed_when: false
+  tags: ["firefox-watchdog", "verify"]
+
+- name: "FIREFOX-WATCHDOG | Inspect scheduled tasks"
+  when: not _firefox_watchdog_skip
+  community.windows.win_scheduled_task_stat:
+    name: "{{ item }}"
+  loop:
+    - "{{ firefox_watchdog_sampler_task_name }}"
+    - "{{ firefox_watchdog_notifier_task_name }}"
+  register: _firefox_watchdog_task_stat
+  failed_when: false
+  tags: ["firefox-watchdog", "verify"]
+
+- name: "FIREFOX-WATCHDOG | Remove controller artifact directory"
+  when: not _firefox_watchdog_skip
+  ansible.builtin.file:
+    path: "{{ _firefox_watchdog_artifact_dir.path }}"
+    state: absent
+  delegate_to: localhost
+  tags: ["firefox-watchdog", "cleanup"]
+
+- name: "FIREFOX-WATCHDOG | Report deployment"
+  when: not _firefox_watchdog_skip
+  ansible.builtin.debug:
+    msg: >-
+      Firefox watchdog deployed. Sampler task {{ firefox_watchdog_sampler_task_name }}
+      runs every {{ firefox_watchdog_sample_interval_minutes }} minutes as SYSTEM.
+      Logs: {{ firefox_watchdog_log_path }}. Alerts: {{ firefox_watchdog_alerts_path }}.
+      Smoke test: {{ _firefox_watchdog_smoke.stdout | trim }}.
+  tags: ["firefox-watchdog", "report"]

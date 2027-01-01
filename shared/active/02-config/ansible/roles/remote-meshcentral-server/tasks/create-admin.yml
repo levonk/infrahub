@@ -1,0 +1,113 @@
+---
+# Offline first-admin creation for MeshCentral.
+# Runs ONLY when the NeDB probe proved the user record is absent.
+# Sequence: stop server -> ephemeral createaccount -> ephemeral adminaccount
+# -> start server. Both init containers use the stock image/entrypoint with
+# meshcentral_* env args (parsed by MeshCentral itself) and are removed by
+# --rm immediately after completion. no_log everywhere credentials flow.
+
+- name: Stop MeshCentral server for offline account operation
+  # docker CLI stop/start is deliberate: community.docker.docker_container
+  # with a partial parameter set would re-evaluate the full desired config
+  # and could recreate the container incorrectly. These only change state.
+  ansible.builtin.command:
+    argv:
+      - docker
+      - stop
+      - "{{ remote_meshcentral_container_name }}"
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  delegate_to: localhost
+  no_log: true
+  tags: ["deploy", "meshcentral-admin"]
+
+- name: Create MeshCentral admin account in ephemeral container
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - "--rm"
+      - "-v"
+      - "{{ remote_meshcentral_data_volume }}:{{ remote_meshcentral_data_container_dir }}:rw"
+      - "-v"
+      - "{{ remote_meshcentral_files_volume }}:{{ remote_meshcentral_files_container_dir }}:rw"
+      - "-v"
+      - "{{ remote_meshcentral_backups_volume }}:{{ remote_meshcentral_backups_container_dir }}:rw"
+      - "-e"
+      - "meshcentral_createaccount={{ remote_meshcentral_admin_username }}"
+      - "-e"
+      - "meshcentral_pass={{ remote_meshcentral_admin_password }}"
+      - "{{ remote_meshcentral_image }}:{{ remote_meshcentral_image_tag }}"
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  delegate_to: localhost
+  register: remote_meshcentral_createaccount
+  changed_when: true
+  failed_when: >-
+    remote_meshcentral_createaccount.rc != 0 or
+    ('Done' not in remote_meshcentral_createaccount.stdout and
+     'User already exists' not in remote_meshcentral_createaccount.stdout)
+  no_log: true
+  tags: ["deploy", "meshcentral-admin"]
+
+- name: Promote MeshCentral admin account in ephemeral container
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - "--rm"
+      - "-v"
+      - "{{ remote_meshcentral_data_volume }}:{{ remote_meshcentral_data_container_dir }}:rw"
+      - "-v"
+      - "{{ remote_meshcentral_files_volume }}:{{ remote_meshcentral_files_container_dir }}:rw"
+      - "-v"
+      - "{{ remote_meshcentral_backups_volume }}:{{ remote_meshcentral_backups_container_dir }}:rw"
+      - "-e"
+      - "meshcentral_adminaccount={{ remote_meshcentral_admin_username }}"
+      - "{{ remote_meshcentral_image }}:{{ remote_meshcentral_image_tag }}"
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  delegate_to: localhost
+  register: remote_meshcentral_adminaccount
+  changed_when: true
+  failed_when: >-
+    remote_meshcentral_adminaccount.rc != 0 or
+    'Done' not in remote_meshcentral_adminaccount.stdout
+  no_log: true
+  tags: ["deploy", "meshcentral-admin"]
+
+- name: Start MeshCentral server after account operation
+  ansible.builtin.command:
+    argv:
+      - docker
+      - start
+      - "{{ remote_meshcentral_container_name }}"
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  delegate_to: localhost
+  no_log: true
+  tags: ["deploy", "meshcentral-admin"]
+
+- name: Wait for MeshCentral health after account creation
+  ansible.builtin.command:
+    argv:
+      - docker
+      - inspect
+      - "--format"
+      - "{% raw %}{{.State.Health.Status}}{% endraw %}"
+      - "{{ remote_meshcentral_container_name }}"
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  delegate_to: localhost
+  register: remote_meshcentral_health_after_admin
+  until: remote_meshcentral_health_after_admin.stdout == "healthy"
+  retries: "{{ remote_meshcentral_health_retries | int }}"
+  delay: "{{ remote_meshcentral_health_delay | int }}"
+  changed_when: false
+  no_log: true
+  tags: ["deploy", "meshcentral-admin"]

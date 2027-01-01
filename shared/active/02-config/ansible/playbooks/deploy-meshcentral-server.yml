@@ -1,0 +1,89 @@
+---
+# Deploy the experimental MeshCentral server on the Windows Docker host
+# (dtop202311, nl region). Tailscale/LAN-only — no Traefik, no Cloudflare DNS,
+# no public exposure. The web UI and endpoint agent connections share the
+# single pinned TLS listener.
+#
+# Prerequisites:
+#   1. Vault handoff completed: vault_meshcentral_admin_username and
+#      vault_meshcentral_admin_password exist in the client vault
+#      (see roles/remote-meshcentral-server/README.md for exact instructions).
+#   2. Docker Desktop running on the Windows host; SSH-tunneled Docker access
+#      working (ssh://ansible@dtop202311.tale-grouper.ts.net).
+#
+# Usage:
+#   ansible-playbook -i levonk/active/02-config/ansible/inventories/windows-docker.yml \
+#     shared/active/02-config/ansible/playbooks/deploy-meshcentral-server.yml \
+#     --vault-password-file ~/.ansible/vault_password
+#
+# Upgrade path: bump remote_meshcentral_image_tag (pinned, never latest) and
+# re-run — the in-app updater must never be used.
+
+- name: "Deploy experimental MeshCentral server on Windows Docker host"
+  hosts: windows_docker_hosts
+  gather_facts: false
+  become: false
+
+  pre_tasks:
+    - name: "Load shared infrastructure storage defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/storage.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure port defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/ports.yml"
+      tags: ["always"]
+
+    - name: "Load client infrastructure port overrides"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/ports.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure network defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/networks.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure domain defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/domains.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure timing defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/timing.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure values defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/values.yml"
+      tags: ["always"]
+
+    - name: "Load client infrastructure domain overrides"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/domains.yml"
+      tags: ["always"]
+
+    - name: "Validate required MeshCentral infrastructure variables"
+      ansible.builtin.assert:
+        that:
+          - infra_hostname_remote_meshcentral is defined
+          - infra_port_remote_meshcentral_https_host is defined
+          - infra_port_remote_meshcentral_https_container is defined
+          - infra_storage_remote_meshcentral_data_volume is defined
+          - infra_storage_remote_meshcentral_files_volume is defined
+          - infra_storage_remote_meshcentral_backups_volume is defined
+          - infra_network_remote_meshcentral_network_name is defined
+          - infra_tailscale_fqdn_windows_docker is defined
+        fail_msg: >-
+          Missing MeshCentral infrastructure variables. Load storage.yml,
+          ports.yml, networks.yml, domains.yml, timing.yml, values.yml, and
+          client overrides.
+        success_msg: "MeshCentral infrastructure variables are defined."
+      tags: ["always", "validate"]
+
+  roles:
+    - role: remote-meshcentral-server
+      tags: ["deploy", "meshcentral-server"]
+      when: remote_meshcentral_enabled | default(true) | bool

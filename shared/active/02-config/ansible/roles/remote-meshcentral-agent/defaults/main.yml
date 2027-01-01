@@ -1,0 +1,54 @@
+---
+# MeshCentral endpoint agent (experimental) — default variables.
+# Story: remote-access-evaluation 03-001.
+#
+# Agent installers are SERVER-GENERATED and keyed to the server identity: they
+# are produced by the running MeshCentral server (meshctrl.js agentdownload)
+# and embed the server URL/identity of the device group they belong to.
+# Re-enrollment after server identity loss (meshcentral-data volume loss) is a
+# FULL REINSTALL of every agent — the old installers can never attach to a
+# re-created server.
+
+remote_meshcentral_agent_enabled: true
+
+# Platform selector — set per play: "windows" or "macos".
+remote_meshcentral_agent_platform: ""
+
+# Device group all experiment endpoints enroll into.
+remote_meshcentral_agent_device_group: "infrahub-experiment"
+
+# Upstream agent architecture numbers (verified in agenttypes.js, 2026-12):
+#   4  = Windows x86-64 service (MeshService64.exe, signed)
+#   16 = Apple macOS x86-64 binary
+# dtop202311 is Windows x64; lzkmbp2018 is an Intel (x86-64) Mac.
+remote_meshcentral_agent_type_windows: "4"
+remote_meshcentral_agent_type_macos: "16"
+
+# installflags 0 = interactive & background agent (install/uninstall offered).
+remote_meshcentral_agent_installflags: "0"
+
+# Server reachability — Tailscale/LAN only, never public.
+remote_meshcentral_agent_server_name: "{{ infra_tailscale_fqdn_windows_docker }}"
+remote_meshcentral_agent_server_port: "{{ infra_port_remote_meshcentral_https_host }}"
+remote_meshcentral_agent_container_name: "{{ infra_hostname_remote_meshcentral }}"
+remote_meshcentral_agent_container_port: "{{ infra_port_remote_meshcentral_https_container }}"
+remote_meshcentral_agent_docker_host: "ssh://ansible@{{ infra_tailscale_fqdn_windows_docker }}"
+
+# Admin credentials for meshctrl.js API access — vault-only, never logged.
+remote_meshcentral_agent_admin_username: "{{ vault_meshcentral_admin_username | default('') }}"
+remote_meshcentral_agent_admin_password: "{{ vault_meshcentral_admin_password | default('') }}"
+
+# Controller-local staging directory for server-generated installers.
+# Mode 0700; installers embed server identity material, treat as sensitive.
+remote_meshcentral_agent_staging_dir: "/tmp/meshcentral-agent-installers"
+
+# Endpoint install locations.
+remote_meshcentral_agent_windows_dir: 'C:\Program Files\MeshCentral-Agent'
+remote_meshcentral_agent_macos_dir: "/usr/local/sbin"
+
+# meshctrl.js path inside the server container (upstream repo root copy).
+remote_meshcentral_agent_meshctrl_container_path: "/opt/meshcentral/meshcentral/meshctrl.js"
+
+# Windows service / macOS daemon names used for post-install verification.
+remote_meshcentral_agent_windows_service: "Mesh Agent"
+remote_meshcentral_agent_macos_launchd_label: "meshagent"

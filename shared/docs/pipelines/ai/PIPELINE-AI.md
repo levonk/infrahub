@@ -70,6 +70,7 @@ flowchart LR
 
         subgraph Tools["Tool Call Path"]
             TREG["treg\nTool registry + credential relay\n(OpenRouter for tools)"]
+            AGW["agentgateway\nMCP aggregation + per-tool RBAC\n(EVALUATE)"]
         end
 
         subgraph Pipeline["LLM Pipeline (Phase 1 MVP)"]
@@ -109,6 +110,9 @@ flowchart LR
     LIT --> HEAD --> OR --> IP --> NET
     OR -. "free-tier leaf\nfreellmapi/* models" .-> FREE
     FREE -- "aggregates 34+\nfree providers" --> NET
+    PI -. "MCP traffic (if adopted:\nfederated, per-tool RBAC)" .-> AGW
+    AGW -. "fronts MCP servers" .-> AMEM
+    AGW -. "fronts MCP servers" .-> TREG
     TREG -- "credential-injected relay\ncurrent direct egress" --> NET
     TREG -. "planned gated egress" .-> IP
 ```
@@ -142,6 +146,10 @@ This is a topology decision, not a pipeline architecture decision. See `shared/d
 **2027-01-01**: Added HorizonKV as an evaluation candidate for KV cache tiering at the kckinai leaf
 - HorizonKV (https://github.com/ashhart/HKV, MIT) is a tiered KV-cache offload/compression library that attaches to frozen pretrained models and keeps the active GPU KV working set roughly flat as context grows, spilling cold KV through host RAM to compressed NVMe blocks — directly relevant to long agent contexts on the memory-constrained GB10 leaf. Ships a live vLLM v1 connector (verified against vLLM 0.36, NVMe cold-reload across server restart with output parity)
 - Status: **EVALUATE** — diagrammed as a dashed candidate node attached to the private LLM endpoints. Not a serial pipeline stage; cloud/free-tier providers never see it. Overlaps NeuralSplice's xkv-bridge and vLLM's native KV features, so the same measure-native-first discipline applies — see the "HorizonKV (Evaluation Candidate)" section
+
+**2026-12-27**: Added agentgateway as an evaluation candidate for the MCP aggregation/governance layer
+- agentgateway (https://github.com/agentgateway/agentgateway, Linux Foundation, Apache-2.0) evaluated against the pipeline: its LLM-gateway, guardrail, and inference-routing features overlap with (and are weaker than) LiteLLM + OmniRoute + Presidio + the deferred vLLM Router — no advantage there. Its **MCP gateway** fills a genuine gap: the pipeline is accumulating MCP surface area (agentmemory `:3111`, treg `/mcp/`, local context-mode MCP, paxm providers) with no aggregation endpoint, no per-tool authorization, and nothing between agents and MCP servers
+- Status: **EVALUATE** — candidate MCP aggregation/governance layer in front of the MCP servers, complementary to treg (treg brokers credentials; agentgateway would govern which agent may call which MCP tool). Not a serial LLM pipeline stage. Adopt only when the MCP server count or untrusted-agent access actually justifies it. See the "agentgateway (Evaluation Candidate)" section
 
 **2026-12-25**: Added the Mac Studio as a DEFER future-inference-hardware node
 - Diagrammed as its own "Future Inference Hardware" node (not purchased): high-memory-bandwidth decode node for the eventual prefill/decode split, fed by the deferred vLLM Router. Includes the networking caveat: P/D KV transfer rides NIXL/Mooncake-class connectors over the LAN, so both nodes should share a wired 10GbE+ segment — Wi-Fi or gigabit weakens the disaggregation story
@@ -771,6 +779,39 @@ vLLM Router (https://github.com/vllm-project/router) is a high-performance reque
 3. Multi-replica data parallelism on a larger node (`--intra-node-data-parallel-size` DP-aware routing)
 
 **Status**: DEFER — on the radar, no evaluation work scheduled. Do not deploy before a second inference host exists.
+
+### agentgateway (Evaluation Candidate — MCP aggregation/governance layer)
+
+agentgateway (https://github.com/agentgateway/agentgateway, Linux Foundation project, Apache-2.0) is a Rust-based agentic proxy covering agent-to-LLM, agent-to-tool (MCP), and agent-to-agent (A2A) connectivity. It is NOT a candidate for the serial LLM pipeline — if ever adopted, it would sit between agents and the MCP servers only.
+
+**Where it overlaps this pipeline (no advantage):**
+
+- **LLM gateway** (unified OpenAI-compatible API, budgets, failover, LB) — already covered, and better, by LiteLLM (auth, virtual keys, spend, Presidio PII, Langfuse traces) + OmniRoute (4-tier fallback, 9-factor scoring, free-tier draining, 177+ providers). agentgateway has no free-tier aggregation and no compression stage — Headroom's 60–95% token savings has no equivalent
+- **Guardrails** (regex, OpenAI moderation, Bedrock, Model Armor) — shallower than the Presidio PII masking already deployed at LiteLLM for this pipeline's actual threat model (PII egress)
+- **Inference routing** (GPU util, KV cache) — Kubernetes Inference Gateway-oriented; this fleet is Ansible/Docker, and the deferred vLLM Router already covers the P/D-disaggregation case if a second inference host ever arrives
+- **Observability** (OpenTelemetry) — Langfuse already covers LLM tracing
+
+**Where it fills a genuine gap — MCP federation/governance:**
+
+- The pipeline is accumulating MCP surface area: agentmemory (`:3111`, 53 MCP tools), treg's `/mcp/` server, local context-mode MCP, paxm's swappable providers — with **no aggregation layer**. Each agent must know each MCP endpoint individually; there is no per-tool RBAC and nothing sits between an agent and an MCP server
+- agentgateway multiplexes many MCP backends (stdio/HTTP/SSE/streamable HTTP, plus OpenAPI) behind a single endpoint, with JWT/OAuth authn, fine-grained per-tool authorization via a CEL policy engine, rate limiting, and tool-level guardrails
+- **Complementary to treg, not competitive**: treg brokers *credentials* (injects tool API keys server-side); agentgateway would govern *which agent may call which MCP tool*. Different layers of the CB4A problem — see the 2ndbrain feature matrix comparing treg, iron-proxy, Conduct, agentgateway, Infisical, and keys-on-the-wire
+- **A2A gateway** — currently irrelevant (agents are Orca peers, not A2A speakers), but the only serious open implementation if Omnigent/Paperclip orchestration matures toward agent-to-agent task delegation
+
+**Disadvantages and skepticism:**
+
+- **Premature**: with 2–3 MCP servers and all agents trusted, the governance layer solves a problem the pipeline does not yet have — operational cost (another Rust control plane to deploy and upgrade) exceeds benefit
+- Kubernetes-first project; standalone mode (flat YAML, single binary) exists but is the secondary audience
+- Does not replace treg's credential injection, Iron-Proxy's egress enforcement, or paxm/agentmemory sync — pure addition, not consolidation
+- Single-vendor-origin project (Solo.io lineage) now at the Linux Foundation; governance improving but roadmap is young and fast-moving
+
+**Revisit triggers** (any one suffices):
+
+1. MCP server count reaches 3+ remote servers, or agents start attaching arbitrary third-party MCP servers
+2. Untrusted or semi-trusted agents (client workloads, third-party orchestrators) need MCP access — per-tool authorization becomes a requirement, not a nicety
+3. A2A adoption in the orchestration layer (Omnigent/Paperclip) makes the A2A gateway valuable on its own
+
+**Status**: EVALUATE — not deployed, no role, no wiring. Do not insert into the LiteLLM → Headroom → OmniRoute serial path under any circumstances; its only candidate placement is in front of the MCP servers.
 
 ## Analytics Dimensions
 

@@ -1,0 +1,61 @@
+---
+# MeshCentral backup verification.
+#
+# Backup design (story 03-001):
+#   TRIGGER: MeshCentral's built-in autobackup (settings.autobackup in the
+#   seeded config.json) writes a server backup archive into the
+#   meshcentral-backups volume every `backupintervalhours` (24) and prunes
+#   archives older than `keeplastdaysbackup` (10). The archive contains the
+#   server database dump — device registrations, users, server identity state
+#   — plus configuration: everything required to avoid orphaning agents.
+#   CRITICALITY: losing meshcentral-data orphans EVERY enrolled agent because
+#   agents trust the server identity; these backups are the only protection
+#   short of full fleet re-enrollment.
+#   VERIFICATION (this file): an ephemeral read-only container checks that at
+#   least one archive exists (once any exist), that the newest archive is
+#   non-empty, and that `unzip -t` integrity-checks it. Fresh deployments with
+#   no archives yet are reported, not failed — the first backup appears one
+#   backup interval after first boot.
+#   RESTORE (documented for story 04-001 drill): stop the container, clear or
+#   replace the data volume contents, restore database/config from the newest
+#   archive per upstream restore procedure, restart, confirm agents reconnect.
+#   No data/backups volume is ever deleted automatically (see README Rollback).
+
+- name: Verify newest MeshCentral backup archive integrity
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - "--rm"
+      - "-v"
+      - "{{ remote_meshcentral_backups_volume }}:/mcbackups:ro"
+      - "{{ remote_meshcentral_backup_verify_image }}"
+      - sh
+      - "-c"
+      - >-
+        newest=$(ls -t /mcbackups/*.zip 2>/dev/null | head -1);
+        if [ -z "$newest" ]; then echo 'MC-BACKUP-NONE'; exit 0; fi;
+        test -s "$newest" || { echo 'MC-BACKUP-EMPTY'; exit 2; };
+        head -c 2 "$newest" | grep -q '^PK' || { echo 'MC-BACKUP-NOTZIP'; exit 3; };
+        apk add --no-cache unzip >/dev/null 2>&1;
+        unzip -t "$newest" >/dev/null 2>&1 || { echo 'MC-BACKUP-CORRUPT'; exit 4; };
+        echo "MC-BACKUP-OK $(basename "$newest") $(stat -c %s "$newest" 2>/dev/null || echo size-unknown)"
+  environment:
+    DOCKER_HOST: "{{ remote_meshcentral_docker_host }}"
+    DOCKER_CONFIG: "{{ lookup('env', 'HOME') }}/.docker-no-creds"
+  delegate_to: localhost
+  register: remote_meshcentral_backup_verify
+  changed_when: false
+  failed_when: remote_meshcentral_backup_verify.rc != 0
+  tags: ["deploy", "backup-verify"]
+
+- name: Report backup verification result
+  ansible.builtin.debug:
+    msg: >-
+      {{
+        'No MeshCentral backup archives yet — first autobackup appears one interval ('
+        ~ remote_meshcentral_backup_interval_hours ~ 'h) after first boot. Verification will enforce integrity once archives exist.'
+        if 'MC-BACKUP-NONE' in remote_meshcentral_backup_verify.stdout else
+        'MeshCentral backup archive verified non-empty and zip-intact: ' ~ remote_meshcentral_backup_verify.stdout
+      }}
+  tags: ["deploy", "backup-verify"]

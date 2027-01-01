@@ -1,0 +1,245 @@
+---
+# KuKu Remote client — macOS install (lzkmbp2018, Intel x86_64)
+# Official x64 DMG → hdiutil attach → copy .app → detach. Follows repo
+# macOS conventions: play-level become false, per-task become true only
+# where root is required, /dev/console GUI-user resolution like
+# rustdesk-client.
+#
+# NOT automated (manual handoffs):
+#   - TCC grants: System Settings → Privacy & Security → Screen Recording
+#     and Accessibility. SIP-protected; cannot be granted programmatically
+#     without an MDM-delivered PPPC profile. Never falsely marked complete.
+#   - pasting the relay quick-import code into the client GUI.
+
+# ============================================================================
+# Resolve the console GUI user (same convention as rustdesk-client)
+# ============================================================================
+- name: Detect console GUI user
+  ansible.builtin.command: stat -f%Su /dev/console
+  register: remote_kuku_macos_console_user
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  tags: ["kuku-client", "check"]
+
+- name: Resolve GUI user
+  ansible.builtin.set_fact:
+    remote_kuku_macos_gui_user_resolved: >-
+      {% set u = (remote_kuku_client_macos_gui_user | default('') | trim) or
+                 (remote_kuku_macos_console_user.stdout | default('') | trim) %}
+      {{- '' if u in ['root', 'loginwindow', '_mbsetupuser'] else u }}
+  tags: ["kuku-client", "check"]
+
+# ============================================================================
+# Resolve upstream sha256 for the DMG (controller-side fetch)
+# ============================================================================
+- name: Fetch KuKu macOS DMG sha256 manifest
+  ansible.builtin.uri:
+    url: "{{ remote_kuku_client_macos_dmg_sha256_url }}"
+    return_content: true
+    status_code: [200]
+  delegate_to: localhost
+  register: remote_kuku_client_macos_sha256_manifest
+  changed_when: false
+  when: not ansible_check_mode
+  tags: ["kuku-client", "install"]
+
+- name: Parse KuKu macOS DMG sha256
+  ansible.builtin.set_fact:
+    remote_kuku_client_macos_dmg_sha256: >-
+      {{ remote_kuku_client_macos_sha256_manifest.content | trim | regex_replace('\s.*$', '') }}
+  when: not ansible_check_mode
+  tags: ["kuku-client", "install"]
+
+# ============================================================================
+# Download + verify the DMG on the target
+# ============================================================================
+- name: Create KuKu download directory (macOS)
+  ansible.builtin.file:
+    path: "{{ remote_kuku_client_macos_download_dir }}"
+    state: directory
+    mode: "0755"
+  when: not ansible_check_mode
+  tags: ["kuku-client", "install"]
+
+- name: Download KuKu Remote DMG (macOS)
+  ansible.builtin.get_url:
+    url: "{{ remote_kuku_client_macos_dmg_url }}"
+    dest: "{{ remote_kuku_client_macos_download_dir }}/{{ remote_kuku_client_macos_dmg_filename }}"
+    checksum: "sha256:{{ remote_kuku_client_macos_dmg_sha256 }}"
+    mode: "0644"
+  when:
+    - not ansible_check_mode
+    - remote_kuku_client_macos_dmg_sha256 is defined
+  tags: ["kuku-client", "install"]
+
+# ============================================================================
+# Install the app bundle
+# ============================================================================
+- name: Check existing KuKu app bundle version (macOS)
+  ansible.builtin.command: >-
+    /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString'
+    "{{ remote_kuku_client_macos_app_path }}/Contents/Info.plist"
+  register: remote_kuku_macos_existing_version
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  tags: ["kuku-client", "install"]
+
+- name: Decide whether KuKu installation is required (macOS)
+  ansible.builtin.set_fact:
+    remote_kuku_macos_install_required: >-
+      {{
+        (remote_kuku_macos_existing_version.rc | default(1) != 0)
+        or (remote_kuku_macos_existing_version.stdout | trim != remote_kuku_client_version)
+      }}
+  tags: ["kuku-client", "install"]
+
+- name: Attach KuKu DMG (macOS)
+  ansible.builtin.command: >-
+    hdiutil attach -nobrowse -readonly -mountpoint /Volumes/kuku-remote-install
+    "{{ remote_kuku_client_macos_download_dir }}/{{ remote_kuku_client_macos_dmg_filename }}"
+  register: remote_kuku_macos_dmg_attach
+  changed_when: true
+  become: true
+  when:
+    - not ansible_check_mode
+    - remote_kuku_macos_install_required | bool
+  tags: ["kuku-client", "install"]
+
+- name: Copy KuKu Remote.app into /Applications (macOS)
+  ansible.builtin.shell: >-
+    set -o pipefail;
+    app_src="$(ls -d /Volumes/kuku-remote-install/*.app 2>/dev/null | head -1)";
+    if [ -z "$app_src" ]; then echo "NO_APP_IN_DMG"; exit 1; fi;
+    rm -rf "{{ remote_kuku_client_macos_app_path }}.tmpcopy";
+    ditto "$app_src" "{{ remote_kuku_client_macos_app_path }}.tmpcopy";
+    rm -rf "{{ remote_kuku_client_macos_app_path }}";
+    mv "{{ remote_kuku_client_macos_app_path }}.tmpcopy" "{{ remote_kuku_client_macos_app_path }}"
+  args:
+    executable: /bin/bash
+  become: true
+  when:
+    - not ansible_check_mode
+    - remote_kuku_macos_dmg_attach.rc | default(1) == 0
+  tags: ["kuku-client", "install"]
+
+- name: Detach KuKu DMG (macOS)
+  ansible.builtin.command: "hdiutil detach /Volumes/kuku-remote-install"
+  become: true
+  changed_when: false
+  failed_when: false
+  when:
+    - not ansible_check_mode
+    - remote_kuku_macos_dmg_attach.rc | default(1) == 0
+  tags: ["kuku-client", "install"]
+
+- name: Remove quarantine attribute from KuKu Remote.app (macOS)
+  ansible.builtin.command: >-
+    xattr -dr com.apple.quarantine "{{ remote_kuku_client_macos_app_path }}"
+  become: true
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+  tags: ["kuku-client", "install"]
+
+- name: Remove KuKu DMG download artifacts (macOS)
+  ansible.builtin.file:
+    path: "{{ remote_kuku_client_macos_download_dir }}/{{ remote_kuku_client_macos_dmg_filename }}"
+    state: absent
+  when: not ansible_check_mode
+  tags: ["kuku-client", "install"]
+
+# ============================================================================
+# Verify the installed bundle
+# ============================================================================
+- name: Read installed KuKu version (macOS)
+  ansible.builtin.command: >-
+    /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString'
+    "{{ remote_kuku_client_macos_app_path }}/Contents/Info.plist"
+  register: remote_kuku_macos_version
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when: not ansible_check_mode
+  tags: ["kuku-client", "verify"]
+
+- name: Assert KuKu Remote.app is installed (macOS)
+  ansible.builtin.assert:
+    that:
+      - remote_kuku_macos_version.rc | default(1) == 0
+      - remote_kuku_macos_version.stdout | default('') | trim | length > 0
+    fail_msg: >-
+      KuKu Remote.app not found or unreadable at
+      {{ remote_kuku_client_macos_app_path }} after installation.
+    success_msg: >-
+      KuKu Remote {{ remote_kuku_macos_version.stdout | trim }} is installed.
+  when: not ansible_check_mode
+  tags: ["kuku-client", "verify"]
+
+# ============================================================================
+# Relay configuration handoff — quick-import code in a GUI-user-private
+# file for the one-time manual paste. 0700 dir / 0600 file, no_log.
+# ============================================================================
+- name: Ensure KuKu config handoff directory exists (macOS GUI user)
+  ansible.builtin.file:
+    path: "/Users/{{ remote_kuku_macos_gui_user_resolved }}/.kuku-remote"
+    state: directory
+    mode: "{{ remote_kuku_client_import_code_dir_mode }}"
+    owner: "{{ remote_kuku_macos_gui_user_resolved }}"
+    group: staff
+  become: true
+  when:
+    - not ansible_check_mode
+    - remote_kuku_macos_gui_user_resolved | length > 0
+  tags: ["kuku-client", "config"]
+
+- name: Write KuKu relay quick-import code for manual client import (macOS)
+  ansible.builtin.copy:
+    content: |
+      KuKu Remote private relay — one-time manual import
+      ==================================================
+      1. Open KuKu Remote.app on this machine.
+      2. Go to relay/network settings → "Import Relay Code".
+      3. Paste the single line below exactly, then confirm.
+      4. Verify the route chip shows the self-hosted relay.
+      5. DELETE this file after a successful import.
+
+      {{ remote_kuku_client_import_code }}
+
+      Manual alternative: enter WS URL and Access Key by hand in the
+      client settings — the key is in the infrahub Ansible vault, never
+      in this repository.
+    dest: "/Users/{{ remote_kuku_macos_gui_user_resolved }}/.kuku-remote/relay-import-code.txt"
+    mode: "{{ remote_kuku_client_import_code_file_mode }}"
+    owner: "{{ remote_kuku_macos_gui_user_resolved }}"
+    group: staff
+  become: true
+  when:
+    - not ansible_check_mode
+    - remote_kuku_macos_gui_user_resolved | length > 0
+  no_log: true
+  tags: ["kuku-client", "config"]
+
+# ============================================================================
+# Status report — explicit TCC manual handoff, no secret values
+# ============================================================================
+- name: Report KuKu client status (macOS)
+  ansible.builtin.debug:
+    msg: |
+      KuKu Remote client deployed (macOS, EXPERIMENTAL — pre-1.0):
+        - Installed version: {{ remote_kuku_macos_version.stdout | default('unknown') | trim }}
+        - Relay endpoint: {{ remote_kuku_client_relay_ws_url }}
+        - Import code file: /Users/{{ remote_kuku_macos_gui_user_resolved | default('<gui-user>') }}/.kuku-remote/relay-import-code.txt
+      MANUAL STEP 1 — relay configuration:
+        Paste the quick-import code file above once into
+        KuKu Remote → Import Relay Code, then delete the file.
+      MANUAL STEP 2 — macOS TCC permission grants (NOT automated, NOT verified):
+        On lzkmbp2018 a human must grant, in System Settings:
+          1. Privacy & Security → Screen Recording → enable KuKu Remote.
+          2. Privacy & Security → Accessibility → enable KuKu Remote.
+          3. Restart the KuKu client if macOS prompts or if screen
+             capture/input control does not work.
+        These are per-user/per-host SIP-protected TCC grants and cannot be
+        completed or truthfully verified as granted by Ansible.
+  tags: ["always", "info"]

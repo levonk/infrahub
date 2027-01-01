@@ -1,0 +1,90 @@
+---
+# KuKu Remote client — install and private-relay configuration handoff
+# Dispatches on OS:
+#
+#   Windows — official x64 MSI, silent install, uninstall-registry verify
+#   macOS   — official x64 DMG, hdiutil copy to /Applications, TCC handoff
+#
+# What is automated:
+#   - artifact download with upstream .sha256 verification
+#   - silent install / app bundle installation
+#   - rendering the kuku-relay://v1/... quick-import code (byte-compatible
+#     with upstream build_relay_quick_import_code) into a restricted file
+#     on the endpoint
+#
+# What is NOT automated (manual handoffs, never falsely marked complete):
+#   - pasting the import code into KuKu Remote → Import Relay Code (GUI)
+#   - macOS TCC grants: Screen Recording + Accessibility (SIP-protected)
+
+# ============================================================================
+# Validate required variables
+# ============================================================================
+- name: Validate required KuKu client variables are defined
+  ansible.builtin.assert:
+    that:
+      - remote_kuku_client_release_tag is defined
+      - remote_kuku_client_relay_ws_url is defined
+      - remote_kuku_client_access_key is defined
+      - remote_kuku_client_access_key | length >= 32
+    fail_msg: >-
+      Missing or invalid KuKu client variables. The access key must come
+      from vault key vault_kuku_relay_access_key (>= 32 chars). See
+      roles/remote-kuku-relay/README.md for the vault handoff.
+    success_msg: "All required KuKu client variables are defined."
+  when: inventory_hostname in remote_kuku_client_target_hosts
+  tags: ["always", "validate"]
+
+# ============================================================================
+# Render the relay quick-import code — wire-compatible with upstream
+# build_relay_quick_import_code (kukuvm/kuku-relay src/lib.rs):
+#   kuku-relay://v1/<base64url_nopad(utf8_json)>
+#   json (compact, exact key order, server_pubkey_hex omitted when unset):
+#   {"v":1,"nodes":[{"name":N,"ws_url":U,"access_token":K,"connection_mode":"auto"}]}
+# ============================================================================
+- name: Build KuKu relay quick-import JSON payload
+  ansible.builtin.set_fact:
+    remote_kuku_client_import_json: >-
+      {"v":1,"nodes":[{"name":{{ remote_kuku_client_relay_name | to_json }},"ws_url":{{ remote_kuku_client_relay_ws_url | to_json }},"access_token":{{ remote_kuku_client_access_key | to_json }},"connection_mode":"auto"}]}
+  no_log: true
+  when: inventory_hostname in remote_kuku_client_target_hosts
+  tags: ["always", "config"]
+
+- name: Build KuKu relay quick-import code
+  ansible.builtin.set_fact:
+    remote_kuku_client_import_code: >-
+      kuku-relay://v1/{{ remote_kuku_client_import_json | b64encode | replace('+', '-') | replace('/', '_') | replace('=', '') }}
+  no_log: true
+  when: inventory_hostname in remote_kuku_client_target_hosts
+  tags: ["always", "config"]
+
+# ============================================================================
+# OS dispatch
+# ============================================================================
+- name: Include Windows client tasks
+  ansible.builtin.include_tasks: windows.yml
+  when:
+    - remote_kuku_client_enabled | bool
+    - inventory_hostname in remote_kuku_client_target_hosts
+    - ansible_facts['os_family'] | default('') == "Windows"
+  tags: ["kuku-client"]
+
+- name: Include macOS client tasks
+  ansible.builtin.include_tasks: darwin.yml
+  when:
+    - remote_kuku_client_enabled | bool
+    - inventory_hostname in remote_kuku_client_target_hosts
+    - ansible_facts['distribution'] | default('') == "MacOSX"
+  tags: ["kuku-client"]
+
+- name: Warn on unsupported platform
+  ansible.builtin.debug:
+    msg: >-
+      remote-kuku-client: unsupported platform
+      (distribution={{ ansible_facts['distribution'] | default('?') }},
+      os_family={{ ansible_facts['os_family'] | default('?') }}).
+      Only Windows x64 and macOS x64 experiment endpoints are in scope.
+      NOTE: upstream publishes NO Windows ARM64 client artifact.
+  when: >-
+    ansible_facts['distribution'] | default('') != "MacOSX"
+    and ansible_facts['os_family'] | default('') != "Windows"
+  tags: ["always"]

@@ -1,0 +1,84 @@
+---
+# MeshCentral server (experimental, Tailscale/LAN-only) — default variables.
+# Story: remote-access-evaluation 03-001.
+#
+# Deployment target: Windows Docker Desktop (dtop202311). community.docker
+# modules cannot run ON Windows (Ansible basic.py imports grp, Unix-only),
+# but they CAN run on the Ansible controller with delegate_to: localhost and
+# connect to the Windows Docker daemon over SSH (docker_host + use_ssh_client),
+# matching the nix-sidecar docker_container_copy_into precedent.
+
+# Service toggle
+remote_meshcentral_enabled: true
+
+# Image — deliberately pinned, NEVER latest. 1.3.2 was published 2026-11-25;
+# 1.3.3 (2026-12-23) was less than 7 days old at implementation time, so 1.3.2
+# remains the pinned experiment release. Upgrades happen ONLY by changing this
+# pin and recreating the container — the in-app updater must never be used.
+# TODO(04-001): record the resolved image digest during live validation.
+remote_meshcentral_image: "ghcr.io/ylianst/meshcentral"
+remote_meshcentral_image_tag: "1.3.2"
+
+# Container/network/volume naming — all through infra schema vars.
+remote_meshcentral_container_name: "{{ infra_hostname_remote_meshcentral }}"
+remote_meshcentral_network_name: "{{ infra_network_remote_meshcentral_network_name }}"
+remote_meshcentral_https_port_host: "{{ infra_port_remote_meshcentral_https_host }}"
+remote_meshcentral_https_port_container: "{{ infra_port_remote_meshcentral_https_container }}"
+remote_meshcentral_data_volume: "{{ infra_storage_remote_meshcentral_data_volume }}"
+remote_meshcentral_files_volume: "{{ infra_storage_remote_meshcentral_files_volume }}"
+remote_meshcentral_backups_volume: "{{ infra_storage_remote_meshcentral_backups_volume }}"
+
+# Verified upstream container paths (docker/Dockerfile + entrypoint.sh, master 2026-12).
+remote_meshcentral_data_container_dir: "/opt/meshcentral/meshcentral-data"
+remote_meshcentral_files_container_dir: "/opt/meshcentral/meshcentral-files"
+remote_meshcentral_backups_container_dir: "/opt/meshcentral/meshcentral-backups"
+
+# SSH-tunneled Docker endpoint on the Windows Docker host.
+remote_meshcentral_docker_host: "ssh://ansible@{{ infra_tailscale_fqdn_windows_docker }}"
+
+# Server DNS name embedded in the self-signed certificate (settings.cert).
+# Agents reach the server at this name on the Tailscale/LAN port. Because the
+# host and container ports are identical, no aliasPort configuration is needed.
+remote_meshcentral_server_name: "{{ infra_tailscale_fqdn_windows_docker }}"
+
+# First-admin credentials — sourced ONLY from the client vault. Never log or
+# persist these values; they are injected solely into short-lived initialization
+# containers that are removed immediately after completion.
+remote_meshcentral_admin_username: "{{ vault_meshcentral_admin_username | default('') }}"
+remote_meshcentral_admin_password: "{{ vault_meshcentral_admin_password | default('') }}"
+
+# NeDB database file inside the data volume (default embedded database).
+# Used only for an existence probe (grep for the user record id) — the probe
+# never reads or prints record contents.
+remote_meshcentral_nedb_file: "meshcentral.db"
+
+# Backup design: MeshCentral's built-in autobackup writes server backup
+# archives (database dump + configuration) into meshcentral-backups every
+# backupintervalhours and prunes archives older than keeplastdaysbackup.
+# Losing meshcentral-data orphans EVERY enrolled agent, so these backups are
+# the only protection against full fleet re-enrollment.
+remote_meshcentral_backup_interval_hours: 24
+remote_meshcentral_backup_keep_days: 10
+# Verification runs on every deploy (tag backup-verify) once at least one
+# backup interval could have elapsed: newest archive must exist, be non-empty,
+# have a valid zip header, and pass `unzip -t` integrity.
+remote_meshcentral_backup_verify_enabled: true
+remote_meshcentral_backup_verify_image: "alpine:3.21"
+
+# Helper image used to seed config.json into the data volume.
+remote_meshcentral_seed_image: "alpine:3.21"
+
+# Health polling.
+remote_meshcentral_health_retries: "{{ infra_retry_extended | default('30') }}"
+remote_meshcentral_health_delay: "{{ infra_delay_long | default('10') }}"
+
+# Container logging.
+remote_meshcentral_log_max_size: "{{ infra_log_max_size | default('10m') }}"
+remote_meshcentral_log_max_file: "{{ infra_log_max_file | default('5') }}"
+remote_meshcentral_timezone: "{{ localnet_tz | default('UTC') }}"
+
+# Local (controller) temp dir for rendered config.
+remote_meshcentral_controller_tmp: "/tmp/meshcentral-config-{{ inventory_hostname }}"
+
+# First-admin creation toggle (requires vault credentials).
+remote_meshcentral_admin_create: true

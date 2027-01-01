@@ -65,6 +65,7 @@ PB_WHISPER := ANSIBLE_ROOT + "/playbooks/deploy-whisper-server.yml"
 PB_EXTERNAL_STORAGE := ANSIBLE_ROOT + "/playbooks/deploy-external-storage.yml"
 PB_VAL_IMAGINATION_STUDIO := ANSIBLE_ROOT + "/playbooks/validate-imagination-studio.yml"
 PB_PATCH_OPENSSH := ANSIBLE_ROOT + "/playbooks/patch-openssh-musl-bypass.yml"
+PB_PATCH_MACOS_BROWSER_CASKS := ANSIBLE_ROOT + "/playbooks/patch-macos-browser-casks.yml"
 WINDOWS_INVENTORY := INFRAHUB_ROOT + "/levonk/active/02-config/ansible/inventories/windows-docker.yml"
 MACOS_INVENTORY := INFRAHUB_ROOT + "/levonk/active/02-config/ansible/inventories/macos-hosts.yml"
 PB_CONFIGURE_MACOS := ANSIBLE_ROOT + "/playbooks/configure-macos-host.yml"
@@ -1415,6 +1416,15 @@ generate_tool_catalog_all_impl:
 
 # === macOS Host Management ===
 
+# Post-bootstrap convergence for one macOS host. These root recipes are only
+# operator-facing aliases; the implementation and deployment ordering live in
+# levonk/justfile and levonk/active/02-config/ansible/playbooks/converge-macos-host.yml.
+ansible-deploy-macos-host HOST:
+    @just --justfile "{{INFRAHUB_ROOT}}/levonk/justfile" levonk-deploy-macos-host {{HOST}}
+
+ansible-deploy-lzkmm2026:
+    @just --justfile "{{INFRAHUB_ROOT}}/levonk/justfile" levonk-deploy-lzkmm2026
+
 # Bootstrap a fresh macOS host (creates auser, SSH, Nix, Tailscale, Netbird)
 ansible-bootstrap-macos:
     @just _devbox ansible_bootstrap_macos_impl
@@ -1569,6 +1579,20 @@ ansible_deploy_firefox_policy_windows_impl:
     ansible-playbook -i {{WINDOWS_INVENTORY}} {{ANSIBLE_ROOT}}/playbooks/harden-windows-host.yml \
       --vault-password-file ~/.ansible/vault_password \
       --tags firefox-policy
+
+# Deploy Firefox runaway-process watchdog to Windows Docker host
+ansible-deploy-firefox-watchdog-windows:
+    @just _devbox ansible_deploy_firefox_watchdog_windows_impl
+
+[private]
+ansible_deploy_firefox_watchdog_windows_impl:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{_log}}
+    log_start "Deploying Firefox watchdog to Windows host"
+    ansible-playbook -i {{WINDOWS_INVENTORY}} {{ANSIBLE_ROOT}}/playbooks/harden-windows-host.yml \
+      --vault-password-file ~/.ansible/vault_password \
+      --tags firefox-watchdog
 
 # Deploy the sandbox CLI proxy (iron-proxy) to Mac hosts
 deploy-sandbox-proxy-macos:
@@ -1744,6 +1768,22 @@ clean_all_impl:
     log_end "Deep clean complete"
 
 # === Security ===
+
+# Security patch: scoped Chromium browser casks on macOS. Pass the approved
+# host scope explicitly, for example:
+#   just ansible-patch-macos-browser-casks --limit lzkmm2026
+ansible-patch-macos-browser-casks *ANSIBLE_ARGS:
+    @just _devbox ansible_patch_macos_browser_casks_impl {{ANSIBLE_ARGS}}
+
+[private]
+ansible_patch_macos_browser_casks_impl *ANSIBLE_ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{_log}}
+    log_start "Patching scoped Chromium browser casks on macOS hosts"
+    ansible-playbook -i {{MACOS_INVENTORY}} {{PB_PATCH_MACOS_BROWSER_CASKS}} \
+      --vault-password-file ~/.ansible/vault_password {{ANSIBLE_ARGS}}
+    log_end "Scoped Chromium browser cask patch complete"
 
 # Emergency patch: OpenSSH musl password-auth bypass (OpenSSH <10.6p2, Alpine/musl sshd)
 # Audits + remediates all Linux hosts and scans running containers for musl sshd.

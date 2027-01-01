@@ -1,0 +1,145 @@
+---
+# Install the experimental KuKu Remote client on the x86_64 experiment
+# endpoints and prepare private-relay configuration.
+# Location: shared/active/02-config/ansible/playbooks/deploy-kuku-client.yml
+#
+# Targets:
+#   - dtop202311  (Windows x64)     — official MSI, silent install
+#   - lzkmbp2018  (macOS Intel x64) — official DMG install
+#
+# Manual handoffs (never falsely automated):
+#   - paste the per-endpoint quick-import code file into KuKu Remote →
+#     Import Relay Code (GUI), then delete the file
+#   - macOS TCC grants: Screen Recording + Accessibility on lzkmbp2018
+#
+# Prerequisites:
+#   1. vault_kuku_relay_access_key present in the client vault
+#      (see roles/remote-kuku-relay/README.md — manual vault handoff)
+#
+# Usage (both inventories — the plays filter themselves):
+#   ansible-playbook \
+#     -i levonk/active/02-config/ansible/inventories/windows-docker.yml \
+#     -i levonk/active/02-config/ansible/inventories/macos-hosts.yml \
+#     shared/active/02-config/ansible/playbooks/deploy-kuku-client.yml \
+#     --vault-password-file ~/.ansible/vault_password
+#
+# Scope narrower with --limit dtop202311 or --limit lzkmbp2018.
+
+- name: "Deploy KuKu client — Windows endpoint (dtop202311)"
+  hosts: windows_docker_hosts
+  gather_facts: true
+  become: false
+  vars:
+    remote_kuku_client_enabled: true
+
+  pre_tasks:
+    - name: "Load shared infrastructure port defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/ports.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure domain defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/domains.yml"
+      tags: ["always"]
+
+    - name: "Load client infrastructure domain overrides"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/domains.yml"
+      tags: ["always"]
+
+    - name: "Load client infrastructure port overrides"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/ports.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure network defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/networks.yml"
+      tags: ["always"]
+
+    - name: "Validate required variables"
+      ansible.builtin.assert:
+        that:
+          - infra_port_remote_kuku_relay_host is defined
+          - infra_hostname_remote_kuku_relay is defined
+          - infra_tailscale_tailnet is defined
+        fail_msg: >-
+          Missing required KuKu client infra variables. Check the shared and
+          client infrastructure files.
+        success_msg: "All required KuKu client infra variables are defined."
+      tags: ["always", "validate"]
+
+  roles:
+    - role: remote-kuku-client
+      tags: ["deploy", "kuku-client"]
+
+
+- name: "Deploy KuKu client — macOS endpoint (lzkmbp2018)"
+  hosts: macos_hosts
+  gather_facts: true
+  become: false
+  vars:
+    remote_kuku_client_enabled: true
+
+  pre_tasks:
+    - name: "Load shared infrastructure port defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/ports.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure domain defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/domains.yml"
+      tags: ["always"]
+
+    - name: "Load client infrastructure domain overrides"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/domains.yml"
+      tags: ["always"]
+
+    - name: "Load client infrastructure port overrides"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../../../levonk/active/02-config/ansible/infrastructure/ports.yml"
+      tags: ["always"]
+
+    - name: "Load shared infrastructure network defaults"
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../infrastructure/networks.yml"
+      tags: ["always"]
+
+    - name: "Validate required variables"
+      ansible.builtin.assert:
+        that:
+          - infra_port_remote_kuku_relay_host is defined
+          - infra_hostname_remote_kuku_relay is defined
+          - infra_tailscale_tailnet is defined
+        fail_msg: >-
+          Missing required KuKu client infra variables. Check the shared and
+          client infrastructure files.
+        success_msg: "All required KuKu client infra variables are defined."
+      tags: ["always", "validate"]
+
+  roles:
+    - role: remote-kuku-client
+      tags: ["deploy", "kuku-client"]
+
+  post_tasks:
+    - name: "Explicit macOS TCC manual handoff notice"
+      ansible.builtin.debug:
+        msg: |
+          ================================================================
+          MANUAL HANDOFF — macOS TCC grants on lzkmbp2018 (NOT automated):
+            1. System Settings → Privacy & Security → Screen Recording
+               → enable KuKu Remote.
+            2. System Settings → Privacy & Security → Accessibility
+               → enable KuKu Remote.
+            3. Restart the KuKu client if macOS prompts or if screen
+               capture/input control does not work.
+          These per-user/per-host TCC grants cannot be completed or
+          truthfully verified as granted by Ansible.
+          Also: paste the relay import code (see the per-host report)
+          into KuKu Remote → Import Relay Code and delete the code file.
+          ================================================================
+      when: inventory_hostname == "lzkmbp2018"
+      tags: ["always", "info"]
