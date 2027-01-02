@@ -1,6 +1,6 @@
 # nix-core-tools
 
-Install core tools (zsh, neovim, mosh, devbox) via the Nix package manager, set zsh as the default shell for the admin user, and configure time synchronization.
+Install core tools (zsh, neovim, mosh, devbox, cosign) via the Nix package manager, set zsh as the default shell for the admin user, and configure time synchronization.
 
 ## Requirements
 
@@ -15,7 +15,7 @@ Install core tools (zsh, neovim, mosh, devbox) via the Nix package manager, set 
 | `nix_core_tools_admin_user` | `{{ cloud_server_admin_user \| default('cuser') }}` | Admin username |
 | `nix_core_tools_admin_home` | `/home/{{ nix_core_tools_admin_user }}` | Admin user's home directory |
 | `nix_core_tools_nix_bin_path` | `/nix/var/nix/profiles/default/bin` | Path to Nix binaries |
-| `nix_core_tools_packages` | `[zsh, neovim, mosh, devbox]` | List of Nix packages to install |
+| `nix_core_tools_packages` | `[zsh, neovim, mosh, devbox, cosign]` | List of Nix packages to install |
 | `nix_core_tools_set_zsh_default` | `true` | Set zsh as the default shell |
 | `nix_core_tools_zsh_path` | `{{ nix_core_tools_nix_profile_bin }}/zsh` | Path to zsh binary |
 | `nix_core_tools_time_sync_method` | `systemd-timesyncd` | Time sync method |
@@ -40,6 +40,7 @@ Install core tools (zsh, neovim, mosh, devbox) via the Nix package manager, set 
           - neovim
           - mosh
           - devbox
+          - cosign
 ```
 
 ## License

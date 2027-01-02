@@ -223,6 +223,7 @@ in
         # fwknop (SPA client) is Linux-only — meta.platforms excludes Darwin.
         # Guarded so macOS hosts skip it; macOS uses the fwknop client via
         # Homebrew or a separate install path.
+        cosign
         yara-x
         rtk
       ]
