@@ -16,18 +16,29 @@
 # ---------------------------------------------------------------------------
 # Install core tools via Nix
 # ---------------------------------------------------------------------------
-
-
-- name: Install Nix packages
+- name: Check whether Nix packages are installed for admin user
   ansible.builtin.command:
-    cmd: "nix-env -iA nixpkgs.{{ item }}"
+    cmd: "{{ nix_core_tools_nix_bin_path }}/nix-env -q {{ item }}"
   become: true
-  environment:
-    PATH: "/nix/var/nix/profiles/default/bin:{{ ansible_env.PATH | default('/usr/local/bin:/usr/bin:/bin') }}"
+  become_user: "{{ nix_core_tools_admin_user }}"
+  changed_when: false
+  failed_when: false
+  register: nix_core_tools_pkg_check
   loop: "{{ nix_core_tools_packages }}"
   loop_control:
     label: "{{ item }}"
-  failed_when: false
+
+- name: Install missing Nix packages for admin user
+  ansible.builtin.command:
+    cmd: "{{ nix_core_tools_nix_bin_path }}/nix-env -iA nixpkgs.{{ item.item }}"
+  become: true
+  become_user: "{{ nix_core_tools_admin_user }}"
+  environment:
+    PATH: "{{ nix_core_tools_nix_bin_path }}:{{ ansible_env.PATH | default('/usr/local/bin:/usr/bin:/bin') }}"
+  loop: "{{ nix_core_tools_pkg_check.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.rc != 0
 
 # ---------------------------------------------------------------------------
 # Set zsh as default shell for admin user
@@ -102,6 +113,16 @@
   when:
     - nix_core_tools_verify_install | bool
     - "'devbox' in nix_core_tools_packages"
+
+- name: Verify cosign is available
+  ansible.builtin.command:
+    cmd: "{{ nix_core_tools_nix_profile_bin }}/cosign version"
+  become: true
+  become_user: "{{ nix_core_tools_admin_user }}"
+  changed_when: false
+  when:
+    - nix_core_tools_verify_install | bool
+    - "'cosign' in nix_core_tools_packages"
 
 - name: Verify time sync status
   ansible.builtin.command:
